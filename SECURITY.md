@@ -1,0 +1,45 @@
+# 보안 아키텍처 및 감사 가이드 (Security Audit Guide)
+
+`local-secret-audit`는 긴급 보안 공지 대응 시 **점검 도구 자체를 통한 2차 유출(역해킹)·오삭제·사내 EDR 오탐을 구조적으로 차단**하도록 설계된 100% 오프라인·읽기 전용 로컬 파일 보안 점검 도구입니다.
+
+## 1. 5대 보안 불변 원칙 (Automated Audit Enforced)
+
+이 원칙들은 `tests/security_audit.rs` 및 `scripts/build-release.sh`의 바이너리 심볼 감사가 매 빌드마다 자동 검증합니다.
+
+1. **외부 네트워크 송신 0% (컴파일/기계어 레벨 차단)**
+   - `Cargo.toml`에 HTTP 클라이언트(`reqwest`, `ureq`, `hyper` 등), TLS(`rustls`, `openssl`, `native-tls`), 비동기 네트워크 런타임(`tokio`) 크레이트를 단 하나도 포함하지 않습니다.
+   - `src/` 전체에서 아웃바운드 소켓(`TcpStream::connect`, `UdpSocket`) 호출이 0건이며, `127.0.0.1:0` 직결 바인딩으로 DNS 조회(`getaddrinfo`) 심볼까지 제거했습니다.
+   - 내장 웹 UI HTML(`src/web/ui.html`)에는 `http://` 또는 `https://` 외부 URL/CDN/폰트 요청이 0건입니다.
+
+2. **엄격한 읽기 전용 (Read-Only 100%)**
+   - `src/` 전체에서 파일 삭제(`remove_file`, `remove_dir`, `remove_dir_all`) 및 디스크 쓰기(`fs::write`, `File::create`, `OpenOptions`) 호출이 0건입니다.
+   - 탐지된 파일의 삭제는 반드시 사용자가 `파일 위치 열기`로 OS 탐색기를 연 뒤 직접 판단하여 수행합니다.
+
+3. **2차 유출 ("보물지도" 생성) 차단**
+   - 탐지된 시크릿 원문과 파일 읽기 버퍼는 메모리(`zeroize::Zeroizing`)에서 마스킹(`AKIA****2345`) 직후 즉시 `0`으로 소거합니다.
+   - 평문 시크릿을 디스크 파일, 로그, API 응답, 웹 캐시(`Cache-Control: no-store`) 어디에도 남기지 않습니다.
+   - `ManualReviewMemo` 항목은 파일 본문을 전혀 추출·노출하지 않고 메타데이터 구조 신호만 표시합니다.
+   - UI의 `증적 요약 CSV`와 `점검 완료 확인서`는 시크릿/마스킹 스니펫 컬럼을 전혀 포함하지 않습니다.
+
+4. **로컬 웹 UI 공격(DNS Rebinding / CSRF / 임의 경로 실행) 방어**
+   - `127.0.0.1:0` 루프백 전용 바인딩 (`peer_addr == 127.0.0.1` 검증).
+   - `getrandom` 기반 256-bit 일회용 세션 토큰 → `HttpOnly; SameSite=Strict` 쿠키 교환 후 `history.replaceState`로 주소창 토큰 즉시 제거.
+   - 모든 요청의 `Host` 헤더 검증(DNS Rebinding 차단), 모든 `/api/*` 요청의 `X-LSA-Client` 커스텀 헤더 검증, POST 요청의 `Origin` / `Sec-Fetch-Site` 검증(CSRF 차단).
+   - `Content-Security-Policy: default-src 'none'; ...`, `Cross-Origin-Opener-Policy: same-origin`, `Cross-Origin-Resource-Policy: same-origin`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`.
+   - `/api/reveal`은 현재 스캔 세션에 존재하는 불투명 `finding_id` 화이트리스트로만 파일 탐색기를 열며, 임의 경로 실행을 거부합니다.
+
+5. **사내 백신 / EDR 오탐(인포스틸러 오인) 방지**
+   - 브라우저 저장 비밀번호 DB나 Windows DPAPI(`CryptUnprotectData`) / macOS 키체인 복호화를 전혀 수행하지 않고, 순수 사용자 로컬 파일만 읽기 전용으로 스캔합니다.
+
+## 2. 보안팀 직접 검증 명령
+
+```bash
+# 1) 의존성 트리 확인 (외부 HTTP/TLS/C 바인딩 크레이트 0건)
+cargo tree --edges normal
+
+# 2) 공급망·읽기전용·마스킹·로컬 서버 보안 테스트 실행
+cargo test --test security_audit
+
+# 3) ELF / PE32+ 바이너리 기계어 Import Table 검증 & 체크섬 확인
+./scripts/build-release.sh
+```

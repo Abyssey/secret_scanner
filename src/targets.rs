@@ -1,0 +1,359 @@
+use std::collections::HashSet;
+use std::fs::Metadata;
+use std::path::{Path, PathBuf};
+
+use crate::model::ScanPreset;
+
+pub fn is_wsl() -> bool {
+    if std::env::var_os("WSL_INTEROP").is_some() || std::env::var_os("WSL_DISTRO_NAME").is_some() {
+        return true;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(ver) = std::fs::read_to_string("/proc/version") {
+            let lower = ver.to_ascii_lowercase();
+            return lower.contains("microsoft") || lower.contains("wsl");
+        }
+    }
+    false
+}
+
+/// Formats a path for user display and clipboard copy, stripping Windows `\\?\` verbatim prefixes
+/// so paths paste cleanly into Windows Explorer and terminal prompts.
+pub fn clean_display_path(path: &Path) -> String {
+    let raw = path.to_string_lossy();
+    if let Some(unc) = raw.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{unc}")
+    } else if let Some(rest) = raw.strip_prefix(r"\\?\") {
+        rest.to_string()
+    } else {
+        raw.into_owned()
+    }
+}
+
+/// Returns true on Windows when a file is a dehydrated OneDrive / Cloud Files placeholder.
+/// Opening such files would cause Windows to download them from the cloud and stall local scans.
+pub fn is_cloud_placeholder_file(meta: &Metadata) -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::fs::MetadataExt as _;
+        const FILE_ATTRIBUTE_OFFLINE: u32 = 0x0000_1000;
+        const FILE_ATTRIBUTE_RECALL_ON_OPEN: u32 = 0x0004_0000;
+        const FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS: u32 = 0x0040_0000;
+        let attrs = meta.file_attributes();
+        (attrs
+            & (FILE_ATTRIBUTE_OFFLINE
+                | FILE_ATTRIBUTE_RECALL_ON_OPEN
+                | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS))
+            != 0
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = meta;
+        false
+    }
+}
+
+pub fn resolve_targets(preset: ScanPreset, custom_paths: &[String]) -> Vec<PathBuf> {
+    let mut raw: Vec<PathBuf> = Vec::new();
+    match preset {
+        ScanPreset::QuickAttackerTargets => {
+            if let Some(home) = dirs::home_dir() {
+                push_quick_user_root(&home, &mut raw);
+            }
+            if let Some(desktop) = dirs::desktop_dir() {
+                raw.push(desktop);
+            }
+            if let Some(docs) = dirs::document_dir() {
+                raw.push(docs);
+            }
+            if let Some(downloads) = dirs::download_dir() {
+                raw.push(downloads);
+            }
+            if let Some(roaming) = dirs::config_dir() {
+                for sub in [
+                    "FileZilla",
+                    "filezilla",
+                    "DBeaverData",
+                    "HeidiSQL",
+                    "MobaXterm",
+                    "mRemoteNG",
+                    "Postman",
+                    "Insomnia",
+                    "Bruno",
+                    "Claude",
+                    "Cursor/User",
+                    "Code/User",
+                    "gcloud",
+                    "postgresql",
+                    "Notepad++/backup",
+                    "Microsoft/Windows/PowerShell/PSReadLine",
+                ] {
+                    raw.push(roaming.join(sub));
+                }
+            }
+            if let Some(data_local) = dirs::data_local_dir() {
+                raw.push(data_local.join("DBeaverData"));
+            }
+            if let Some(data_dir) = dirs::data_dir() {
+                raw.push(data_dir.join("DBeaverData"));
+            }
+        }
+        ScanPreset::FullHome => {
+            if let Some(home) = dirs::home_dir() {
+                raw.push(home);
+            }
+        }
+        ScanPreset::WslWindowsUsers => {
+            for user_dir in wsl_windows_user_dirs() {
+                push_quick_user_root(&user_dir, &mut raw);
+                for sub in [
+                    "AppData/Roaming/FileZilla",
+                    "AppData/Roaming/DBeaverData",
+                    "AppData/Roaming/HeidiSQL",
+                    "AppData/Roaming/MobaXterm",
+                    "AppData/Roaming/mRemoteNG",
+                    "AppData/Roaming/Postman",
+                    "AppData/Roaming/Insomnia",
+                    "AppData/Roaming/Bruno",
+                    "AppData/Roaming/Claude",
+                    "AppData/Roaming/Cursor/User",
+                    "AppData/Roaming/Code/User",
+                    "AppData/Roaming/postgresql",
+                    "AppData/Roaming/Notepad++/backup",
+                    "AppData/Roaming/Microsoft/Windows/PowerShell/PSReadLine",
+                ] {
+                    raw.push(user_dir.join(sub));
+                }
+            }
+        }
+        ScanPreset::CustomPaths => {
+            for p in custom_paths {
+                let trimmed = p.trim();
+                if !trimmed.is_empty() {
+                    raw.push(PathBuf::from(trimmed));
+                }
+            }
+        }
+    }
+
+    deduplicate_existing_roots(raw)
+}
+
+fn push_quick_user_root(user_root: &Path, out: &mut Vec<PathBuf>) {
+    for rel in [
+        // Employee end-user folders
+        "Desktop",
+        "Documents",
+        "Downloads",
+        "OneDrive",
+        "바탕 화면",
+        "문서",
+        "다운로드",
+        "Documents/NetSarang Computer",
+        // Common developer workspace roots (crucial on Linux/macOS/WSL2)
+        "projects",
+        "Projects",
+        "workspace",
+        "workspaces",
+        "dev",
+        "code",
+        "repos",
+        "git",
+        "work",
+        // Cloud, SSH, Kubernetes, Docker, AI/MCP & CLI credentials
+        ".ssh",
+        ".aws",
+        ".azure",
+        ".kube",
+        ".docker",
+        ".config/gcloud",
+        ".gnupg",
+        ".claude",
+        ".cursor",
+        ".gemini",
+        ".codex",
+        ".continue",
+        ".m2/settings.xml",
+        ".m2/settings-security.xml",
+        ".gradle/gradle.properties",
+        ".npmrc",
+        ".pypirc",
+        ".netrc",
+        "_netrc",
+        ".pgpass",
+        ".my.cnf",
+        ".vault-token",
+        ".git-credentials",
+        ".gitconfig",
+        ".bash_history",
+        ".zsh_history",
+        ".bashrc",
+        ".zshrc",
+        ".profile",
+        ".zprofile",
+        ".env",
+        ".env.local",
+        ".local/share/DBeaverData",
+        "Library/DBeaverData",
+    ] {
+        out.push(user_root.join(rel));
+    }
+}
+
+fn wsl_windows_user_dirs() -> Vec<PathBuf> {
+    let base = Path::new("/mnt/c/Users");
+    let Ok(entries) = std::fs::read_dir(base) else {
+        return Vec::new();
+    };
+    let mut dirs_out = Vec::new();
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if !p.is_dir() {
+            continue;
+        }
+        let name = entry.file_name();
+        let name_lower = name.to_string_lossy().to_ascii_lowercase();
+        if matches!(
+            name_lower.as_str(),
+            "public" | "default" | "default user" | "all users"
+        ) {
+            continue;
+        }
+        dirs_out.push(p);
+    }
+    dirs_out
+}
+
+fn deduplicate_existing_roots(raw: Vec<PathBuf>) -> Vec<PathBuf> {
+    let mut existing: Vec<PathBuf> = Vec::new();
+    let mut seen: HashSet<PathBuf> = HashSet::new();
+    for p in raw {
+        if !p.exists() {
+            continue;
+        }
+        let norm = std::fs::canonicalize(&p).unwrap_or(p);
+        if seen.insert(norm.clone()) {
+            existing.push(norm);
+        }
+    }
+
+    existing.sort_by_key(|p| (p.components().count(), p.as_os_str().len()));
+
+    let mut deduped: Vec<PathBuf> = Vec::new();
+    for candidate in existing {
+        let covered_by_ancestor = deduped
+            .iter()
+            .any(|ancestor| ancestor.is_dir() && candidate.starts_with(ancestor));
+        if !covered_by_ancestor {
+            deduped.push(candidate);
+        }
+    }
+    deduped
+}
+
+pub fn should_skip_dir(path: &Path) -> bool {
+    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+    let lower = name.to_ascii_lowercase();
+    if matches!(
+        lower.as_str(),
+        "$recycle.bin"
+            | "system volume information"
+            | "windows"
+            | "program files"
+            | "program files (x86)"
+            | "node_modules"
+            | "target"
+            | ".venv"
+            | "venv"
+            | "virtualenv"
+            | "__pycache__"
+            | ".pytest_cache"
+            | ".mypy_cache"
+            | ".ruff_cache"
+            | ".tox"
+            | ".next"
+            | ".nuxt"
+            | ".turbo"
+            | ".svelte-kit"
+            | ".parcel-cache"
+            | ".angular"
+            | "dist"
+            | "out"
+            | ".cache"
+            | "cache"
+            | "caches"
+            | "code cache"
+            | "gpucache"
+            | "dawnwebgpucache"
+            | "dawngraphitecache"
+            | "crashpad"
+            | "temp"
+            | "tmp"
+            | ".cargo"
+            | ".rustup"
+            | ".npm"
+            | ".pnpm-store"
+            | ".yarn"
+            | ".nuget"
+            | "pods"
+            | "deriveddata"
+    ) {
+        return true;
+    }
+
+    let path_str = path.to_string_lossy().replace('\\', "/");
+    let path_lower = path_str.to_ascii_lowercase();
+    // Note: `.git` itself is NOT skipped so `.git/config` Basic Auth URLs are scanned,
+    // while heavy `.git/objects`, `.git/logs`, `.git/hooks`, `.git/refs` ARE skipped.
+    if path_lower.ends_with("/.git/objects")
+        || path_lower.ends_with("/.git/logs")
+        || path_lower.ends_with("/.git/hooks")
+        || path_lower.ends_with("/.git/refs")
+        || path_lower.ends_with("/.git/info")
+        || path_lower.ends_with("/.m2/repository")
+        || path_lower.ends_with("/.gradle/caches")
+        || path_lower.ends_with("/.gradle/wrapper")
+        || path_lower.ends_with("/.gradle/daemon")
+        || path_lower.ends_with("/appdata/local/temp")
+        || path_lower.ends_with("/programdata/microsoft")
+        || path_lower.ends_with("/library/caches")
+    {
+        return true;
+    }
+
+    matches!(
+        path_str.as_str(),
+        "/proc" | "/sys" | "/dev" | "/run" | "/usr" | "/snap"
+    )
+}
+
+pub fn is_manual_memo_priority_dir(path: &Path) -> bool {
+    let lower = path.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
+    lower.contains("/desktop/")
+        || lower.contains("/documents/")
+        || lower.contains("/downloads/")
+        || lower.contains("/onedrive/")
+        || lower.contains("/notepad++/backup/")
+        || lower.contains("/바탕 화면/")
+        || lower.contains("/문서/")
+        || lower.contains("/다운로드/")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn skips_system_and_build_caches_but_keeps_git_config() {
+        assert!(should_skip_dir(Path::new("/home/user/proj/node_modules")));
+        assert!(should_skip_dir(Path::new("/mnt/c/Windows")));
+        assert!(should_skip_dir(Path::new("/home/user/repo/.git/objects")));
+        assert!(should_skip_dir(Path::new("/home/user/.m2/repository")));
+        assert!(!should_skip_dir(Path::new("/home/user/repo/.git")));
+        assert!(!should_skip_dir(Path::new("/home/user/.ssh")));
+        assert!(!should_skip_dir(Path::new("/home/user/Desktop")));
+    }
+}

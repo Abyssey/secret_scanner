@@ -1,0 +1,30 @@
+[package]
+name = "local-secret-audit"
+version = "0.1.0"
+edition = "2024"
+description = "Offline, strictly read-only local credential, password memo, and encrypted-file scanner"
+license = "MIT"
+
+[dependencies]
+ignore = "0.4"
+rayon = "1.12"
+regex = "1.13"
+aho-corasick = "1.1"
+zip = { version = "9.9", default-features = false, features = ["deflate-flate2"] }
+flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
+cfb = "0.17"
+quick-xml = "0.42"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+getrandom = "0.4"
+zeroize = { version = "1.9", features = ["derive"] }
+dirs = "7.0"
+crc32fast = "1.5"
+encoding_rs = "0.8"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+panic = "abort"

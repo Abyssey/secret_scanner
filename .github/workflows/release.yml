@@ -1,0 +1,61 @@
+name: Release Binaries
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - run: cargo test --all-targets
+      - run: cargo clippy --all-targets -- -D warnings
+
+  build:
+    needs: test
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            bin_name: local-secret-audit.exe
+            asset_name: local-secret-audit-windows-x86_64.exe
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            bin_name: local-secret-audit
+            asset_name: local-secret-audit-macos-arm64
+          - os: macos-latest
+            target: x86_64-apple-darwin
+            bin_name: local-secret-audit
+            asset_name: local-secret-audit-macos-x86_64
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            bin_name: local-secret-audit
+            asset_name: local-secret-audit-linux-x86_64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - run: cargo build --release --target ${{ matrix.target }}
+      - name: Package artifact and checksum
+        shell: bash
+        run: |
+          mkdir -p dist
+          cp "target/${{ matrix.target }}/release/${{ matrix.bin_name }}" "dist/${{ matrix.asset_name }}"
+          (cd dist && shasum -a 256 "${{ matrix.asset_name }}" > "${{ matrix.asset_name }}.sha256" || sha256sum "${{ matrix.asset_name }}" > "${{ matrix.asset_name }}.sha256")
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.asset_name }}
+          path: dist/*

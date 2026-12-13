@@ -1,0 +1,711 @@
+use std::fs;
+use std::io::{Cursor, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use flate2::Compression;
+use flate2::write::ZlibEncoder;
+use local_secret_audit::model::{FindingCategory, ScanPreset, ScanRequest, ScanStatus, Severity};
+use local_secret_audit::rules::base62_encode_6;
+use local_secret_audit::scanner::ScannerEngine;
+use local_secret_audit::targets::resolve_targets;
+use zip::ZipWriter;
+use zip::write::SimpleFileOptions;
+
+static SEQ: AtomicU64 = AtomicU64::new(1);
+
+struct TempDir {
+    path: PathBuf,
+}
+
+impl TempDir {
+    fn new(label: &str) -> Self {
+        let n = SEQ.fetch_add(1, Ordering::Relaxed);
+        let p = std::env::temp_dir().join(format!("lsa_it_{label}_{}_{}", std::process::id(), n));
+        fs::create_dir_all(&p).expect("create temp dir");
+        Self { path: p }
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+fn make_valid_ghp_token() -> String {
+    let entropy = "AbCdEf1234567890GhIjKlMnOpQrSt";
+    let crc = crc32fast::hash(entropy.as_bytes());
+    let suffix = String::from_utf8(base62_encode_6(crc).to_vec()).expect("ascii");
+    format!("ghp_{entropy}{suffix}")
+}
+
+#[test]
+fn scans_env_vendor_keys_and_suppresses_invalid_and_placeholders() {
+    let dir = TempDir::new("env");
+    let valid_ghp = make_valid_ghp_token();
+    let fake_ghp = "ghp_111111111111111111111111111111111111";
+    let aws_key = ["AKIA", "9999TESTKEY12345"].concat();
+    let db_pass = "S3cr3tP@ss99";
+    let openai_key = ["sk", "proj", "AbCdEf1234567890GhIjKlMnOpQrStUvWxYz"].join("-");
+
+    let env_content = format!(
+        "AWS_ACCESS_KEY_ID={aws_key}\n\
+         GITHUB_TOKEN={valid_ghp}\n\
+         FAKE_GH={fake_ghp}\n\
+         DATABASE_URL=postgres://admin:{db_pass}@db.internal:5432/prod\n\
+         OPENAI_API_KEY={openai_key}\n\
+         PASSWORD=changeme\n"
+    );
+    fs::write(dir.path.join(".env"), env_content).expect("write .env");
+
+    let scanner = ScannerEngine::new();
+    let snap = scanner.run_blocking_scan(ScanRequest {
+        preset: ScanPreset::CustomPaths,
+        custom_paths: vec![dir.path.to_string_lossy().into_owned()],
+        include_encrypted: true,
+        custom_keywords: vec![],
+    });
+
+    assert_eq!(snap.status, ScanStatus::Completed);
+    let rule_ids: Vec<&str> = snap.findings.iter().map(|f| f.rule_id.as_str()).collect();
+    assert!(rule_ids.contains(&"file.env"), "got {rule_ids:?}");
+    assert!(rule_ids.contains(&"secret.aws_access_key"), "got {rule_ids:?}");
+    assert!(rule_ids.contains(&"secret.github_token"), "got {rule_ids:?}");
+    assert!(rule_ids.contains(&"secret.db_connection_uri"), "got {rule_ids:?}");
+    assert!(rule_ids.contains(&"secret.openai_key"), "got {rule_ids:?}");
+    assert!(!rule_ids.contains(&"secret.generic_en_password"), "placeholder should be ignored");
+
+    // Verify invalid CRC32 ghp_ token was NOT flagged
+    let gh_count = snap
+        .findings
+        .iter()
+        .filter(|f| f.rule_id == "secret.github_token")
+        .count();
+    assert_eq!(gh_count, 1);
+
+    // Ensure raw secrets NEVER appear in masked_match
+    for f in &snap.findings {
+        assert!(!f.masked_match.contains(&aws_key));
+        assert!(!f.masked_match.contains(&valid_ghp));
+        assert!(!f.masked_match.contains(db_pass));
+        assert!(!f.masked_match.contains(&openai_key));
+    }
+}
+
+#[test]
+fn scans_cp949_korean_tabular_small_memos_and_recheck() {
+    let dir = TempDir::new("korean_memos");
+    let desktop = dir.path.join("Desktop");
+    fs::create_dir_all(&desktop).expect("create desktop");
+
+    // 1. CP949 encoded Korean password file
+    let cp949_secret = "KorP@ss2026!";
+    let cp949_text = format!("관리자 비밀번호: {cp949_secret}\r\n");
+    let (cp949_bytes, _, _) = encoding_rs::EUC_KR.encode(&cp949_text);
+    fs::write(dir.path.join("계정_메모.txt"), &cp949_bytes).expect("write cp949");
+
+    // 2. Tabular header + data row
+    let table_secret = "RealPass!2026";
+    fs::write(
+        dir.path.join("서버목록.txt"),
+        format!("시스템\t아이디\t비밀번호\n운영ERP\tadmin\t{table_secret}\n"),
+    )
+    .expect("write table");
+
+    // 3. Small adjacent memo (IP + root + complex token on next line)
+    let adj_secret = "Tricky#2026!";
+    let adj_path = dir.path.join("ops_note.txt");
+    fs::write(&adj_path, format!("10.20.30.40 root\n{adj_secret}\n")).expect("write adj");
+
+    // 4. Unlabeled raw memo in Desktop (standalone strong token -> Layer C Medium)
+    //    + weak unlabeled Desktop memo -> Layer E Info ManualReviewMemo with ZERO content leak
+    let raw_secret = "blueSky99!";
+    fs::write(desktop.join("새 텍스트 문서.txt"), format!("{raw_secret}\n"))
+        .expect("write raw memo");
+    fs::write(desktop.join("메모_약한패턴.txt"), "사과나무 1234\n")
+        .expect("write weak unlabeled memo");
+
+    let scanner = ScannerEngine::new();
+    let snap = scanner.run_blocking_scan(ScanRequest {
+        preset: ScanPreset::CustomPaths,
+        custom_paths: vec![dir.path.to_string_lossy().into_owned()],
+        include_encrypted: true,
+        custom_keywords: vec![],
+    });
+
+    assert!(
+        snap.findings
+            .iter()
+            .any(|f| f.path.ends_with("계정_메모.txt") && f.rule_id == "secret.generic_ko_password")
+    );
+    assert!(
+        snap.findings
+            .iter()
+            .any(|f| f.path.ends_with("서버목록.txt") && f.rule_id == "doc.tabular_password_header")
+    );
+    assert!(
+        snap.findings.iter().any(|f| {
+            f.path.ends_with("ops_note.txt")
+                && f.rule_id == "memo.adjacent_credential"
+                && f.severity == Severity::Medium
+        })
+    );
+
+    assert!(
+        snap.findings.iter().any(|f| {
+            f.path.ends_with("새 텍스트 문서.txt")
+                && f.rule_id == "memo.standalone_password_line"
+                && f.severity == Severity::Medium
+        }),
+        "expected unlabeled standalone strong password memo to trigger Layer C Medium"
+    );
+
+    let memo_finding = snap
+        .findings
+        .iter()
+        .find(|f| f.path.ends_with("메모_약한패턴.txt"))
+        .expect("weak unlabeled desktop memo should be surfaced");
+    assert_eq!(memo_finding.severity, Severity::Info);
+    assert_eq!(memo_finding.category, FindingCategory::ManualReviewMemo);
+    assert!(!memo_finding.masked_match.contains("사과나무"));
+    assert!(!memo_finding.masked_match.contains("1234"));
+
+    for f in &snap.findings {
+        assert!(!f.masked_match.contains(cp949_secret));
+        assert!(!f.masked_match.contains(table_secret));
+        assert!(!f.masked_match.contains(adj_secret));
+        assert!(!f.masked_match.contains(raw_secret));
+    }
+
+    // Delete one file and verify recheck_removed()
+    fs::remove_file(&adj_path).expect("delete ops_note.txt");
+    let rechecked = scanner.recheck_removed();
+    let adj_after = rechecked
+        .findings
+        .iter()
+        .find(|f| f.path.ends_with("ops_note.txt"))
+        .unwrap();
+    assert!(adj_after.removed);
+    let memo_after = rechecked
+        .findings
+        .iter()
+        .find(|f| f.path.ends_with("새 텍스트 문서.txt"))
+        .unwrap();
+    assert!(!memo_after.removed);
+}
+
+#[test]
+fn scans_plaintext_ooxml_hwp_and_pdf_documents() {
+    let dir = TempDir::new("docs");
+
+    // 1. Plaintext .xlsx
+    {
+        let mut buf = Vec::new();
+        {
+            let mut zw = ZipWriter::new(Cursor::new(&mut buf));
+            let opts = SimpleFileOptions::default();
+            zw.start_file("xl/sharedStrings.xml", opts).unwrap();
+            zw.write_all(
+                br#"<?xml version="1.0" encoding="UTF-8"?>
+                <sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+                  <si><t>DB_PASSWORD=XlsxS3cr3t!99</t></si>
+                  <si><t>admin</t></si>
+                </sst>"#,
+            )
+            .unwrap();
+            zw.start_file("xl/worksheets/sheet1.xml", opts).unwrap();
+            zw.write_all(
+                br#"<?xml version="1.0" encoding="UTF-8"?>
+                <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+                  <sheetData>
+                    <row r="1"><c r="A1" t="s"><v>1</v></c><c r="B1" t="s"><v>0</v></c></row>
+                  </sheetData>
+                </worksheet>"#,
+            )
+            .unwrap();
+            zw.finish().unwrap();
+        }
+        fs::write(dir.path.join("accounts.xlsx"), buf).unwrap();
+    }
+
+    // 2. Plaintext .docx
+    {
+        let mut buf = Vec::new();
+        {
+            let mut zw = ZipWriter::new(Cursor::new(&mut buf));
+            let opts = SimpleFileOptions::default();
+            zw.start_file("word/document.xml", opts).unwrap();
+            zw.write_all(
+                r#"<?xml version="1.0" encoding="UTF-8"?>
+                <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+                  <w:body><w:p><w:r><w:t>관리자 비밀번호: DocxP@ss2026!</w:t></w:r></w:p></w:body>
+                </w:document>"#
+                    .as_bytes(),
+            )
+            .unwrap();
+            zw.finish().unwrap();
+        }
+        fs::write(dir.path.join("handover.docx"), buf).unwrap();
+    }
+
+    // 3. Plaintext .hwpx
+    {
+        let mut buf = Vec::new();
+        {
+            let mut zw = ZipWriter::new(Cursor::new(&mut buf));
+            let opts = SimpleFileOptions::default();
+            zw.start_file("META-INF/manifest.xml", opts).unwrap();
+            zw.write_all(br#"<?xml version="1.0"?><manifest/>"#).unwrap();
+            zw.start_file("Contents/section0.xml", opts).unwrap();
+            zw.write_all(
+                r#"<?xml version="1.0" encoding="UTF-8"?>
+                <hs:sec xmlns:hs="http://www.hancom.co.kr/hwpml/2011/section" xmlns:hp="http://www.hancom.co.kr/hwpml/2011/paragraph">
+                  <hp:p><hp:run><hp:t>비밀번호: HwpxP@ss2026!</hp:t></hp:run></hp:p>
+                </hs:sec>"#
+                    .as_bytes(),
+            )
+            .unwrap();
+            zw.finish().unwrap();
+        }
+        fs::write(dir.path.join("manual.hwpx"), buf).unwrap();
+    }
+
+    // 4. Plaintext .hwp 5.0 (OLE2 + FileHeader + BodyText/Section0 uncompressed)
+    {
+        let mut buf = Cursor::new(Vec::new());
+        {
+            let mut comp = cfb::CompoundFile::create(&mut buf).unwrap();
+            let mut fh = vec![0u8; 256];
+            fh[..17].copy_from_slice(b"HWP Document File");
+            fh[36..40].copy_from_slice(&0u32.to_le_bytes()); // uncompressed, unencrypted
+            comp.create_stream("/FileHeader").unwrap().write_all(&fh).unwrap();
+
+            comp.create_storage("/BodyText").unwrap();
+            let text_utf16: Vec<u8> = "비밀번호: HwpPlain2026!\r"
+                .encode_utf16()
+                .flat_map(u16::to_le_bytes)
+                .collect();
+            let header_word: u32 = 67 | ((text_utf16.len() as u32) << 20);
+            let mut sec = Vec::new();
+            sec.extend_from_slice(&header_word.to_le_bytes());
+            sec.extend_from_slice(&text_utf16);
+            comp.create_stream("/BodyText/Section0")
+                .unwrap()
+                .write_all(&sec)
+                .unwrap();
+            comp.flush().unwrap();
+        }
+        fs::write(dir.path.join("report.hwp"), buf.into_inner()).unwrap();
+    }
+
+    // 5. Plaintext .pdf with FlateDecode stream
+    {
+        let mut enc = ZlibEncoder::new(Vec::new(), Compression::default());
+        enc.write_all(b"BT (API_KEY=PdfS3cr3tKey2026) Tj ET").unwrap();
+        let compressed = enc.finish().unwrap();
+        let mut pdf = Vec::new();
+        pdf.extend_from_slice(b"%PDF-1.4\n1 0 obj << /Length ");
+        pdf.extend_from_slice(compressed.len().to_string().as_bytes());
+        pdf.extend_from_slice(b" /Filter /FlateDecode >>\nstream\n");
+        pdf.extend_from_slice(&compressed);
+        pdf.extend_from_slice(b"\nendstream\nendobj\n%%EOF\n");
+        fs::write(dir.path.join("doc.pdf"), pdf).unwrap();
+    }
+
+    let scanner = ScannerEngine::new();
+    let snap = scanner.run_blocking_scan(ScanRequest {
+        preset: ScanPreset::CustomPaths,
+        custom_paths: vec![dir.path.to_string_lossy().into_owned()],
+        include_encrypted: true,
+        custom_keywords: vec![],
+    });
+
+    for expected_file in [
+        "accounts.xlsx",
+        "handover.docx",
+        "manual.hwpx",
+        "report.hwp",
+        "doc.pdf",
+    ] {
+        assert!(
+            snap.findings.iter().any(|f| f.path.ends_with(expected_file)),
+            "expected finding in {expected_file}, got {:?}",
+            snap.findings
+        );
+    }
+
+    for f in &snap.findings {
+        assert!(!f.masked_match.contains("XlsxS3cr3t!99"));
+        assert!(!f.masked_match.contains("DocxP@ss2026!"));
+        assert!(!f.masked_match.contains("HwpxP@ss2026!"));
+        assert!(!f.masked_match.contains("HwpPlain2026!"));
+        assert!(!f.masked_match.contains("PdfS3cr3tKey2026"));
+    }
+}
+
+#[test]
+fn detects_all_encrypted_file_formats() {
+    let dir = TempDir::new("encrypted");
+
+    // 1. Encrypted .xlsx (OLE2 EncryptionInfo + EncryptedPackage)
+    {
+        let mut buf = Cursor::new(Vec::new());
+        {
+            let mut comp = cfb::CompoundFile::create(&mut buf).unwrap();
+            comp.create_stream("/EncryptionInfo").unwrap().write_all(b"enc").unwrap();
+            comp.create_stream("/EncryptedPackage").unwrap().write_all(b"pkg").unwrap();
+            comp.flush().unwrap();
+        }
+        fs::write(dir.path.join("locked.xlsx"), buf.into_inner()).unwrap();
+    }
+
+    // 2. Encrypted .hwp (OLE2 FileHeader flag 0x02)
+    {
+        let mut buf = Cursor::new(Vec::new());
+        {
+            let mut comp = cfb::CompoundFile::create(&mut buf).unwrap();
+            let mut fh = vec![0u8; 256];
+            fh[..17].copy_from_slice(b"HWP Document File");
+            fh[36..40].copy_from_slice(&0x03u32.to_le_bytes()); // compressed + encrypted
+            comp.create_stream("/FileHeader").unwrap().write_all(&fh).unwrap();
+            comp.flush().unwrap();
+        }
+        fs::write(dir.path.join("locked.hwp"), buf.into_inner()).unwrap();
+    }
+
+    // 3. Encrypted .hwpx (manifest encryption-data)
+    {
+        let mut buf = Vec::new();
+        {
+            let mut zw = ZipWriter::new(Cursor::new(&mut buf));
+            let opts = SimpleFileOptions::default();
+            zw.start_file("META-INF/manifest.xml", opts).unwrap();
+            zw.write_all(br#"<manifest><file-entry><encryption-data/></file-entry></manifest>"#)
+                .unwrap();
+            zw.finish().unwrap();
+        }
+        fs::write(dir.path.join("locked.hwpx"), buf).unwrap();
+    }
+
+    // 4. Encrypted .pdf
+    fs::write(
+        dir.path.join("locked.pdf"),
+        b"%PDF-1.7\n1 0 obj << /Type /Catalog >> endobj\ntrailer << /Encrypt 5 0 R >>\n%%EOF\n",
+    )
+    .unwrap();
+
+    // 5. Encrypted .zip (General Purpose Bit 0 set in local & central header)
+    {
+        let mut buf = Vec::new();
+        {
+            let mut zw = ZipWriter::new(Cursor::new(&mut buf));
+            zw.start_file("secret.txt", SimpleFileOptions::default()).unwrap();
+            zw.write_all(b"hidden").unwrap();
+            zw.finish().unwrap();
+        }
+        // Set bit 0 in local file header (offset 6) and central directory header (PK\x01\x02 + 8)
+        buf[6] |= 0x01;
+        if let Some(pos) = buf.windows(4).position(|w| w == [0x50, 0x4B, 0x01, 0x02]) {
+            buf[pos + 8] |= 0x01;
+        }
+        fs::write(dir.path.join("locked.zip"), buf).unwrap();
+    }
+
+    // 6. KeePass .kdbx
+    fs::write(
+        dir.path.join("vault.kdbx"),
+        [0x03, 0xD9, 0xA2, 0x9A, 0x67, 0xFB, 0x4B, 0xB5],
+    )
+    .unwrap();
+
+    let scanner = ScannerEngine::new();
+    let snap = scanner.run_blocking_scan(ScanRequest {
+        preset: ScanPreset::CustomPaths,
+        custom_paths: vec![dir.path.to_string_lossy().into_owned()],
+        include_encrypted: true,
+        custom_keywords: vec![],
+    });
+
+    for name in [
+        "locked.xlsx",
+        "locked.hwp",
+        "locked.hwpx",
+        "locked.pdf",
+        "locked.zip",
+        "vault.kdbx",
+    ] {
+        assert!(
+            snap.findings
+                .iter()
+                .any(|f| f.path.ends_with(name) && f.category == FindingCategory::EncryptedFile),
+            "expected EncryptedFile for {name}, got {:?}",
+            snap.findings
+        );
+    }
+}
+
+#[test]
+fn detects_remote_db_tools_and_deduplicates_targets() {
+    let dir = TempDir::new("tools");
+    let sub = dir.path.join("sub");
+    fs::create_dir_all(&sub).unwrap();
+
+    fs::write(dir.path.join("prod.xsh"), "[CONNECTION]\nHost=10.0.0.5\nPassword=XshPass!2026\n")
+        .unwrap();
+    fs::write(
+        dir.path.join("sitemanager.xml"),
+        "<FileZilla3><Servers><Server><Pass encoding=\"base64\">U2VjcmV0MTIz</Pass></Server></Servers></FileZilla3>",
+    )
+    .unwrap();
+    fs::write(dir.path.join("credentials-config.json"), "{}").unwrap();
+    fs::write(
+        dir.path.join("id_rsa"),
+        "-----BEGIN OPENSSH PRIVATE KEY-----\nAAAA...\n",
+    )
+    .unwrap();
+    fs::write(dir.path.join("id_rsa.pub"), "ssh-ed25519 AAAA test@host\n").unwrap();
+
+    // Target deduplication: parent + child collapses to parent only
+    let deduped = resolve_targets(
+        ScanPreset::CustomPaths,
+        &[
+            sub.to_string_lossy().into_owned(),
+            dir.path.to_string_lossy().into_owned(),
+        ],
+    );
+    assert_eq!(deduped.len(), 1);
+    assert_eq!(deduped[0], fs::canonicalize(&dir.path).unwrap());
+
+    let scanner = ScannerEngine::new();
+    let snap = scanner.run_blocking_scan(ScanRequest {
+        preset: ScanPreset::CustomPaths,
+        custom_paths: vec![dir.path.to_string_lossy().into_owned()],
+        include_encrypted: true,
+        custom_keywords: vec![],
+    });
+
+    assert!(snap.findings.iter().any(|f| f.path.ends_with("prod.xsh")));
+    assert!(snap.findings.iter().any(|f| f.path.ends_with("sitemanager.xml")));
+    assert!(
+        snap.findings
+            .iter()
+            .any(|f| f.path.ends_with("credentials-config.json"))
+    );
+    assert!(
+        snap.findings
+            .iter()
+            .any(|f| Path::new(&f.path).file_name().unwrap() == "id_rsa")
+    );
+    assert!(
+        !snap.findings.iter().any(|f| f.path.ends_with("id_rsa.pub")),
+        "public key .pub must NOT be flagged"
+    );
+}
+
+#[test]
+fn scans_unencrypted_zip_archive_legacy_xls_and_git_config_in_memory() {
+    let dir = TempDir::new("zip_ole_git");
+
+    // 1. Unencrypted backup .zip containing .env and Korean password memo
+    let zip_stripe = ["sk", "live", "AbCdEf1234567890GhIjKlMnOpQr"].join("_");
+    let zip_ko_pw = "ZipInnerP@ss2026!";
+    {
+        let mut buf = Vec::new();
+        {
+            let mut zw = ZipWriter::new(Cursor::new(&mut buf));
+            let opts = SimpleFileOptions::default();
+            zw.start_file("backup/.env", opts).unwrap();
+            zw.write_all(format!("STRIPE_SECRET={zip_stripe}\n").as_bytes())
+                .unwrap();
+            zw.start_file("backup/memo.txt", opts).unwrap();
+            zw.write_all(format!("관리자 비밀번호: {zip_ko_pw}\n").as_bytes())
+                .unwrap();
+            zw.finish().unwrap();
+        }
+        fs::write(dir.path.join("handover_backup.zip"), buf).unwrap();
+    }
+
+    // 2. Unencrypted legacy .xls (OLE2 Workbook stream with UTF-16LE password string)
+    let xls_pw = "LegacyXlsP@ss99!";
+    {
+        let mut buf = Cursor::new(Vec::new());
+        {
+            let mut comp = cfb::CompoundFile::create(&mut buf).unwrap();
+            let mut wb_bytes = vec![0x09, 0x08, 0x04, 0x00, 0x00, 0x06, 0x05, 0x00]; // BOF BIFF8
+            for cu in format!("운영DB 비밀번호: {xls_pw}").encode_utf16() {
+                wb_bytes.extend_from_slice(&cu.to_le_bytes());
+            }
+            comp.create_stream("/Workbook")
+                .unwrap()
+                .write_all(&wb_bytes)
+                .unwrap();
+            comp.flush().unwrap();
+        }
+        fs::write(dir.path.join("legacy_accounts.xls"), buf.into_inner()).unwrap();
+    }
+
+    // 3. .git/config with embedded Basic Auth token
+    let git_tok = "GitEmbeddedToken_2026!";
+    let git_dir = dir.path.join(".git");
+    fs::create_dir_all(&git_dir).unwrap();
+    fs::write(
+        git_dir.join("config"),
+        format!("[remote \"origin\"]\n\turl = https://corpuser:{git_tok}@github.com/corp/repo.git\n"),
+    )
+    .unwrap();
+
+    let scanner = ScannerEngine::new();
+    let snap = scanner.run_blocking_scan(ScanRequest {
+        preset: ScanPreset::CustomPaths,
+        custom_paths: vec![dir.path.to_string_lossy().into_owned()],
+        include_encrypted: true,
+        custom_keywords: vec![],
+    });
+
+    assert!(
+        snap.findings.iter().any(|f| {
+            f.path.ends_with("handover_backup.zip") && f.rule_id == "secret.stripe_live"
+        }),
+        "expected stripe key inside zip, got {:?}",
+        snap.findings
+    );
+    assert!(
+        snap.findings.iter().any(|f| {
+            f.path.ends_with("handover_backup.zip") && f.rule_id == "secret.generic_ko_password"
+        }),
+        "expected Korean password inside zip"
+    );
+    assert!(
+        snap.findings
+            .iter()
+            .any(|f| f.path.ends_with("legacy_accounts.xls")),
+        "expected secret carved from legacy .xls"
+    );
+    assert!(
+        snap.findings.iter().any(|f| {
+            f.path.ends_with(".git/config") || f.path.ends_with(".git\\config")
+                && f.rule_id == "secret.http_basic_auth_url"
+        }),
+        "expected Basic Auth token in .git/config"
+    );
+
+    for f in &snap.findings {
+        assert!(!f.masked_match.contains(&zip_stripe));
+        assert!(!f.masked_match.contains(zip_ko_pw));
+        assert!(!f.masked_match.contains(xls_pw));
+        assert!(!f.masked_match.contains(git_tok));
+    }
+}
+
+#[test]
+fn detects_all_five_unlabeled_memo_layers_and_avoids_false_positives() {
+    let dir = TempDir::new("memo_5layer");
+    let desktop = dir.path.join("Desktop");
+    let docs = dir.path.join("docs");
+    fs::create_dir_all(&desktop).expect("create desktop dir");
+    fs::create_dir_all(&docs).expect("create docs dir");
+
+    let service_secret = "qwer1234!";
+    let delimited_secret = "Pass2026!";
+    let standalone_secret = "BlueSky2026";
+    let custom_secret = "abcd1234";
+
+    fs::write(
+        desktop.join("memo_service.txt"),
+        format!("네이버 홍길동 {service_secret}\n"),
+    )
+    .expect("write service memo");
+    fs::write(
+        desktop.join("memo_delimited.txt"),
+        format!("hong.gildong / {delimited_secret}\n"),
+    )
+    .expect("write delimited memo");
+    fs::write(desktop.join("새 메모.txt"), format!("{standalone_secret}\n"))
+        .expect("write standalone memo");
+    fs::write(
+        desktop.join("memo_custom.txt"),
+        format!("우리회사포털 kim01 {custom_secret}\n"),
+    )
+    .expect("write custom keyword memo");
+    fs::write(
+        desktop.join("일반메모_검토용.txt"),
+        "사과나무 1234\n",
+    )
+    .expect("write weak review memo");
+    fs::write(
+        docs.join("normal_identifiers.txt"),
+        "550e8400-e29b-41d4-a716-446655440000\n\
+         v2.4.1-beta.1\n\
+         2026-12-13T12:00:00Z\n\
+         report_2026.pdf\n\
+         https://example.com/a/b\n",
+    )
+    .expect("write normal identifiers");
+
+    let scanner = ScannerEngine::new();
+    let snap = scanner.run_blocking_scan(ScanRequest {
+        preset: ScanPreset::CustomPaths,
+        custom_paths: vec![dir.path.to_string_lossy().into_owned()],
+        include_encrypted: true,
+        custom_keywords: vec!["우리회사포털".to_string()],
+    });
+
+    assert!(
+        snap.findings.iter().any(|f| {
+            f.path.ends_with("memo_service.txt")
+                && f.rule_id == "memo.adjacent_credential"
+                && f.severity == Severity::Medium
+        }),
+        "expected Layer A adjacent credential for 네이버 홍길동 qwer1234!"
+    );
+    assert!(
+        snap.findings.iter().any(|f| {
+            f.path.ends_with("memo_delimited.txt")
+                && f.rule_id == "memo.delimited_id_password"
+                && f.severity == Severity::Medium
+        }),
+        "expected Layer B delimited credential for hong.gildong / Pass2026!"
+    );
+    assert!(
+        snap.findings.iter().any(|f| {
+            f.path.ends_with("새 메모.txt")
+                && f.rule_id == "memo.standalone_password_line"
+                && f.severity == Severity::Medium
+        }),
+        "expected Layer C standalone mixed-case+digit password BlueSky2026"
+    );
+    assert!(
+        snap.findings.iter().any(|f| {
+            f.path.ends_with("memo_custom.txt")
+                && f.rule_id == "memo.custom_keyword_credential"
+                && f.severity == Severity::Medium
+        }),
+        "expected Layer D custom keyword credential for 우리회사포털"
+    );
+    assert!(
+        snap.findings.iter().any(|f| {
+            f.path.ends_with("일반메모_검토용.txt")
+                && f.rule_id == "memo.manual_review"
+                && f.category == FindingCategory::ManualReviewMemo
+                && f.severity == Severity::Info
+        }),
+        "expected Layer E manual review fallback for weak short desktop memo"
+    );
+    assert!(
+        !snap
+            .findings
+            .iter()
+            .any(|f| f.path.ends_with("normal_identifiers.txt")),
+        "normal identifiers (UUID, semver, ISO date, filename, URL) must produce zero findings"
+    );
+
+    for f in &snap.findings {
+        assert!(!f.masked_match.contains(service_secret));
+        assert!(!f.masked_match.contains(delimited_secret));
+        assert!(!f.masked_match.contains(standalone_secret));
+        assert!(!f.masked_match.contains(custom_secret));
+        assert!(!f.masked_match.contains("사과나무"));
+        assert!(!f.masked_match.contains("1234"));
+    }
+}

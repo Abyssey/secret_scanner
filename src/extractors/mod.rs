@@ -37,7 +37,11 @@ pub fn extract_and_scan_file(
     }
 
     // Never open dehydrated OneDrive cloud-only files so Windows does not trigger cloud downloads
-    if size_bytes == 0 || size_bytes > MAX_CONTAINER_FILE_BYTES || is_cloud_placeholder_file(meta) {
+    if size_bytes == 0
+        || size_bytes > MAX_CONTAINER_FILE_BYTES
+        || is_cloud_placeholder_file(meta)
+        || is_lockfile_or_generated_artifact(path)
+    {
         return results;
     }
 
@@ -180,6 +184,32 @@ pub fn extract_and_scan_file(
     }
 
     deduplicate_findings(results)
+}
+
+fn is_lockfile_or_generated_artifact(path: &Path) -> bool {
+    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+    let lower = name.to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "package-lock.json"
+            | "yarn.lock"
+            | "pnpm-lock.yaml"
+            | "bun.lock"
+            | "bun.lockb"
+            | "cargo.lock"
+            | "poetry.lock"
+            | "uv.lock"
+            | "composer.lock"
+            | "gemfile.lock"
+            | "pipfile.lock"
+            | "flake.lock"
+            | "go.sum"
+    ) || lower.ends_with(".min.js")
+        || lower.ends_with(".min.css")
+        || lower.ends_with(".js.map")
+        || lower.ends_with(".css.map")
 }
 
 fn is_binary_archive_ext(ext: &str) -> bool {

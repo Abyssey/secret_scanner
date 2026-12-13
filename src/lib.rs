@@ -1,4 +1,5 @@
 pub mod extractors;
+pub mod filters;
 pub mod model;
 pub mod reveal;
 pub mod rules;

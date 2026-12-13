@@ -4,6 +4,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use aho_corasick::AhoCorasick;
 use regex::Regex;
 
+use crate::filters::{
+    has_gitleaks_stopword, is_indirect_reference, is_likely_id_string, is_local_dummy_db_uri,
+    is_sequential_string, is_templated_secret,
+};
 use crate::model::{FindingCategory, RawFinding, Severity};
 use crate::security::{mask_context_line, mask_secret};
 use crate::targets::is_manual_memo_priority_dir;
@@ -134,9 +138,15 @@ impl RuleEngine {
             github_classic: Regex::new(r"\b(gh[pousr]_[A-Za-z0-9]{36})\b").unwrap(),
             github_fine: Regex::new(r"\b(github_pat_[A-Za-z0-9_]{82})\b").unwrap(),
             gitlab_pat: Regex::new(r"\b(glpat-[A-Za-z0-9_\-]{20,})\b").unwrap(),
-            slack_token: Regex::new(r"\b(xox[baprs]-[0-9A-Za-z\-]{10,})\b").unwrap(),
-            openai_key: Regex::new(r"\b(sk-(?:proj-|svcacct-)?[A-Za-z0-9_\-]{20,})\b").unwrap(),
-            anthropic_key: Regex::new(r"\b(sk-ant-api[0-9]{2}-[A-Za-z0-9_\-]{20,})\b").unwrap(),
+            slack_token: Regex::new(
+                r"\b(xox[baprs]-[0-9]{10,13}-[0-9]{10,13}-[A-Za-z0-9]{20,}|xox[baprs]-[0-9A-Za-z]{10,}-[0-9A-Za-z\-]{14,})\b",
+            )
+            .unwrap(),
+            openai_key: Regex::new(
+                r"\b(sk-(?:proj|svcacct|admin)-[A-Za-z0-9_\-]{32,}|sk-[A-Za-z0-9]{20}T3BlbkFJ[A-Za-z0-9]{20}|sk-[A-Za-z0-9]{48})\b",
+            )
+            .unwrap(),
+            anthropic_key: Regex::new(r"\b(sk-ant-api[0-9]{2}-[A-Za-z0-9_\-]{40,})\b").unwrap(),
             google_api_key: Regex::new(r"\b(AIza[0-9A-Za-z_\-]{35})\b").unwrap(),
             hf_token: Regex::new(r"\b(hf_[A-Za-z0-9]{30,})\b").unwrap(),
             npm_token: Regex::new(r"\b(npm_[A-Za-z0-9]{36})\b").unwrap(),
@@ -160,7 +170,7 @@ impl RuleEngine {
             putty_header: Regex::new(r"(PuTTY-User-Key-File-[23]:)").unwrap(),
             azure_account_key: Regex::new(r"(?i)AccountKey=([A-Za-z0-9+/=]{40,})").unwrap(),
             db_uri: Regex::new(
-                r#"(?i)\b(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|redis|rediss|amqps?|mssql|oracle|jdbc:[a-z0-9]+)://[^\s:/@'"]+:([^\s/@'"]{3,})@[^\s'"]+"#,
+                r#"(?i)\b(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|redis|rediss|amqps?|mssql|oracle|jdbc:[a-z0-9]+)://([^\s:/@'"]+):([^\s/@'"]{3,})@([^\s/'"]+)"#,
             )
             .unwrap(),
             http_basic_auth_url: Regex::new(
@@ -172,11 +182,11 @@ impl RuleEngine {
             )
             .unwrap(),
             generic_en_assign: Regex::new(
-                r#"(?i)(?:^|[\s"'(\[{,;])(?:password|passwd|pwd|db_pass(?:word)?|secret_key|client_secret|api_key|access_key|auth_token|private_token)\s*[:=]\s*["']?([^\s"'#,;]{6,})["']?"#,
+                r#"(?i)(?:^|[\s"'(\[{,;])(?:password|passwd|pwd|db_pass(?:word)?|secret_key|client_secret|api_key|access_key|auth_token|private_token)\s*[:=]\s*(["']?)([^\s"'#,;]{6,})["']?"#,
             )
             .unwrap(),
             generic_ko_assign: Regex::new(
-                r#"(?:비밀번호|패스워드|비번|초기비번|관리자비번|접속암호|접속비번|암호|P/?W)\s*(?:[:=\-|]|은|는)?\s*["']?([^\s"',;|]{4,})["']?"#,
+                r#"(?:(?:비밀번호|패스워드|비번|초기비번|관리자비번|접속암호|접속비번|암호)|(?:^|[^A-Za-z0-9])[Pp]/?[Ww])(?:\s*[:=\-|]\s*|(?:은|는)?\s+)["']?([^\s"',;|`·()\[\]{}]{4,})["']?"#,
             )
             .unwrap(),
             xshell_pass: Regex::new(r"(?i)^Password=([^\r\n]{4,})").unwrap(),
@@ -513,28 +523,51 @@ impl RuleEngine {
 
         // Stage 3A: Tabular / multi-line header context ("아이디 / 비밀번호" table in docs/sheets/memos)
         if findings.len() < 64 && is_tabular_document_ext(&ext, section_label) {
-            self.scan_tabular_headers(&lines, section_label, &matched_lines, &mut findings);
+            self.scan_tabular_headers(
+                &lines,
+                section_label,
+                &file_name_lower,
+                &matched_lines,
+                &mut findings,
+            );
         }
 
         // Stage 3B (Layers A–D): Contextless / unlabeled small memo & compact document detection
-        let is_compact_memo_surface = (allow_small_memo_heuristic
+        let path_lower = path.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
+        let is_dotfile = file_name_lower.starts_with('.');
+        let is_doc_path_md = ext == "md"
+            && (path_lower.contains("/docs/")
+                || path_lower.contains("/.agents/")
+                || path_lower.contains("/skills/")
+                || path_lower.contains("/archive/")
+                || path_lower.contains("/templates/"));
+        let allow_heuristic_layers = !is_dotfile
+            && ext != "log"
+            && !is_excluded_doc_filename(&file_name_lower)
+            && !is_doc_path_md
+            && (ext != "md" || file_size <= 8_192)
+            && (allow_small_memo_heuristic || section_label.is_some());
+
+        let is_compact_memo_surface = ((allow_small_memo_heuristic
             && file_size <= 16_384
             && is_memo_candidate_ext(&ext))
-            || (section_label.is_some() && text.len() <= 32_768);
+            || (section_label.is_some() && text.len() <= 32_768))
+            && (allow_heuristic_layers || !custom_keywords.is_empty());
 
         if is_compact_memo_surface && findings.len() < 64 {
             let non_empty_count = lines.iter().filter(|l| !l.trim().is_empty()).count();
-            let allow_standalone = allow_small_memo_heuristic
+            let allow_standalone = allow_heuristic_layers
+                && allow_small_memo_heuristic
                 && section_label.is_none()
                 && file_size <= 8_192
                 && non_empty_count <= 40
-                && is_standalone_memo_ext(&ext)
-                && !is_excluded_doc_filename(&file_name_lower);
+                && is_standalone_memo_ext(&ext);
             self.scan_unlabeled_memo_layers(
                 &lines,
                 section_label,
                 &matched_lines,
                 custom_keywords,
+                allow_heuristic_layers,
                 allow_standalone,
                 &mut findings,
             );
@@ -565,7 +598,10 @@ impl RuleEngine {
         // AWS Access Key ID
         if let Some(m) = self.aws_access_key.find(line) {
             let val = m.as_str();
-            if val != "AKIAIOSFODNN7EXAMPLE" && val != "AKIAI44QH8DHBEXAMPLE" {
+            if val != "AKIAIOSFODNN7EXAMPLE"
+                && val != "AKIAI44QH8DHBEXAMPLE"
+                && !has_gitleaks_stopword(val)
+            {
                 out.push(RawFinding {
                     severity: Severity::Critical,
                     category: base_cat,
@@ -582,19 +618,25 @@ impl RuleEngine {
         // AWS Secret Access Key
         if let Some(cap) = self.aws_secret_key.captures(line)
             && let Some(m) = cap.get(1)
-            && !is_placeholder(m.as_str())
-            && shannon_entropy(m.as_str()) >= 3.0
         {
-            out.push(RawFinding {
-                severity: Severity::Critical,
-                category: base_cat,
-                rule_id: "secret.aws_secret_key",
-                rule_name: "AWS Secret Access Key",
-                location: format_location(section_label, Some(line_no), "텍스트"),
-                masked_match: mask_context_line(line, m.start(), m.end()),
-                remediation_hint: "AWS IAM Secret Access Key를 즉시 폐기하고 파일에서 제거하세요.".to_string(),
-            });
-            return;
+            let s = m.as_str();
+            if !is_placeholder(s)
+                && !has_gitleaks_stopword(s)
+                && !is_templated_secret(s)
+                && !is_sequential_string(s)
+                && shannon_entropy(s) >= 3.0
+            {
+                out.push(RawFinding {
+                    severity: Severity::Critical,
+                    category: base_cat,
+                    rule_id: "secret.aws_secret_key",
+                    rule_name: "AWS Secret Access Key",
+                    location: format_location(section_label, Some(line_no), "텍스트"),
+                    masked_match: mask_context_line(line, m.start(), m.end()),
+                    remediation_hint: "AWS IAM Secret Access Key를 즉시 폐기하고 파일에서 제거하세요.".to_string(),
+                });
+                return;
+            }
         }
 
         // GitHub Classic Token (CRC32 offline checksum verified!)
@@ -613,13 +655,13 @@ impl RuleEngine {
             return;
         }
 
-        // Vendor API keys & cloud/SaaS tokens
+        // Vendor API keys & cloud/SaaS tokens (Gitleaks / TruffleHog / Nosey Parker thresholds + stopwords)
         let vendor_checks: &[(&Regex, &'static str, &'static str, f64)] = &[
             (&self.github_fine, "secret.github_pat", "GitHub Fine-Grained PAT", 3.0),
             (&self.gitlab_pat, "secret.gitlab_pat", "GitLab Personal Access Token", 2.8),
-            (&self.slack_token, "secret.slack_token", "Slack API Token", 2.6),
-            (&self.anthropic_key, "secret.anthropic_key", "Anthropic API Key", 3.0),
-            (&self.openai_key, "secret.openai_key", "OpenAI API Key", 3.0),
+            (&self.slack_token, "secret.slack_token", "Slack API Token", 3.2),
+            (&self.anthropic_key, "secret.anthropic_key", "Anthropic API Key", 3.5),
+            (&self.openai_key, "secret.openai_key", "OpenAI API Key", 3.5),
             (&self.google_api_key, "secret.google_api_key", "Google / Gemini API Key", 3.0),
             (&self.hf_token, "secret.huggingface_token", "HuggingFace Token", 2.8),
             (&self.npm_token, "secret.npm_token", "npm Access Token", 3.0),
@@ -635,7 +677,12 @@ impl RuleEngine {
         for &(re, rule_id, rule_name, min_ent) in vendor_checks {
             if let Some(m) = re.find(line) {
                 let s = m.as_str();
-                if !is_placeholder(s) && shannon_entropy(s) >= min_ent {
+                if !is_placeholder(s)
+                    && !has_gitleaks_stopword(s)
+                    && !is_sequential_string(s)
+                    && !is_templated_secret(s)
+                    && shannon_entropy(s) >= min_ent
+                {
                     out.push(RawFinding {
                         severity: Severity::Critical,
                         category: base_cat,
@@ -667,11 +714,12 @@ impl RuleEngine {
             return;
         }
 
-        // Private key PEM / PuTTY header
-        if let Some(m) = self
-            .private_key_header
-            .find(line)
-            .or_else(|| self.putty_header.find(line))
+        // Private key PEM / PuTTY header (skip single-line escaped test literals)
+        if !line.contains(r"PRIVATE KEY-----\n")
+            && let Some(m) = self
+                .private_key_header
+                .find(line)
+                .or_else(|| self.putty_header.find(line))
         {
             out.push(RawFinding {
                 severity: Severity::Critical,
@@ -688,27 +736,40 @@ impl RuleEngine {
         // Azure Storage AccountKey
         if let Some(cap) = self.azure_account_key.captures(line)
             && let Some(m) = cap.get(1)
-            && !is_placeholder(m.as_str())
-            && shannon_entropy(m.as_str()) >= 3.0
         {
-            out.push(RawFinding {
-                severity: Severity::Critical,
-                category: base_cat,
-                rule_id: "secret.azure_account_key",
-                rule_name: "Azure Storage AccountKey",
-                location: format_location(section_label, Some(line_no), "텍스트"),
-                masked_match: mask_context_line(line, m.start(), m.end()),
-                remediation_hint: "Azure Portal에서 스토리지 액세스 키를 재발급(Rotate)하고 파일에서 삭제하세요.".to_string(),
-            });
-            return;
+            let s = m.as_str();
+            if !is_placeholder(s)
+                && !has_gitleaks_stopword(s)
+                && !is_templated_secret(s)
+                && !is_sequential_string(s)
+                && shannon_entropy(s) >= 3.0
+            {
+                out.push(RawFinding {
+                    severity: Severity::Critical,
+                    category: base_cat,
+                    rule_id: "secret.azure_account_key",
+                    rule_name: "Azure Storage AccountKey",
+                    location: format_location(section_label, Some(line_no), "텍스트"),
+                    masked_match: mask_context_line(line, m.start(), m.end()),
+                    remediation_hint: "Azure Portal에서 스토리지 액세스 키를 재발급(Rotate)하고 파일에서 삭제하세요.".to_string(),
+                });
+                return;
+            }
         }
 
         // DB / WAS connection URI with embedded password
         if let Some(cap) = self.db_uri.captures(line)
-            && let Some(m) = cap.get(1)
+            && let (Some(u), Some(m), Some(h)) = (cap.get(1), cap.get(2), cap.get(3))
         {
+            let user = u.as_str();
             let pw = clean_escaped_suffix(m.as_str());
-            if !is_placeholder(pw) && !pw.starts_with('$') && !pw.starts_with('<') && !pw.starts_with('{') {
+            let host = h.as_str();
+            if !is_placeholder(pw)
+                && !is_templated_secret(pw)
+                && !has_gitleaks_stopword(pw)
+                && !is_sequential_string(pw)
+                && !is_local_dummy_db_uri(user, pw, host)
+            {
                 out.push(RawFinding {
                     severity: Severity::Critical,
                     category: base_cat,
@@ -727,7 +788,11 @@ impl RuleEngine {
             && let Some(m) = cap.get(1)
         {
             let pw = clean_escaped_suffix(m.as_str());
-            if !is_placeholder(pw) && !pw.starts_with('$') && !pw.starts_with('<') && !pw.starts_with('{') {
+            if !is_placeholder(pw)
+                && !is_templated_secret(pw)
+                && !has_gitleaks_stopword(pw)
+                && !is_sequential_string(pw)
+            {
                 out.push(RawFinding {
                     severity: Severity::Critical,
                     category: base_cat,
@@ -795,14 +860,25 @@ impl RuleEngine {
 
         // Generic English assignment
         if let Some(cap) = self.generic_en_assign.captures(line)
-            && let Some(m) = cap.get(1)
+            && let Some(m) = cap.get(2)
         {
+            let was_quoted = cap.get(1).is_some_and(|q| !q.as_str().is_empty());
             let val = clean_escaped_suffix(trim_trailing_punct(m.as_str()));
+            let is_code = is_source_code_ext(ext);
+            let ent_ok = if is_code {
+                shannon_entropy(val) >= 3.5
+            } else {
+                shannon_entropy(val) >= 2.3 || has_mixed_secret_classes(val)
+            };
             if !val.starts_with('=')
                 && val.chars().count() >= 6
                 && !is_placeholder(val)
-                && !looks_like_code_expression(val)
-                && (shannon_entropy(val) >= 2.3 || has_mixed_secret_classes(val))
+                && !is_indirect_reference(val, was_quoted, is_code)
+                && !is_templated_secret(val)
+                && !is_likely_id_string(val)
+                && !is_sequential_string(val)
+                && !has_gitleaks_stopword(val)
+                && ent_ok
             {
                 let end_adjusted = m.start() + val.len();
                 out.push(RawFinding {
@@ -827,10 +903,28 @@ impl RuleEngine {
             && let Some(m) = cap.get(1)
         {
             let val = clean_escaped_suffix(trim_trailing_punct(m.as_str()));
+            let val_lower = val.to_ascii_lowercase();
+            let has_hangul = val.chars().any(|c| ('\u{AC00}'..='\u{D7A3}').contains(&c));
+            let has_ascii_digit = val.chars().any(|c| c.is_ascii_digit());
+            let has_digit_or_pw_sym = has_ascii_digit
+                || val.chars().any(|c| {
+                    matches!(
+                        c,
+                        '!' | '@' | '#' | '$' | '%' | '^' | '&' | '*' | '_' | '-' | '+' | '=' | '?' | '~'
+                    )
+                });
             if !val.starts_with('=')
+                && !val.starts_with('.')
                 && val.chars().count() >= 4
                 && !is_placeholder(val)
-                && !looks_like_code_expression(val)
+                && !is_templated_secret(val)
+                && !is_indirect_reference(val, false, is_source_code_ext(ext))
+                && !is_likely_id_string(val)
+                && !has_ignored_filename_or_domain_suffix(&val_lower)
+                && !val.contains("://")
+                && !val_lower.starts_with("youtu.be/")
+                && !(has_hangul && !has_ascii_digit)
+                && (has_digit_or_pw_sym || val.chars().count() >= 8)
                 && has_ascii_credential_char(val)
             {
                 let end_adjusted = m.start() + val.len();
@@ -856,9 +950,13 @@ impl RuleEngine {
         &self,
         lines: &[&str],
         section_label: Option<&str>,
+        file_name_lower: &str,
         matched_lines: &[bool],
         out: &mut Vec<RawFinding>,
     ) {
+        if is_excluded_doc_filename(file_name_lower) {
+            return;
+        }
         for (idx, line) in lines.iter().enumerate() {
             if out.len() >= 64 {
                 break;
@@ -870,6 +968,27 @@ impl RuleEngine {
                 continue;
             }
 
+            let trimmed_hdr = line.trim();
+            let header_delim = if line.contains('\t') {
+                Some('\t')
+            } else if line.contains('|') {
+                Some('|')
+            } else if line.contains(',') {
+                Some(',')
+            } else {
+                None
+            };
+            let looks_tabular_hdr = if header_delim.is_some() {
+                split_table_cells(line).len() >= 2
+            } else {
+                trimmed_hdr.chars().count() <= 80
+                    && !trimmed_hdr.starts_with(['#', '-', '*', '>'])
+                    && !trimmed_hdr.ends_with(['.', '다', '요', '?'])
+            };
+            if !looks_tabular_hdr {
+                continue;
+            }
+
             let mut checked_non_empty = 0usize;
             for offset in 1..=4 {
                 let row_idx = idx + offset;
@@ -877,17 +996,37 @@ impl RuleEngine {
                     break;
                 }
                 let row = lines[row_idx].trim();
-                if row.is_empty() || is_markdown_separator(row) {
+                if row.is_empty()
+                    || is_markdown_separator(row)
+                    || row.starts_with('#')
+                    || row.starts_with("---")
+                {
                     continue;
                 }
                 checked_non_empty += 1;
+                if let Some(delim) = header_delim
+                    && !row.contains(delim)
+                {
+                    if checked_non_empty >= 2 {
+                        break;
+                    }
+                    continue;
+                }
                 let cells = split_table_cells(row);
                 if cells.len() >= 2 {
-                    let non_placeholder_cells = cells
-                        .iter()
-                        .filter(|c| !is_placeholder(c) && has_ascii_credential_char(c))
-                        .count();
-                    if non_placeholder_cells >= 1 {
+                    let has_credential_cell = if header_delim.is_some() {
+                        cells
+                            .iter()
+                            .any(|c| !is_placeholder(c) && has_ascii_credential_char(c))
+                    } else {
+                        cells.iter().any(|c| {
+                            !is_placeholder(c)
+                                && (has_mixed_secret_classes(c)
+                                    || (c.chars().count() >= 6
+                                        && c.chars().any(|ch| ch.is_ascii_digit())))
+                        })
+                    };
+                    if has_credential_cell {
                         let first_cell = cells.first().copied().unwrap_or("항목");
                         let masked_row = format!("{first_cell} | **** (총 {}개 열)", cells.len());
                         out.push(RawFinding {
@@ -915,12 +1054,14 @@ impl RuleEngine {
 
     /// Layers A–D: Handles unlabeled plain-text memos (`새 텍스트 문서.txt`, `memo.txt`, etc.)
     /// containing custom keywords, workplace services, `<id> / <pw>` pairs, or standalone naked passwords.
+    #[allow(clippy::too_many_arguments)]
     fn scan_unlabeled_memo_layers(
         &self,
         lines: &[&str],
         section_label: Option<&str>,
         matched_lines: &[bool],
         custom_keywords: &[String],
+        allow_heuristic_layers: bool,
         allow_standalone: bool,
         out: &mut Vec<RawFinding>,
     ) {
@@ -934,7 +1075,18 @@ impl RuleEngine {
                 continue;
             }
             let line = lines[idx].trim();
-            if line.is_empty() || line.len() > 512 {
+            if line.is_empty()
+                || line.len() > 512
+                || line.starts_with('#')
+                || line.starts_with('|')
+                || line.starts_with("> ")
+                || line.starts_with("```")
+                || line.starts_with("- [ ]")
+                || line.starts_with("- [x]")
+                || line.starts_with("- [X]")
+                || line.starts_with("//")
+                || line.starts_with("/*")
+            {
                 continue;
             }
 
@@ -960,6 +1112,10 @@ impl RuleEngine {
                     });
                     continue;
                 }
+            }
+
+            if !allow_heuristic_layers {
+                continue;
             }
 
             // Layer A: Built-in IPv4 / Email / Account / Workplace Service anchor
@@ -1092,6 +1248,8 @@ impl RuleEngine {
         let trimmed = raw_line.trim();
         if trimmed.is_empty()
             || trimmed.len() > 256
+            || trimmed.starts_with('|')
+            || trimmed.matches('|').count() >= 2
             || trimmed.contains("://")
             || trimmed.contains('=')
             || trimmed.contains('{')
@@ -1134,10 +1292,34 @@ impl RuleEngine {
         let right_part = right_full.trim_start();
 
         let left_chars = left.chars().count();
+        let left_lower = left.to_ascii_lowercase();
+        let is_metadata_label = matches!(
+            left_lower.as_str(),
+            "path"
+                | "file"
+                | "line"
+                | "url"
+                | "date"
+                | "time"
+                | "viewport"
+                | "title"
+                | "status"
+                | "error"
+                | "warning"
+                | "note"
+                | "step"
+                | "feature"
+                | "version"
+                | "host"
+        );
         if !(2..=32).contains(&left_chars)
             || left.split_whitespace().count() > 2
+            || left.contains('/')
+            || left.contains('\\')
+            || left.contains(':')
+            || is_metadata_label
             || left.chars().any(|c| matches!(c, '(' | ')' | '[' | ']' | ';' | '<' | '>'))
-            || has_ignored_filename_or_domain_suffix(&left.to_ascii_lowercase())
+            || has_ignored_filename_or_domain_suffix(&left_lower)
         {
             return None;
         }
@@ -1153,7 +1335,11 @@ impl RuleEngine {
     }
 
     fn find_standalone_password_token<'a>(&self, trimmed_line: &'a str) -> Option<&'a str> {
-        if trimmed_line.contains(char::is_whitespace) {
+        if trimmed_line.contains(char::is_whitespace)
+            || trimmed_line.contains('=')
+            || trimmed_line.contains('/')
+            || trimmed_line.contains('\\')
+        {
             return None;
         }
         let tok = trim_trailing_punct(trimmed_line);
@@ -1168,9 +1354,15 @@ impl RuleEngine {
         let has_lower = tok.chars().any(|c| c.is_ascii_lowercase());
         let has_upper = tok.chars().any(|c| c.is_ascii_uppercase());
         let digit_count = tok.chars().filter(|c| c.is_ascii_digit()).count();
-        let has_special = tok.chars().any(|c| c.is_ascii_punctuation());
+        let has_pw_special = tok.chars().any(|c| {
+            matches!(
+                c,
+                '!' | '@' | '#' | '$' | '%' | '^' | '&' | '*' | '?' | '+' | '~' | '_' | '-'
+            )
+        });
 
-        let strong_three_class = has_alpha && digit_count >= 1 && has_special && shannon_entropy(tok) >= 2.5;
+        let strong_three_class =
+            has_alpha && digit_count >= 1 && has_pw_special && shannon_entropy(tok) >= 2.5;
         let strong_mixed_alnum =
             has_lower && has_upper && digit_count >= 2 && shannon_entropy(tok) >= 3.0;
 
@@ -1192,19 +1384,32 @@ impl RuleEngine {
         let has_lower = tok.chars().any(|c| c.is_ascii_lowercase());
         let has_upper = tok.chars().any(|c| c.is_ascii_uppercase());
         let has_digit = tok.chars().any(|c| c.is_ascii_digit());
-        let has_special = tok.chars().any(|c| c.is_ascii_punctuation());
+        let has_pw_special = tok.chars().any(|c| {
+            matches!(
+                c,
+                '!' | '@' | '#' | '$' | '%' | '^' | '&' | '*' | '?' | '+' | '~' | '_' | '-'
+            )
+        });
+        let has_strong_pw_special = tok
+            .chars()
+            .any(|c| matches!(c, '!' | '@' | '#' | '$' | '%' | '^' | '&' | '*' | '?' | '~'));
 
-        let class_count = u8::from(has_alpha) + u8::from(has_digit) + u8::from(has_special);
+        let class_count = u8::from(has_alpha) + u8::from(has_digit) + u8::from(has_pw_special);
         let entropy = shannon_entropy(tok);
 
         if require_strong {
-            let ok = (class_count == 3 && entropy >= 2.4)
-                || (has_lower && has_upper && has_digit && entropy >= 2.8);
+            let ok = (has_alpha && has_digit && has_pw_special && entropy >= 2.4)
+                || (has_lower && has_upper && has_digit && entropy >= 2.8)
+                || (has_lower && has_upper && has_strong_pw_special && entropy >= 2.8);
             if !ok {
                 return None;
             }
-        } else if class_count < 2 || entropy < 2.2 {
-            return None;
+        } else {
+            let ok = (has_alpha && has_digit && entropy >= 2.2)
+                || (has_lower && has_upper && has_strong_pw_special && entropy >= 2.5);
+            if !ok {
+                return None;
+            }
         }
 
         let bonus = u8::from(has_lower && has_upper);
@@ -1217,8 +1422,16 @@ impl RuleEngine {
         if lower.starts_with("http://")
             || lower.starts_with("https://")
             || tok.contains("://")
-            || tok.starts_with('/')
-            || tok.starts_with('\\')
+            || tok.contains('/')
+            || tok.contains('\\')
+            || tok.contains('=')
+            || tok.contains('`')
+            || tok.contains('(')
+            || tok.contains(')')
+            || tok.contains('[')
+            || tok.contains(']')
+            || tok.contains('<')
+            || tok.contains('>')
             || tok.starts_with("./")
             || tok.starts_with("../")
             || (tok.len() >= 3
@@ -1229,8 +1442,18 @@ impl RuleEngine {
             || self.uuid_re.is_match(tok)
             || self.semver_re.is_match(tok)
             || is_placeholder(tok)
-            || looks_like_code_expression(tok)
+            || is_indirect_reference(tok, false, false)
             || has_ignored_filename_or_domain_suffix(&lower)
+        {
+            return true;
+        }
+
+        // Screen resolutions like 1440x900 or 390x844
+        if let Some((w, h)) = tok.split_once(['x', 'X'])
+            && !w.is_empty()
+            && !h.is_empty()
+            && w.bytes().all(|b| b.is_ascii_digit())
+            && h.bytes().all(|b| b.is_ascii_digit())
         {
             return true;
         }
@@ -1283,6 +1506,27 @@ pub fn check_manual_review_memo(
         .map(|e| e.to_ascii_lowercase())
         .unwrap_or_default();
     if !matches!(ext.as_str(), "txt" | "md") {
+        return None;
+    }
+
+    let path_lower = path.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
+    if [
+        ".egg-info/",
+        ".dist-info/",
+        "/warcraft iii/",
+        "/custommapdata/",
+        "/saved games/",
+        "/my games/",
+        "/steam/",
+        "/.agents/",
+        "/skills/",
+        "/instructions/",
+        "/locales/",
+        "/locale/",
+    ]
+    .iter()
+    .any(|seg| path_lower.contains(seg))
+    {
         return None;
     }
 
@@ -1410,22 +1654,36 @@ fn is_standalone_memo_ext(ext: &str) -> bool {
 }
 
 fn is_excluded_doc_filename(file_name_lower: &str) -> bool {
-    matches!(
-        file_name_lower,
-        "requirements.txt"
-            | "cmakelists.txt"
-            | "license.txt"
-            | "license.md"
-            | "robots.txt"
-            | "package.txt"
-            | "changelog.md"
-            | "readme.md"
-            | "agents.md"
-            | "claude.md"
-            | "skill.md"
-            | "security.md"
-            | "safety_proof_summary.md"
-    )
+    file_name_lower.starts_with("readme")
+        || file_name_lower.starts_with("read me")
+        || (file_name_lower.starts_with("prompt") && file_name_lower.ends_with(".md"))
+        || matches!(
+            file_name_lower,
+            "requirements.txt"
+                | "cmakelists.txt"
+                | "license.txt"
+                | "license.md"
+                | "robots.txt"
+                | "package.txt"
+                | "sources.txt"
+                | "top_level.txt"
+                | "dependency_links.txt"
+                | "entry_points.txt"
+                | "requires.txt"
+                | "contributing.md"
+                | "roadmap.md"
+                | "code_of_conduct.md"
+                | "authors.txt"
+                | "notice.txt"
+                | "third_party_notices.txt"
+                | "changelog.md"
+                | "readme.md"
+                | "agents.md"
+                | "claude.md"
+                | "skill.md"
+                | "security.md"
+                | "safety_proof_summary.md"
+        )
 }
 
 fn has_ignored_filename_or_domain_suffix(lower: &str) -> bool {
@@ -1433,8 +1691,10 @@ fn has_ignored_filename_or_domain_suffix(lower: &str) -> bool {
         ".txt", ".md", ".pdf", ".xlsx", ".xls", ".docx", ".doc", ".pptx", ".ppt", ".hwp", ".hwpx",
         ".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp", ".zip", ".7z", ".rar", ".exe", ".dll",
         ".rs", ".py", ".js", ".ts", ".tsx", ".jsx", ".json", ".yml", ".yaml", ".xml", ".html",
-        ".css", ".log", ".csv", ".tsv", ".toml", ".lock", ".com", ".net", ".org", ".kr", ".io",
-        ".dev", ".ai", ".local", ".internal",
+        ".css", ".log", ".csv", ".tsv", ".toml", ".lock", ".def", ".sh", ".bat", ".ps1", ".cmd",
+        ".cfg", ".conf", ".ini", ".env", ".sum", ".map", ".so", ".dylib", ".whl", ".gz", ".tar",
+        ".dmg", ".msi", ".bak", ".old", ".tmp", ".com", ".net", ".org", ".kr", ".io", ".dev",
+        ".ai", ".local", ".internal",
     ]
     .iter()
     .any(|ext| lower.ends_with(ext))
@@ -1512,21 +1772,27 @@ fn has_mixed_secret_classes(s: &str) -> bool {
     alpha && digit_or_sym
 }
 
-fn looks_like_code_expression(val: &str) -> bool {
-    let lower = val.to_ascii_lowercase();
-    val.starts_with('$')
-        || val.starts_with('<')
-        || val.starts_with('{')
-        || val.starts_with('[')
-        || lower.starts_with("process.env.")
-        || lower.starts_with("os.environ")
-        || lower.starts_with("env.")
-        || lower.starts_with("getenv")
-        || lower.starts_with("config.")
-        || matches!(
-            lower.as_str(),
-            "true" | "false" | "null" | "none" | "undefined" | "string" | "number" | "boolean"
-        )
+fn is_source_code_ext(ext: &str) -> bool {
+    matches!(
+        ext,
+        "rs" | "py"
+            | "js"
+            | "ts"
+            | "tsx"
+            | "jsx"
+            | "java"
+            | "go"
+            | "kt"
+            | "cs"
+            | "rb"
+            | "php"
+            | "c"
+            | "cpp"
+            | "h"
+            | "hpp"
+            | "swift"
+            | "scala"
+    )
 }
 
 pub fn is_placeholder(val: &str) -> bool {
@@ -1791,6 +2057,95 @@ mod tests {
         let benign = "550e8400-e29b-41d4-a716-446655440000\nv2.4.1-beta.1\n2026-12-13T12:00:00Z\nreport_2026.pdf\nhttps://example.com/a/b\n";
         let res_fp = engine.scan_text(Path::new("/tmp/memo.txt"), None, benign, 160, true, &[]);
         assert!(res_fp.is_empty(), "expected 0 false positives, got {res_fp:?}");
+    }
+
+    #[test]
+    fn filters_real_world_code_lockfile_and_doc_false_positives() {
+        let engine = RuleEngine::new();
+
+        // 1. Source code variable references & Base64 PW substrings & Korean prose
+        let py_sample = r#"
+api_key = os.getenv("OPENAI_API_KEY")
+client = Client(api_key=creds.api_key)
+password: redis.password
+font_hash = "sha512-pPWXpBv123456AA=="
+// 발견된 비밀번호·.env를 외부 서버로 전송하지 않습니다
+"#;
+        let py_hits = engine.scan_text(
+            Path::new("/tmp/app/rotator.py"),
+            None,
+            py_sample,
+            py_sample.len() as u64,
+            true,
+            &[],
+        );
+        assert!(py_hits.is_empty(), "unexpected py false positives: {py_hits:?}");
+
+        // 2. Markdown tables, Viewport logs, dotfile .env non-secret vars
+        let md_sample = "| 항목 | v1 (기존 방식) |\n| ---- | -------------- |\n## | **** (총 6개 열)\n";
+        let md_hits = engine.scan_text(
+            Path::new("/tmp/repo/docs/UPGRADE-NOTES.md"),
+            None,
+            md_sample,
+            md_sample.len() as u64,
+            true,
+            &[],
+        );
+        assert!(md_hits.is_empty(), "unexpected md false positives: {md_hits:?}");
+
+        let hud_sample = "Viewport: 1440x900\npath: tests/scanner.rs:511\n";
+        let hud_hits = engine.scan_text(
+            Path::new("/tmp/notes.txt"),
+            None,
+            hud_sample,
+            hud_sample.len() as u64,
+            true,
+            &[],
+        );
+        assert!(hud_hits.is_empty(), "unexpected hud/path false positives: {hud_hits:?}");
+
+        let dotenv_sample = "PORT=3000\n# 2. Internal Self-Hosted GitLab\nPRIMARY_CTX=foo\n";
+        let dotenv_hits = engine.scan_text(
+            Path::new("/tmp/project/.env"),
+            None,
+            dotenv_sample,
+            dotenv_sample.len() as u64,
+            true,
+            &[],
+        );
+        assert!(dotenv_hits.is_empty(), "unexpected .env non-secret hits: {dotenv_hits:?}");
+
+        // 3. Layer E exclusions: Warcraft III, .egg-info, README
+        assert!(
+            check_manual_review_memo(
+                Path::new("/mnt/c/Users/User/Documents/Warcraft III/CustomMapData/181.txt"),
+                209,
+                None,
+                "call Preload(\"foo 1234\")\n",
+                false,
+            )
+            .is_none()
+        );
+        assert!(
+            check_manual_review_memo(
+                Path::new("/tmp/pkg/foo.egg-info/SOURCES.txt"),
+                1815,
+                None,
+                "setup.py\nREADME.md\n",
+                false,
+            )
+            .is_none()
+        );
+        assert!(
+            check_manual_review_memo(
+                Path::new("/mnt/c/Users/User/Downloads/KMSAuto Net/READ ME.txt"),
+                382,
+                None,
+                "1. Run setup\n2. Click activate\n",
+                false,
+            )
+            .is_none()
+        );
     }
 
     #[test]

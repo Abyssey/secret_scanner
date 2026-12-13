@@ -1,0 +1,262 @@
+//! False-positive filtering primitives benchmarked against industry secret scanners:
+//! - Yelp `detect-secrets` (`filters/heuristic.py`: sequential, templated, likely-id, indirect ref)
+//! - Gitleaks (`[[allowlists]]` stopwords & entropy/boundary heuristics)
+//! - TruffleHog (`IsKnownFalsePositive` local dummy credentials)
+
+pub fn is_sequential_string(s: &str) -> bool {
+    let trimmed = s.trim();
+    if trimmed.chars().count() < 6 || !trimmed.is_ascii() {
+        return false;
+    }
+
+    let lower = trimmed.to_ascii_lowercase();
+    let bytes = lower.as_bytes();
+
+    // Repeated 1-3 character cycle (e.g., "123123123", "ababab")
+    for unit in 1..=3usize {
+        if bytes.len() >= unit * 2 && bytes.chunks(unit).all(|c| c == &bytes[..unit][..c.len()]) {
+            return true;
+        }
+    }
+
+    const SEQUENCES: &[&str] = &[
+        "01234567890",
+        "09876543210",
+        "abcdefghijklmnopqrstuvwxyz",
+        "zyxwvutsrqponmlkjihgfedcba",
+        "qwertyuiop",
+        "poiuytrewq",
+        "asdfghjkl",
+        "lkjhgfdsa",
+        "zxcvbnm",
+        "mnbvcxz",
+    ];
+    SEQUENCES.iter().any(|seq| seq.contains(lower.as_str()))
+}
+
+pub fn is_templated_secret(s: &str) -> bool {
+    let trimmed = s.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+
+    if trimmed.starts_with('$')
+        || (trimmed.starts_with("{{") && trimmed.ends_with("}}"))
+        || (trimmed.starts_with("${") && trimmed.ends_with('}'))
+        || (trimmed.starts_with("%{") && trimmed.ends_with('}'))
+        || (trimmed.starts_with("#{") && trimmed.ends_with('}'))
+        || (trimmed.starts_with('<') && trimmed.ends_with('>'))
+        || (trimmed.len() >= 3 && trimmed.starts_with('%') && trimmed.ends_with('%'))
+    {
+        return true;
+    }
+
+    // UPPER_SNAKE_CASE environment variable / constant name (e.g., OPENAI_API_KEY, DB_PASSWORD)
+    trimmed.len() >= 6
+        && trimmed.contains('_')
+        && trimmed
+            .bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+}
+
+pub fn is_likely_id_string(s: &str) -> bool {
+    let trimmed = s.trim();
+    if (!trimmed.contains('-') && !trimmed.contains('_'))
+        || trimmed.chars().any(char::is_whitespace)
+    {
+        return false;
+    }
+    let parts: Vec<&str> = trimmed.split(['-', '_']).collect();
+    parts.len() >= 2
+        && parts
+            .iter()
+            .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_lowercase()))
+}
+
+pub fn is_indirect_reference(val: &str, was_quoted: bool, is_source_code: bool) -> bool {
+    let trimmed = val.trim();
+    let lower = trimmed.to_ascii_lowercase();
+
+    if let Some((before, _)) = trimmed.split_once('(')
+        && !before.is_empty()
+        && before
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'.')
+    {
+        return true;
+    }
+
+    if let Some((before, rest)) = trimmed.split_once('[')
+        && !before.is_empty()
+        && !rest.is_empty()
+        && before
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'.')
+    {
+        return true;
+    }
+
+    if trimmed.starts_with('$')
+        || trimmed.starts_with('<')
+        || trimmed.starts_with('{')
+        || trimmed.starts_with('[')
+        || lower.starts_with("process.env.")
+        || lower.starts_with("os.environ")
+        || lower.starts_with("os.getenv")
+        || lower.starts_with("env.")
+        || lower.starts_with("getenv")
+        || lower.starts_with("config.")
+        || lower.starts_with("document.")
+        || lower.starts_with("this.")
+        || lower.starts_with("self.")
+        || lower.starts_with("settings.")
+        || lower.starts_with("creds.")
+        || lower.starts_with("req.")
+        || lower.starts_with("ctx.")
+        || lower.starts_with("args.")
+        || lower.starts_with("props.")
+        || lower.starts_with("state.")
+        || matches!(
+            lower.as_str(),
+            "true" | "false" | "null" | "none" | "undefined" | "string" | "number" | "boolean"
+        )
+    {
+        return true;
+    }
+
+    if !was_quoted && is_source_code {
+        return !trimmed.is_empty()
+            && trimmed
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'.')
+            && !trimmed.bytes().any(|b| b.is_ascii_digit());
+    }
+
+    false
+}
+
+pub fn has_gitleaks_stopword(secret: &str) -> bool {
+    let lower = secret.to_ascii_lowercase();
+    const STOPWORDS: &[&str] = &[
+        "example",
+        "placeholder",
+        "dummy",
+        "mock",
+        "fake",
+        "changeme",
+        "change_me",
+        "your_api",
+        "your_key",
+        "your_secret",
+        "your_token",
+        "your_pass",
+        "insert_here",
+        "replace_me",
+        "redacted",
+        "not_a_real",
+        "sample_key",
+        "sample_secret",
+        "test_key",
+        "test_secret",
+        "test_token",
+        "test-key",
+        "local-key",
+        "header-key",
+        "sk-test-",
+        "sk-local-",
+        "sk-mock-",
+        "sk-fake-",
+        "sk-dummy-",
+        "sk-header-",
+        "sk-example-",
+        "sk-rotate-",
+    ];
+    STOPWORDS.iter().any(|w| lower.contains(w))
+}
+
+pub fn is_local_dummy_db_uri(user: &str, pw: &str, host: &str) -> bool {
+    let bare_host = if let Some(rest) = host.strip_prefix('[') {
+        rest.split(']').next().unwrap_or(host)
+    } else {
+        host.split(':').next().unwrap_or(host)
+    };
+    let is_local_or_example = matches!(
+        bare_host.to_ascii_lowercase().as_str(),
+        "localhost" | "127.0.0.1" | "::1" | "example.com"
+    );
+    is_local_or_example && (user.eq_ignore_ascii_case(pw) || has_gitleaks_stopword(pw))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sequential_filters_sequences_but_preserves_mixed_secrets() {
+        assert!(is_sequential_string("12345678"));
+        assert!(is_sequential_string("0123456789"));
+        assert!(is_sequential_string("abcdefgh"));
+        assert!(is_sequential_string("qwertyui"));
+        assert!(is_sequential_string("abababab"));
+
+        assert!(!is_sequential_string("qwer1234!"));
+        assert!(!is_sequential_string("abcd1234"));
+        assert!(!is_sequential_string("blueSky99!"));
+        assert!(!is_sequential_string(
+            "sk-proj-AbCdEf1234567890GhIjKlMnOpQrStUvWxYz"
+        ));
+    }
+
+    #[test]
+    fn templated_filters_placeholders_and_env_names_only() {
+        assert!(is_templated_secret("{{API_KEY}}"));
+        assert!(is_templated_secret("${DB_PASSWORD}"));
+        assert!(is_templated_secret("<REDACTED>"));
+        assert!(is_templated_secret("$SECRET_VALUE"));
+        assert!(is_templated_secret("OPENAI_API_KEY"));
+        assert!(is_templated_secret("AWS_SECRET_ACCESS_KEY"));
+
+        assert!(!is_templated_secret("AKIA9999TESTKEY12345"));
+        assert!(!is_templated_secret("SuperSecret!2026"));
+    }
+
+    #[test]
+    fn likely_id_filters_lowercase_kebab_and_snake_names() {
+        assert!(is_likely_id_string("qwen-api-key"));
+        assert!(is_likely_id_string("gemini-api-key"));
+        assert!(is_likely_id_string("my_secret_key"));
+        assert!(is_likely_id_string("sk-local-key"));
+        assert!(is_likely_id_string("sk-header-key"));
+
+        assert!(!is_likely_id_string("sk-proj-AbCdEf1234567890GhIjKlMnOpQrStUvWxYz"));
+        assert!(!is_likely_id_string("dev-pass-2026"));
+        assert!(!is_likely_id_string("KorP@ss2026!"));
+    }
+
+    #[test]
+    fn indirect_reference_detects_calls_indexing_and_code_vars() {
+        assert!(is_indirect_reference("os.getenv(\"OPENAI_API_KEY\")", false, true));
+        assert!(is_indirect_reference("document.getElementById('key')", false, true));
+        assert!(is_indirect_reference("env[\"API_KEY\"]", false, true));
+        assert!(is_indirect_reference("creds.api_key", false, true));
+        assert!(is_indirect_reference("redis.password", false, true));
+        assert!(is_indirect_reference("this.accessKey", false, true));
+
+        assert!(!is_indirect_reference("S3cr3tP@ss99", true, true));
+        assert!(!is_indirect_reference("S3cr3tP@ss99", false, false));
+    }
+
+    #[test]
+    fn gitleaks_stopwords_and_local_dummy_db_uri_work() {
+        assert!(has_gitleaks_stopword("sk-test-1234567890-001"));
+        assert!(has_gitleaks_stopword("sk-local-key"));
+        assert!(has_gitleaks_stopword("your_api_key_here"));
+        assert!(!has_gitleaks_stopword("AKIA9999TESTKEY12345"));
+        assert!(!has_gitleaks_stopword("MegaTopSecretKey!2026#999"));
+
+        assert!(is_local_dummy_db_uri("winappdbg", "winappdbg", "localhost"));
+        assert!(is_local_dummy_db_uri("postgres", "postgres", "127.0.0.1:5432"));
+        assert!(!is_local_dummy_db_uri("admin", "S3cr3tP@ss99", "db.internal:5432"));
+        assert!(!is_local_dummy_db_uri("admin", "ProdDbP@ss2026!", "127.0.0.1:5432"));
+    }
+}

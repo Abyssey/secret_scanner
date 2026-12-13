@@ -405,10 +405,41 @@ fn detect_pgp_or_age(ext: &str, bytes: &[u8]) -> Option<EncryptedHit> {
             detail: "age-encryption.org 헤더 감지됨".to_string(),
         });
     }
-    if bytes
-        .windows(b"-----BEGIN PGP MESSAGE-----".len())
-        .any(|w| w == b"-----BEGIN PGP MESSAGE-----")
-        || matches!(ext, "gpg" | "pgp")
+    let head = &bytes[..bytes.len().min(512)];
+    let head_no_bom = head.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(head);
+    let trimmed_start = head_no_bom
+        .iter()
+        .position(|b| !b.is_ascii_whitespace())
+        .map_or(&[][..], |idx| &head_no_bom[idx..]);
+    let is_source_or_doc_ext = matches!(
+        ext,
+        "rs" | "py"
+            | "js"
+            | "ts"
+            | "tsx"
+            | "jsx"
+            | "go"
+            | "java"
+            | "c"
+            | "cpp"
+            | "h"
+            | "hpp"
+            | "cs"
+            | "rb"
+            | "php"
+            | "md"
+            | "html"
+            | "htm"
+            | "json"
+            | "jsonl"
+            | "yaml"
+            | "yml"
+            | "toml"
+            | "xml"
+            | "log"
+    );
+    if matches!(ext, "gpg" | "pgp")
+        || (!is_source_or_doc_ext && trimmed_start.starts_with(b"-----BEGIN PGP MESSAGE-----"))
     {
         return Some(EncryptedHit {
             rule_id: "enc.pgp",

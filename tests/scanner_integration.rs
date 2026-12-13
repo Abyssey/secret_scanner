@@ -709,3 +709,90 @@ fn detects_all_five_unlabeled_memo_layers_and_avoids_false_positives() {
         assert!(!f.masked_match.contains("1234"));
     }
 }
+
+#[test]
+fn suppresses_real_world_lockfile_code_doc_and_dummy_false_positives() {
+    let dir = TempDir::new("fp_regression");
+    let desktop = dir.path.join("Desktop");
+    let docs = dir.path.join("docs");
+    let downloads = dir.path.join("Downloads/KMSAuto Net");
+    let wc3 = desktop.join("Warcraft III/CustomMapData/ORDR2");
+    let egg = desktop.join("pkg.egg-info");
+    fs::create_dir_all(&desktop).unwrap();
+    fs::create_dir_all(&docs).unwrap();
+    fs::create_dir_all(&downloads).unwrap();
+    fs::create_dir_all(&wc3).unwrap();
+    fs::create_dir_all(&egg).unwrap();
+
+    fs::write(
+        dir.path.join("package-lock.json"),
+        "{\"integrity\": \"sha512-ON0kPWLOJx123456gg==\"}\n",
+    )
+    .unwrap();
+
+    let dummy_test_key = ["sk", "test", "1234567890-001"].join("-");
+    let dummy_local_key = ["sk", "local", "key"].join("-");
+    let rotator_code = format!(
+        "api_key=os.getenv(\"OPENAI_API_KEY\")\n\
+         client = build(api_key=creds.api_key)\n\
+         mock=\"{dummy_test_key}\"\n\
+         fake=\"{dummy_local_key}\"\n\
+         url=\"postgresql://winappdbg:winappdbg@localhost/Crash\"\n"
+    );
+    fs::write(dir.path.join("rotator.py"), rotator_code).unwrap();
+
+    fs::write(
+        dir.path.join("encrypted.rs"),
+        "fn marker() -> &'static str {\n    \"-----BEGIN PGP MESSAGE-----\"\n}\n",
+    )
+    .unwrap();
+
+    fs::write(
+        docs.join("UPGRADE-NOTES.md"),
+        "| 항목 | v1 (기존 방식) |\n| ---- | -------------- |\n",
+    )
+    .unwrap();
+
+    fs::write(wc3.join("181.txt"), "call Preload(\"foo 1234\")\n").unwrap();
+    fs::write(egg.join("SOURCES.txt"), "setup.py\nREADME.md\n").unwrap();
+    fs::write(downloads.join("READ ME.txt"), "1. Setup guide\n2. Close window\n").unwrap();
+    fs::write(
+        dir.path.join("render_metrics.txt"),
+        "Viewport: 1440x900\npath: tests/scanner.rs:511\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.path.join("memo_metrics.txt"),
+        "Viewport: 1440x900\npath: tests/scanner.rs:511\n",
+    )
+    .unwrap();
+    fs::write(
+        desktop.join(".env"),
+        "PORT=3000\n# 2. Internal Self-Hosted GitLab\n",
+    )
+    .unwrap();
+
+    let scanner = ScannerEngine::new();
+    let snap = scanner.run_blocking_scan(ScanRequest {
+        preset: ScanPreset::CustomPaths,
+        custom_paths: vec![dir.path.to_string_lossy().into_owned()],
+        include_encrypted: true,
+        custom_keywords: vec![],
+    });
+
+    // Only Desktop/.env's `file.env` (High) + memo_metrics.txt's Layer E Info ManualReviewMemo may appear;
+    // render_metrics.txt, lockfile, python code dummy, .rs PGP literal, markdown table, Warcraft III, egg-info, READ ME must produce zero findings,
+    // and memo_metrics.txt must produce ZERO actionable (Critical/High/Medium) Layer A-D hits.
+    let actionable: Vec<_> = snap
+        .findings
+        .iter()
+        .filter(|f| f.severity != Severity::Info)
+        .collect();
+    assert_eq!(
+        actionable.len(),
+        1,
+        "expected only 1 actionable finding (file.env), got {actionable:#?}"
+    );
+    assert_eq!(actionable[0].rule_id, "file.env");
+    assert!(!snap.findings.iter().any(|f| f.path.ends_with("render_metrics.txt")));
+}

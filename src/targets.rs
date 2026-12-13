@@ -59,7 +59,7 @@ pub fn resolve_targets(preset: ScanPreset, custom_paths: &[String]) -> Vec<PathB
     match preset {
         ScanPreset::QuickAttackerTargets => {
             if let Some(home) = dirs::home_dir() {
-                push_quick_user_root(&home, &mut raw);
+                push_quick_user_root(&home, true, &mut raw);
             }
             if let Some(desktop) = dirs::desktop_dir() {
                 raw.push(desktop);
@@ -106,7 +106,7 @@ pub fn resolve_targets(preset: ScanPreset, custom_paths: &[String]) -> Vec<PathB
         }
         ScanPreset::WslWindowsUsers => {
             for user_dir in wsl_windows_user_dirs() {
-                push_quick_user_root(&user_dir, &mut raw);
+                push_quick_user_root(&user_dir, false, &mut raw);
                 for sub in [
                     "AppData/Roaming/FileZilla",
                     "AppData/Roaming/DBeaverData",
@@ -140,13 +140,12 @@ pub fn resolve_targets(preset: ScanPreset, custom_paths: &[String]) -> Vec<PathB
     deduplicate_existing_roots(raw)
 }
 
-fn push_quick_user_root(user_root: &Path, out: &mut Vec<PathBuf>) {
+fn push_quick_user_root(user_root: &Path, include_onedrive: bool, out: &mut Vec<PathBuf>) {
     for rel in [
         // Employee end-user folders
         "Desktop",
         "Documents",
         "Downloads",
-        "OneDrive",
         "바탕 화면",
         "문서",
         "다운로드",
@@ -198,6 +197,9 @@ fn push_quick_user_root(user_root: &Path, out: &mut Vec<PathBuf>) {
         "Library/DBeaverData",
     ] {
         out.push(user_root.join(rel));
+    }
+    if include_onedrive {
+        out.push(user_root.join("OneDrive"));
     }
 }
 
@@ -300,7 +302,9 @@ pub fn should_skip_dir(path: &Path) -> bool {
             | ".nuget"
             | "pods"
             | "deriveddata"
-    ) {
+    ) || lower.ends_with(".egg-info")
+        || lower.ends_with(".dist-info")
+    {
         return true;
     }
 
@@ -308,6 +312,8 @@ pub fn should_skip_dir(path: &Path) -> bool {
     let path_lower = path_str.to_ascii_lowercase();
     // Note: `.git` itself is NOT skipped so `.git/config` Basic Auth URLs are scanned,
     // while heavy `.git/objects`, `.git/logs`, `.git/hooks`, `.git/refs` ARE skipped.
+    // Top-level AI configs (`.gemini`, `.claude`, `.cursor`) stay scanned, while verbose
+    // conversation transcripts, extension bundles, and game custom map caches are skipped.
     if path_lower.ends_with("/.git/objects")
         || path_lower.ends_with("/.git/logs")
         || path_lower.ends_with("/.git/hooks")
@@ -320,6 +326,44 @@ pub fn should_skip_dir(path: &Path) -> bool {
         || path_lower.ends_with("/appdata/local/temp")
         || path_lower.ends_with("/programdata/microsoft")
         || path_lower.ends_with("/library/caches")
+        || path_lower.ends_with("/.gemini/antigravity")
+        || path_lower.ends_with("/.gemini/antigravity-browser-profile")
+        || path_lower.ends_with("/.gemini/antigravity-backup")
+        || path_lower.ends_with("/.gemini/antigravity-cli")
+        || path_lower.ends_with("/.gemini/antigravity-ide")
+        || path_lower.ends_with("/.gemini/logs")
+        || path_lower.ends_with("/.gemini/bin")
+        || path_lower.ends_with("/.gemini/config/skills")
+        || path_lower.ends_with("/.gemini/config/plugins")
+        || path_lower.ends_with("/.gemini/config/projects")
+        || path_lower.ends_with("/.gemini/config/sidecars")
+        || path_lower.ends_with("/.gemini/tmp")
+        || path_lower.ends_with("/.claude/projects")
+        || path_lower.ends_with("/.claude/debug")
+        || path_lower.ends_with("/.claude/file-history")
+        || path_lower.ends_with("/.claude/todos")
+        || path_lower.ends_with("/.claude/plugins")
+        || path_lower.ends_with("/.codex/sessions")
+        || path_lower.ends_with("/.codex/archived_sessions")
+        || path_lower.ends_with("/.codex/skills")
+        || path_lower.ends_with("/.codex/plugins")
+        || path_lower.ends_with("/.codex/vendor_imports")
+        || path_lower.ends_with("/.codex/sqlite")
+        || path_lower.ends_with("/.codex/browser")
+        || path_lower.ends_with("/.codex/.sandbox")
+        || path_lower.ends_with("/.codex/.sandbox-bin")
+        || path_lower.ends_with("/.codex/node_repl")
+        || path_lower.ends_with("/.codex/code-review-plugin")
+        || path_lower.ends_with("/.codex/visualizations")
+        || path_lower.ends_with("/.codex/.tmp")
+        || path_lower.ends_with("/.codex/tmp")
+        || path_lower.ends_with("/.codex/computer-use")
+        || path_lower.ends_with("/.codex/pets")
+        || path_lower.ends_with("/.codex/thread-writer-locks")
+        || path_lower.ends_with("/.cursor/extensions")
+        || path_lower.ends_with("/.vscode/extensions")
+        || path_lower.ends_with("/.agents/skills")
+        || path_lower.ends_with("/warcraft iii/custommapdata")
     {
         return true;
     }
@@ -352,7 +396,24 @@ mod tests {
         assert!(should_skip_dir(Path::new("/mnt/c/Windows")));
         assert!(should_skip_dir(Path::new("/home/user/repo/.git/objects")));
         assert!(should_skip_dir(Path::new("/home/user/.m2/repository")));
+        assert!(should_skip_dir(Path::new("/home/user/pkg/foo.egg-info")));
+        assert!(should_skip_dir(Path::new("/home/user/.gemini/antigravity")));
+        assert!(should_skip_dir(Path::new(
+            "/mnt/c/Users/User/.gemini/antigravity-browser-profile"
+        )));
+        assert!(should_skip_dir(Path::new("/home/user/.gemini/config/skills")));
+        assert!(should_skip_dir(Path::new("/home/user/.claude/projects")));
+        assert!(should_skip_dir(Path::new("/home/user/.codex/sessions")));
+        assert!(should_skip_dir(Path::new("/home/user/.cursor/extensions")));
+        assert!(should_skip_dir(Path::new("/home/user/.agents/skills")));
+        assert!(should_skip_dir(Path::new(
+            "/mnt/c/Users/User/Documents/Warcraft III/CustomMapData"
+        )));
         assert!(!should_skip_dir(Path::new("/home/user/repo/.git")));
+        assert!(!should_skip_dir(Path::new("/home/user/.gemini")));
+        assert!(!should_skip_dir(Path::new("/home/user/.claude")));
+        assert!(!should_skip_dir(Path::new("/home/user/.codex")));
+        assert!(!should_skip_dir(Path::new("/home/user/.cursor")));
         assert!(!should_skip_dir(Path::new("/home/user/.ssh")));
         assert!(!should_skip_dir(Path::new("/home/user/Desktop")));
     }

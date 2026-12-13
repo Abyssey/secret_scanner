@@ -47,18 +47,18 @@
 2. **네트워크 포트 실시간 확인**
    - 실행 중 명령 프롬프트(CMD)에서 `netstat -ano | findstr LISTENING` (Linux: `ss -tanp`) 실행 시 외부 IP 연결(`ESTABLISHED`)은 **0건**이며 오직 내 PC 내부인 `127.0.0.1` 포트 1개만 열려 있습니다.
 3. **실행 파일 무결성(SHA-256) 대조**
-   - 프로그램 상단 **`[이 프로그램 안전한가요? (증명 보기)]`** 버튼을 누르면 실행 파일 스스로 계산한 실시간 **SHA-256 해시**가 표시됩니다.
+   - 프로그램 상단 **`안전성 증명`** 버튼을 누르면 실행 파일 스스로 계산한 실시간 **SHA-256 해시**가 표시됩니다.
    - Windows PowerShell `Get-FileHash .\local-secret-audit.exe -Algorithm SHA256` (또는 `dist/SHA256SUMS.txt`) 값과 일치하는지 확인하세요.
 
 ---
 
 ## 5. 최신 검증 및 공식 바이너리 SHA-256 해시
 
-- **자동화 테스트 (`cargo test --all-targets`)**: 총 **22개 테스트 통과** (단위 11 + 통합 7 + 보안감사 4, 실패 0건)
+- **자동화 테스트 (`cargo test --all-targets`)**: 총 **29개 테스트 통과** (단위 17 + 통합 8 + 보안감사 4, 실패 0건)
 - **정적 린트 (`cargo clippy --all-targets -- -D warnings`)**: 경고 **0건**
 - **ELF / PE32+ 기계어 심볼 감사**: 아웃바운드 `connect`·DNS(`getaddrinfo`)·파일삭제(`DeleteFileW`/`unlink`)·DPAPI(`CryptUnprotectData`) 심볼 **0건**
 
 ```text
-2e9d0c5c031b94ed50383e3e8f7684997d8a9f920646a0a5b14eb165004eb05e  local-secret-audit
-f34c8aca8e465fd783fcc7d29e337ceaaf7487694170e4c548f9fa8798af0eb4  local-secret-audit.exe
+abc354ccdf96af3be6bedac7ab26c6284e6f5b6010a3c6a691d716d0a29ad3cc  local-secret-audit
+d85aa8e058a52930cd14a9c0e6d9f40a5d884daad46e88c195033982b9ac3c96  local-secret-audit.exe
 ```

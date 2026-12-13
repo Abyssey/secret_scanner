@@ -23,26 +23,28 @@
   - 현대·구형 Office 및 한글 문서(`.xlsx`, `.docx`, `.pptx`, `.hwpx`, `.hwp`, `.xls`, `.doc`, `.ppt`, `.pdf`)
   - **무압축해제 `.zip` 아카이브 심층 스캔**: 백업 `.zip` 내부의 `.env`·키·문서를 디스크 임시파일 생성 없이 RAM에서만 검사 (Zip-Bomb 용량 상한 방어)
 - **암호화(비밀번호 보호) 파일 자동 식별**: 암호 설정된 `.xlsx`/`.docx`/`.pptx`/`.xls`/`.doc`, `.hwp`/`.hwpx`, `.pdf`, `.zip`, `.7z`, `.rar`, KeePass `.kdbx`, `.gpg`/`.age` 탐지.
-- **100% 읽기 전용 + 즉시 탐색기 열기 + 실시간 조치 워크플로우**:
-  - `위치 열기`로 Windows 네이티브 Win32 Shell COM (`SHOpenFolderAndSelectItems` 상주 STA 스레드) 및 WSL2 무서브프로세스 경로 변환(`wsl_to_windows_path`)을 통해 탐색기에서 해당 파일만 즉시 하이라이트 선택 (앱 내 자동 삭제 0%)
-  - 파일 카드 행 전체 클릭으로 상세 내역 펼치기/접기, 파일 경로 텍스트 클릭으로 클립보드 복사 (행당 `위치 열기`·`조치 완료` 단 2개 버튼만 노출)
-  - 탐색기에서 파일 삭제 후 브라우저 창으로 돌아오면 **자동으로 삭제 여부를 감지(`파일 삭제 확인됨`)**
-  - 파일 삭제 대신 비밀번호만 교체한 설정 파일용 `조치 완료`, 실시간 조치 진행률 바, 부서 제출용 **`점검 완료 확인서 (시크릿 0%)` 인쇄/PDF** 및 **시크릿 제외 CSV 다운로드**
-  - 상단 **`안전성 증명`** 모달에서 실행 파일 스스로 계산한 실시간 **SHA-256 무결성 해시** 확인 가능.
-  - **점진적 공개 기반 데스크톱 UI ([src/web/ui.html](src/web/ui.html))**: 초기 화면에서는 스캔 범위·시작 버튼만 노출하고, 사내 키워드·테스트 코드 포함(`--include-tests`) 등 `고급 옵션`·가이드·결과 워크스페이스·대용량 파일 초과 항목(`나머지 N건 더 보기`)은 필요할 때만 펼쳐집니다.
+- **100% 읽기 전용 + 3범위 전수조사 + 2026 설정 파일 커버 + 문서 우선 워크플로우**:
+  - **1회 전수조사 중심 3가지 범위**: **`전체 검사`**(PC 전체 + WSL2 시 Windows·WSL 양쪽 동시 점검), **`WSL 환경 검사`**(비WSL 개발 PC에서는 **`개발·접속 설정`**), **`특정 경로`** 3가지 라디오 선택과 단일 기본 CTA로 즉시 실행합니다.
+  - **2026년 12월 기준 인포스틸러 주요 탈취 설정 파일 커버**: `.npmrc` (`_authToken`), GitHub CLI(`gh/hosts.yml`), `rclone.conf`, `mcp.json`/`.mcp.json`, WireGuard(`PrivateKey`), HashiCorp Vault(`hvs.`), Linear(`lin_api_`), Notion(`ntn_`), Groq(`gsk_`), Perplexity(`pplx-`), xAI(`xai-`), `.s3cfg`/`.boto`/`.dockercfg`/`ngrok.yml`/`credentials.tfrc.json`, `.claude.json`/`.windsurf`/`.codeium`, `Navicat`/`TablePlus`/`Termius` 등을 집중 탐지하고 IDE 확장·언어 툴체인 캐시(`.vscode-server`/`.antigravity-ide-server`/`.local/opt`/`.pyenv`/`uv`)를 자동 제외합니다.
+  - **문서·메모 최우선 정렬 (`document_priority_tier`)**: 일반 텍스트 메모(`.txt`/`.md`), Office/한글/PDF 문서, 암호화 파일을 `.env`나 숨김 CLI 캐시보다 항상 상단에 우선 표시
+  - **순수 Astryx UI 모듈 (`frontend/`, `@astryxdesign/core`)**: `AppShell` · `TopNav` · `Center` · `RadioList` · `ProgressBar` · `TabList` · `ListItem` · `CodeBlock` · `Dialog` · `AlertDialog`로 군더더기 없는 3단계 플로우(범위 선택 → 검사 → 결과 조치) 구성, 행 클릭 펼침/접기 지원
+  - `폴더 열기`로 Windows 네이티브 Win32 Shell COM (`SHOpenFolderAndSelectItems` 상주 STA 스레드) 및 WSL2 무서브프로세스 경로 변환(`wsl_to_windows_path`)을 통해 탐색기에서 해당 파일만 즉시 하이라이트 선택 (앱 내 자동 삭제 0%)
+  - 탐색기에서 파일 삭제 후 브라우저 창으로 돌아오면 **자동으로 삭제 여부를 감지(`파일 삭제됨`)**
+  - 파일 삭제 대신 비밀번호만 교체한 설정 파일용 `완료` 체크 및 상단 **`오프라인 검증`** 모달에서 실행 파일 **SHA-256 무결성 해시** 확인 가능.
 
 ## 빠른 실행 (임직원용)
 
 1. `local-secret-audit.exe` (Windows) 또는 `local-secret-audit` (Linux/macOS)를 실행합니다.
-2. 자동으로 열린 로컬 웹 UI(`127.0.0.1`)에서 **지금 점검 시작**을 클릭합니다 (필요 시 **고급 옵션**을 열어 사내 시스템명·본인 아이디 추가 입력).
-3. 탐지된 파일 행을 클릭해 상세 내역을 확인한 뒤 **위치 열기**를 눌러 직접 삭제하거나, 비밀번호 재발급 후 **조치 완료**를 클릭합니다.
-4. 필요 시 **점검 완료 확인서**를 인쇄/PDF 저장한 뒤 우측 상단 **종료**로 메모리를 비우고 종료합니다.
+2. 자동으로 열린 로컬 웹 UI(`127.0.0.1`)에서 **전체 검사** · **WSL 환경 검사** · **특정 경로** 중 하나를 고르고 검사 시작 버튼을 클릭합니다 (필요 시 **추가 옵션**을 열어 키워드 추가).
+3. 최상단에 우선 정렬된 문서·메모 행을 클릭해 상세 내역을 확인한 뒤 **폴더 열기**로 직접 삭제하거나, 비밀번호 변경 후 **완료**를 클릭합니다.
+4. 우측 상단 **종료**를 누르고 확인하면 메모리를 즉시 비우고 종료됩니다.
 
 ## 개발자 / 보안담당자 CLI & 재현 빌드
 
 ```bash
-# 헤드리스 CLI 빠른 스캔 (+ 사내 시스템 키워드 추가 탐색)
-./dist/local-secret-audit --cli --preset quick --keyword "사내포털,그룹웨어"
+# 헤드리스 CLI 전체 검사 / WSL 환경 검사 (+ 사내 시스템 키워드 추가 탐색)
+./dist/local-secret-audit --cli --preset full --keyword "사내포털,그룹웨어"
+./dist/local-secret-audit --cli --preset wsl-env
 
 # 개발 테스트 코드(tests/, test_*.py 등)까지 포함해 점검
 ./dist/local-secret-audit --cli --preset quick --include-tests

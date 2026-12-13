@@ -1,0 +1,14 @@
+{
+  "name": "scanner",
+  "like": "neutral",
+  "mode": "both",
+  "settings": [
+    {
+      "thing": "accent",
+      "value": "#2563EB",
+      "source": "dial"
+    }
+  ],
+  "lifted": [],
+  "palette": "1b85c280155c1948f79a1bc1e51897cd55bd3b535aceac70b758a3bcf3ab9861"
+}

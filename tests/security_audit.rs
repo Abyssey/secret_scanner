@@ -104,12 +104,32 @@ fn src_is_strictly_read_only_and_zero_outbound_sockets() {
 
 #[test]
 fn ui_html_contains_zero_external_http_urls() {
-    let ui_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/web/ui.html");
-    let html = fs::read_to_string(&ui_path).expect("read ui.html");
-    assert!(
-        !html.contains("http://") && !html.contains("https://"),
-        "ui.html must never embed external http:// or https:// URLs"
-    );
+    let dist_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("frontend/dist");
+    for rel in ["index.html", "assets/app.css"] {
+        let content = fs::read_to_string(dist_dir.join(rel))
+            .unwrap_or_else(|e| panic!("failed to read {rel}: {e}"));
+        assert!(
+            !content.contains("http://") && !content.contains("https://"),
+            "{rel} must never embed external http:// or https:// URLs"
+        );
+    }
+
+    let js = fs::read_to_string(dist_dir.join("assets/app.js")).expect("read assets/app.js");
+    for scheme in ["http://", "https://"] {
+        let mut search_from = 0;
+        while let Some(rel_idx) = js[search_from..].find(scheme) {
+            let idx = search_from + rel_idx;
+            let slice = &js[idx..];
+            let allowed = slice.starts_with("http://www.w3.org/")
+                || slice.starts_with("https://react.dev/errors");
+            assert!(
+                allowed,
+                "Unexpected URL in frontend bundle assets/app.js: {}",
+                &slice[..slice.len().min(80)]
+            );
+            search_from = idx + scheme.len();
+        }
+    }
 }
 
 #[test]

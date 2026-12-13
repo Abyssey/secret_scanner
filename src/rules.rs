@@ -36,6 +36,14 @@ pub struct RuleEngine {
     payment_live_sk: Regex,
     private_key_header: Regex,
     putty_header: Regex,
+    wireguard_private_key: Regex,
+    npm_auth_token: Regex,
+    vault_token: Regex,
+    linear_api_key: Regex,
+    notion_token: Regex,
+    groq_api_key: Regex,
+    perplexity_api_key: Regex,
+    xai_api_key: Regex,
     azure_account_key: Regex,
     db_uri: Regex,
     http_basic_auth_url: Regex,
@@ -96,6 +104,14 @@ impl RuleEngine {
             "aiza",
             "hf_",
             "npm_",
+            "_authtoken",
+            "hvs.",
+            "lin_api_",
+            "ntn_",
+            "gsk_",
+            "pplx-",
+            "xai-",
+            "privatekey",
             "-----begin",
             "putty-user-key-file",
             "service_account",
@@ -168,6 +184,20 @@ impl RuleEngine {
             )
             .unwrap(),
             putty_header: Regex::new(r"(PuTTY-User-Key-File-[23]:)").unwrap(),
+            wireguard_private_key: Regex::new(
+                r"(?i)^\s*PrivateKey\s*=\s*([A-Za-z0-9+/]{42,43}=)\s*$",
+            )
+            .unwrap(),
+            npm_auth_token: Regex::new(
+                r"//[^\s]+/:_authToken=([A-Za-z0-9._\-]{16,})",
+            )
+            .unwrap(),
+            vault_token: Regex::new(r"\b(hvs\.[A-Za-z0-9_\-]{24,})\b").unwrap(),
+            linear_api_key: Regex::new(r"\b(lin_api_[A-Za-z0-9]{40})\b").unwrap(),
+            notion_token: Regex::new(r"\b(ntn_[A-Za-z0-9]{40,})\b").unwrap(),
+            groq_api_key: Regex::new(r"\b(gsk_[A-Za-z0-9]{48,})\b").unwrap(),
+            perplexity_api_key: Regex::new(r"\b(pplx-[A-Za-z0-9]{48})\b").unwrap(),
+            xai_api_key: Regex::new(r"\b(xai-[A-Za-z0-9]{60,})\b").unwrap(),
             azure_account_key: Regex::new(r"(?i)AccountKey=([A-Za-z0-9+/=]{40,})").unwrap(),
             db_uri: Regex::new(
                 r#"(?i)\b(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|redis|rediss|amqps?|mssql|oracle|jdbc:[a-z0-9]+)://([^\s:/@'"]+):([^\s/@'"]{3,})@([^\s/'"]+)"#,
@@ -297,25 +327,41 @@ impl RuleEngine {
         }
 
         // 2. Credential config files
-        if matches!(
-            lower.as_str(),
-            ".npmrc"
-                | ".pypirc"
-                | ".netrc"
-                | "_netrc"
-                | ".pgpass"
-                | "pgpass.conf"
-                | ".my.cnf"
-                | ".vault-token"
-                | ".git-credentials"
-                | "settings-security.xml"
-                | "terraform.tfvars"
-                | "secrets.yml"
-                | "secrets.yaml"
-                | "secrets.json"
-                | "kubeconfig"
-        ) || norm_path.ends_with("/.aws/credentials")
-            || norm_path.ends_with("/.kube/config")
+        let is_extension_or_dep =
+            norm_path.contains("/extensions/") || norm_path.contains("/node_modules/");
+        if !is_extension_or_dep
+            && (matches!(
+                lower.as_str(),
+                ".npmrc"
+                    | ".pypirc"
+                    | ".netrc"
+                    | "_netrc"
+                    | ".pgpass"
+                    | "pgpass.conf"
+                    | ".my.cnf"
+                    | ".vault-token"
+                    | ".git-credentials"
+                    | "settings-security.xml"
+                    | "terraform.tfvars"
+                    | "credentials.tfrc.json"
+                    | "rclone.conf"
+                    | ".s3cfg"
+                    | ".boto"
+                    | ".dockercfg"
+                    | "ngrok.yml"
+                    | "application_default_credentials.json"
+                    | "secrets.yml"
+                    | "secrets.yaml"
+                    | "secrets.json"
+                    | "kubeconfig"
+            ) || norm_path.ends_with("/.aws/credentials")
+                || norm_path.ends_with("/.kube/config")
+                || norm_path.ends_with("/gh/hosts.yml")
+                || norm_path.ends_with("/github cli/hosts.yml")
+                || norm_path.ends_with("/.cargo/credentials")
+                || norm_path.ends_with("/.cargo/credentials.toml")
+                || norm_path.ends_with("/.composer/auth.json")
+                || norm_path.ends_with("/.gem/credentials"))
         {
             return Some(RawFinding {
                 severity: Severity::High,
@@ -410,7 +456,11 @@ impl RuleEngine {
                     | "ods"
                     | "rtf"
             );
-        if is_doc_or_archive {
+        let is_hidden_app_state_noext = ext.is_empty()
+            && (norm_path.contains("/.config/")
+                || norm_path.contains("/.local/")
+                || norm_path.contains("/.cache/"));
+        if is_doc_or_archive && !is_hidden_app_state_noext {
             let suspicious_name_tokens = [
                 "비밀번호",
                 "패스워드",
@@ -675,6 +725,12 @@ impl RuleEngine {
             (&self.supabase_token, "secret.supabase_token", "Supabase Access Token", 2.8),
             (&self.databricks_pat, "secret.databricks_pat", "Databricks Access Token", 2.8),
             (&self.payment_live_sk, "secret.payment_live_sk", "결제 PG Live Secret Key", 2.8),
+            (&self.vault_token, "secret.vault_token", "HashiCorp Vault Token", 2.8),
+            (&self.linear_api_key, "secret.linear_api_key", "Linear API Key", 3.2),
+            (&self.notion_token, "secret.notion_token", "Notion Integration Token", 3.2),
+            (&self.groq_api_key, "secret.groq_api_key", "Groq API Key", 3.2),
+            (&self.perplexity_api_key, "secret.perplexity_api_key", "Perplexity API Key", 3.2),
+            (&self.xai_api_key, "secret.xai_api_key", "xAI API Key", 3.2),
         ];
         for &(re, rule_id, rule_name, min_ent) in vendor_checks {
             if let Some(m) = re.find(line) {
@@ -712,6 +768,40 @@ impl RuleEngine {
                 location: format_location(section_label, Some(line_no), "텍스트"),
                 masked_match: mask_context_line(line, m.start(), m.end()),
                 remediation_hint: "노출된 웹훅 URL을 재생성하거나 폐기하고 파일에서 제거하세요.".to_string(),
+            });
+            return;
+        }
+
+        // WireGuard private key
+        if let Some(cap) = self.wireguard_private_key.captures(line)
+            && let Some(m) = cap.get(1)
+        {
+            out.push(RawFinding {
+                severity: Severity::Critical,
+                category: FindingCategory::PrivateKeyCert,
+                rule_id: "secret.wireguard_private_key",
+                rule_name: "WireGuard VPN 개인키",
+                location: format_location(section_label, Some(line_no), "설정"),
+                masked_match: mask_context_line(line, m.start(), m.end()),
+                remediation_hint: "노출된 WireGuard 개인키를 폐기하고 새 키 쌍으로 재발급하세요.".to_string(),
+            });
+            return;
+        }
+
+        // NPM registry _authToken in .npmrc
+        if let Some(cap) = self.npm_auth_token.captures(line)
+            && let Some(m) = cap.get(1)
+            && !is_placeholder(m.as_str())
+            && !is_templated_secret(m.as_str())
+        {
+            out.push(RawFinding {
+                severity: Severity::Critical,
+                category: FindingCategory::CredentialFile,
+                rule_id: "secret.npm_auth_token",
+                rule_name: "NPM 레지스트리 인증 토큰 (.npmrc)",
+                location: format_location(section_label, Some(line_no), "설정"),
+                masked_match: mask_context_line(line, m.start(), m.end()),
+                remediation_hint: "npm 계정에서 해당 Access Token을 즉시 폐기하고 .npmrc의 평문 토큰을 제거하세요.".to_string(),
             });
             return;
         }
@@ -917,6 +1007,12 @@ impl RuleEngine {
         if let Some(cap) = self.generic_ko_assign.captures(line)
             && let Some(m) = cap.get(1)
         {
+            let cap0_has_hangul = cap
+                .get(0)
+                .is_some_and(|full| full.as_str().chars().any(|c| ('\u{AC00}'..='\u{D7A3}').contains(&c)));
+            if !cap0_has_hangul && is_source_code_ext(ext) {
+                return;
+            }
             let val = clean_escaped_suffix(trim_trailing_punct(m.as_str()));
             let val_lower = val.to_ascii_lowercase();
             let has_hangul = val.chars().any(|c| ('\u{AC00}'..='\u{D7A3}').contains(&c));
@@ -1761,6 +1857,15 @@ fn is_excluded_doc_filename(file_name_lower: &str) -> bool {
             file_name_lower,
             "requirements.txt"
                 | "cmakelists.txt"
+                | "copyright"
+                | "copyright.txt"
+                | "copyright.md"
+                | "copying"
+                | "copying.txt"
+                | "history.txt"
+                | "history.md"
+                | "changelog.txt"
+                | "license"
                 | "license.txt"
                 | "license.md"
                 | "robots.txt"
@@ -1804,7 +1909,6 @@ fn is_excluded_doc_filename(file_name_lower: &str) -> bool {
                 | "releasenotes.txt"
                 | "release_notes.txt"
                 | "release-notes.txt"
-                | "changelog.txt"
                 | "changes.txt"
         )
 }
@@ -1930,6 +2034,7 @@ fn is_source_code_ext(ext: &str) -> bool {
     matches!(
         ext,
         "rs" | "py"
+            | "zig"
             | "js"
             | "ts"
             | "tsx"
@@ -2097,6 +2202,7 @@ fn is_ai_cli_auth_file(path: &Path) -> bool {
         || norm.ends_with("/.gemini/oauth_creds.json")
         || norm.ends_with("/.claude/.credentials.json")
         || norm.ends_with("/.claude/credentials.json")
+        || norm.ends_with("/.claude.json")
 }
 
 fn is_public_non_auth_jwt(line: &str, match_start: usize, token: &str) -> bool {
@@ -2188,6 +2294,31 @@ mod tests {
         let res = engine.scan_text(Path::new("/tmp/.git/config"), None, git_cfg, 120, false, &[]);
         assert!(res.iter().any(|f| f.rule_id == "secret.http_basic_auth_url"));
         assert!(!res[0].masked_match.contains("MyGitPatToken_2026!"));
+
+        // 2026 infostealer targets: WireGuard PrivateKey, NPM _authToken, Linear/Groq/xAI/Vault
+        let wg_cfg = "[Interface]\nPrivateKey = oL3x9mP2rT5vW8yB1nD4qF7jK0cM6sZ9aH2eU5iY8kE=\n";
+        let wg_res = engine.scan_text(Path::new("/tmp/wg0.conf"), None, wg_cfg, 80, false, &[]);
+        assert!(wg_res.iter().any(|f| f.rule_id == "secret.wireguard_private_key"));
+
+        let npmrc = "//registry.npmjs.org/:_authToken=npm_secret_token_9876543210abcd\n";
+        let npm_res = engine.scan_text(Path::new("/tmp/.npmrc"), None, npmrc, 80, false, &[]);
+        assert!(npm_res.iter().any(|f| f.rule_id == "secret.npm_auth_token"));
+
+        let fake_linear = format!("{}{}", "lin_api_", "AbCdEf0123456789GhIjKlMnOpQrStUvWxYz1234");
+        let mcp_json = format!(
+            "{{\n  \"mcpServers\": {{\n    \"linear\": {{ \"env\": {{ \"LINEAR_API_KEY\": \"{fake_linear}\" }} }}\n  }}\n}}\n"
+        );
+        let mcp_res = engine.scan_text(Path::new("/tmp/mcp.json"), None, &mcp_json, mcp_json.len() as u64, false, &[]);
+        assert!(mcp_res.iter().any(|f| f.rule_id == "secret.linear_api_key"));
+
+        assert!(engine.scan_filename(Path::new("/home/u/.config/gh/hosts.yml")).is_some());
+        assert!(engine.scan_filename(Path::new("/home/u/.config/rclone/rclone.conf")).is_some());
+        assert!(engine.scan_filename(Path::new("/home/u/.vscode-server/extensions/foo/.npmrc")).is_none());
+        assert!(engine.scan_filename(Path::new("/home/u/.config/antigravity/credential-user-scope")).is_none());
+
+        // Trailing-punct snake_case arg & ASCII `pw:` in zig/py source must stay suppressed
+        let src_fp = "api_key=chosen_key,\npub extern \"c\" fn pw_dup(pw: [*c]const u8) ?*passwd\n";
+        assert!(engine.scan_text(Path::new("/tmp/openbsd.zig"), None, src_fp, 80, false, &[]).is_empty());
     }
 
     #[test]

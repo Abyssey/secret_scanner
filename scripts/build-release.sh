@@ -6,19 +6,27 @@ cd "${ROOT_DIR}"
 
 export PATH="${HOME}/.local/bin:${PATH}"
 
-echo "[1/6] Running cargo test --all-targets..."
+echo "[1/7] Building Astryx frontend & running astryx doctor..."
+(
+  cd "${ROOT_DIR}/frontend"
+  npm run typecheck
+  npm run build
+  npx astryx doctor --built .
+)
+
+echo "[2/7] Running cargo test --all-targets..."
 cargo test --all-targets
 
-echo "[2/6] Running cargo clippy --all-targets -- -D warnings..."
+echo "[3/7] Running cargo clippy --all-targets -- -D warnings..."
 cargo clippy --all-targets -- -D warnings
 
-echo "[3/6] Building Linux release binary..."
+echo "[4/7] Building Linux release binary..."
 cargo build --release
 
 mkdir -p dist
 cp target/release/local-secret-audit dist/local-secret-audit
 
-echo "[4/6] Cross-compiling Windows x86_64 .exe..."
+echo "[5/7] Cross-compiling Windows x86_64 .exe..."
 WIN_BUILT=0
 if command -v zig >/dev/null 2>&1; then
   rustup target add x86_64-pc-windows-gnullvm >/dev/null 2>&1 || true
@@ -34,7 +42,7 @@ if [[ "${WIN_BUILT}" -eq 0 ]]; then
   exit 1
 fi
 
-echo "[5/6] Auditing compiled ELF & PE32+ binary import tables (zero outbound connect / zero file delete)..."
+echo "[6/7] Auditing compiled ELF & PE32+ binary import tables (zero outbound connect / zero file delete)..."
 if nm -D dist/local-secret-audit | grep -E " (connect|sendto|getaddrinfo|unlink|unlinkat|rmdir)(@|$)"; then
   echo "SECURITY AUDIT FAILED: Linux ELF imports forbidden outbound/delete symbol!" >&2
   exit 1
@@ -45,7 +53,7 @@ if objdump -p dist/local-secret-audit.exe | grep -E "^\s+[0-9a-f]+\s+<none>\s+[0
 fi
 echo "  -> Verified: 0 outbound connect/DNS symbols and 0 file-delete/DPAPI symbols in both binaries."
 
-echo "[6/6] Generating dist/SHA256SUMS.txt..."
+echo "[7/7] Generating dist/SHA256SUMS.txt..."
 (
   cd dist
   sha256sum local-secret-audit local-secret-audit.exe > SHA256SUMS.txt

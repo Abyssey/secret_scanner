@@ -22,7 +22,7 @@ struct CliArgs {
 fn parse_args() -> Result<CliArgs, String> {
     let mut cfg = CliArgs {
         cli_mode: false,
-        preset: ScanPreset::QuickAttackerTargets,
+        preset: ScanPreset::FullAudit,
         paths: Vec::new(),
         keywords: Vec::new(),
         include_encrypted: true,
@@ -44,8 +44,10 @@ fn parse_args() -> Result<CliArgs, String> {
             "--preset" => {
                 let val = args
                     .next()
-                    .ok_or_else(|| "--preset 뒤에 값을 입력하세요 (quick|home|wsl)".to_string())?;
+                    .ok_or_else(|| "--preset 뒤에 값을 입력하세요 (full|wsl-env|quick|home|wsl)".to_string())?;
                 cfg.preset = match val.as_str() {
+                    "full" => ScanPreset::FullAudit,
+                    "wsl-env" => ScanPreset::WslEnvironment,
                     "quick" => ScanPreset::QuickAttackerTargets,
                     "home" => ScanPreset::FullHome,
                     "wsl" => ScanPreset::WslWindowsUsers,
@@ -80,8 +82,8 @@ fn print_help() {
            local-secret-audit                 로컬 웹 대시보드 실행 (기본값)\n  \
            local-secret-audit --cli [옵션]    터미널 CLI 모드로 즉시 스캔\n\n\
          옵션:\n  \
-           --preset <quick|home|wsl>  스캔 범위 선택 (기본: quick)\n  \
-           --path <경로>              특정 폴더/파일 스캔 (여러 번 지정 가능)\n  \
+           --preset <full|wsl-env|quick|home|wsl>  스캔 범위 선택 (기본: full)\n  \
+           --path <경로>                           특정 폴더/파일 스캔 (여러 번 지정 가능)\n  \
            --keyword <단어>           사내 시스템명·아이디 추가 탐색 (쉼표 구분/중복 가능)\n  \
            --no-encrypted             암호화 파일 탐지 비활성화\n  \
            --include-tests            개발 테스트 코드(tests/test_*.py 등)까지 포함 검사\n  \
@@ -162,10 +164,16 @@ fn main() -> ExitCode {
 }
 
 fn print_cli_report(snap: &local_secret_audit::model::ScanSnapshot) {
-    println!(
+    let mut stdout = std::io::stdout().lock();
+    if writeln!(
+        stdout,
         "[오프라인/읽기 전용] 검사 파일: {}개 | 소요: {}ms",
         snap.scanned_files, snap.elapsed_ms
-    );
+    )
+    .is_err()
+    {
+        return;
+    }
     if let Some(err) = &snap.error_message {
         eprintln!("오류: {err}");
         return;
@@ -182,9 +190,12 @@ fn print_cli_report(snap: &local_secret_audit::model::ScanSnapshot) {
         .filter(|f| f.category == FindingCategory::ManualReviewMemo)
         .collect();
 
-    println!("\n=== 탐지된 주요 항목: {}건 ===", actionable.len());
+    if writeln!(stdout, "\n=== 탐지된 주요 항목: {}건 ===", actionable.len()).is_err() {
+        return;
+    }
     for f in actionable {
-        println!(
+        if writeln!(
+            stdout,
             "[{}] {} ({}) | {}\n  경로: {}\n  증거(마스킹): {}",
             f.severity.label_ko(),
             f.rule_name,
@@ -192,13 +203,27 @@ fn print_cli_report(snap: &local_secret_audit::model::ScanSnapshot) {
             f.location,
             f.path,
             f.masked_match
-        );
+        )
+        .is_err()
+        {
+            return;
+        }
     }
 
     if !memos.is_empty() {
-        println!("\n=== 수동 확인 메모 (내용 미노출): {}건 ===", memos.len());
+        if writeln!(
+            stdout,
+            "\n=== 수동 확인 메모 (내용 미노출): {}건 ===",
+            memos.len()
+        )
+        .is_err()
+        {
+            return;
+        }
         for f in memos {
-            println!("  - {} | {}", f.path, f.masked_match);
+            if writeln!(stdout, "  - {} | {}", f.path, f.masked_match).is_err() {
+                return;
+            }
         }
     }
 }

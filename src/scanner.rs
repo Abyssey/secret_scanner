@@ -8,10 +8,10 @@ use rayon::prelude::*;
 use zeroize::Zeroizing;
 
 use crate::extractors::extract_and_scan_file;
-use crate::model::{Finding, FindingCategory, ScanPreset, ScanRequest, ScanSnapshot, ScanStatus};
+use crate::model::{Finding, ScanPreset, ScanRequest, ScanSnapshot, ScanStatus, Severity};
 use crate::rules::RuleEngine;
 use crate::targets::{
-    clean_display_path, is_test_source_file, is_user_document_priority, resolve_targets,
+    clean_display_path, document_priority_tier, is_test_source_file, resolve_targets,
     should_skip_dir,
 };
 
@@ -83,8 +83,12 @@ impl ScannerEngine {
             let mut guard = self.state.write().expect("state lock");
             guard.status = ScanStatus::Error;
             guard.error_message = Some(
-                "점검할 유효한 폴더 또는 파일 경로를 찾지 못했습니다. 사용자 지정 경로를 입력하거나 다른 점검 모드를 선택하세요."
-                    .to_string(),
+                if req.preset == ScanPreset::WslEnvironment {
+                    "WSL 환경 경로를 찾지 못했습니다. WSL 배포판이 설치·실행되어 있는지 확인하거나 특정 경로를 직접 지정하세요."
+                } else {
+                    "점검할 유효한 폴더 또는 파일 경로를 찾지 못했습니다. 특정 경로를 입력하거나 다른 검사 범위를 선택하세요."
+                }
+                .to_string(),
             );
             return Ok(());
         }
@@ -164,9 +168,11 @@ impl ScannerEngine {
 
 pub fn preset_label_ko(preset: ScanPreset) -> &'static str {
     match preset {
+        ScanPreset::FullAudit => "전체 검사",
+        ScanPreset::WslEnvironment => "WSL / 개발 환경 검사",
         ScanPreset::QuickAttackerTargets => "빠른 긴급 점검 (공격자 우선 타겟)",
         ScanPreset::FullHome => "전체 홈 폴더 점검",
-        ScanPreset::CustomPaths => "사용자 지정 경로",
+        ScanPreset::CustomPaths => "특정 경로",
         ScanPreset::WslWindowsUsers => "Windows 사용자 폴더 (WSL2)",
     }
 }
@@ -434,21 +440,19 @@ fn publish_progress(
 
 fn sort_findings(findings: &mut [Finding]) {
     findings.sort_by(|a, b| {
-        b.severity
-            .rank()
-            .cmp(&a.severity.rank())
+        let a_info = a.severity == Severity::Info;
+        let b_info = b.severity == Severity::Info;
+        a_info
+            .cmp(&b_info)
             .then_with(|| {
-                let a_memo = a.category == FindingCategory::ManualReviewMemo;
-                let b_memo = b.category == FindingCategory::ManualReviewMemo;
-                match (a_memo, b_memo) {
-                    (true, true) => b.modified_epoch.cmp(&a.modified_epoch),
-                    _ => std::cmp::Ordering::Equal,
+                if a_info && b_info {
+                    b.modified_epoch.cmp(&a.modified_epoch)
+                } else {
+                    document_priority_tier(Path::new(&b.path), b.category)
+                        .cmp(&document_priority_tier(Path::new(&a.path), a.category))
+                        .then_with(|| b.severity.rank().cmp(&a.severity.rank()))
+                        .then_with(|| b.modified_epoch.cmp(&a.modified_epoch))
                 }
-            })
-            .then_with(|| {
-                let a_doc = is_user_document_priority(Path::new(&a.path));
-                let b_doc = is_user_document_priority(Path::new(&b.path));
-                b_doc.cmp(&a_doc)
             })
             .then_with(|| a.path.cmp(&b.path))
             .then_with(|| a.id.cmp(&b.id))

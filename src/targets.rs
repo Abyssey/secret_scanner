@@ -2,7 +2,7 @@ use std::collections::HashSet;
 use std::fs::Metadata;
 use std::path::{Path, PathBuf};
 
-use crate::model::ScanPreset;
+use crate::model::{FindingCategory, ScanPreset};
 
 pub fn is_wsl() -> bool {
     if std::env::var_os("WSL_INTEROP").is_some() || std::env::var_os("WSL_DISTRO_NAME").is_some() {
@@ -57,6 +57,47 @@ pub fn is_cloud_placeholder_file(meta: &Metadata) -> bool {
 pub fn resolve_targets(preset: ScanPreset, custom_paths: &[String]) -> Vec<PathBuf> {
     let mut raw: Vec<PathBuf> = Vec::new();
     match preset {
+        ScanPreset::FullAudit => {
+            if let Some(home) = dirs::home_dir() {
+                raw.push(home);
+            }
+            if let Some(desktop) = dirs::desktop_dir() {
+                raw.push(desktop);
+            }
+            if let Some(docs) = dirs::document_dir() {
+                raw.push(docs);
+            }
+            if let Some(downloads) = dirs::download_dir() {
+                raw.push(downloads);
+            }
+            push_app_config_roots(&mut raw);
+            if is_wsl() {
+                for user_dir in wsl_windows_user_dirs() {
+                    push_quick_user_root(&user_dir, false, &mut raw);
+                    push_windows_roaming_configs(&user_dir, &mut raw);
+                }
+            }
+        }
+        ScanPreset::WslEnvironment => {
+            if is_wsl() {
+                if let Some(home) = dirs::home_dir() {
+                    raw.push(home);
+                }
+                push_app_config_roots(&mut raw);
+            } else {
+                #[cfg(target_os = "windows")]
+                {
+                    push_windows_wsl_distro_homes(&mut raw);
+                }
+                #[cfg(not(target_os = "windows"))]
+                {
+                    if let Some(home) = dirs::home_dir() {
+                        push_config_only_root(&home, &mut raw);
+                    }
+                    push_app_config_roots(&mut raw);
+                }
+            }
+        }
         ScanPreset::QuickAttackerTargets => {
             if let Some(home) = dirs::home_dir() {
                 push_quick_user_root(&home, true, &mut raw);
@@ -70,34 +111,7 @@ pub fn resolve_targets(preset: ScanPreset, custom_paths: &[String]) -> Vec<PathB
             if let Some(downloads) = dirs::download_dir() {
                 raw.push(downloads);
             }
-            if let Some(roaming) = dirs::config_dir() {
-                for sub in [
-                    "FileZilla",
-                    "filezilla",
-                    "DBeaverData",
-                    "HeidiSQL",
-                    "MobaXterm",
-                    "mRemoteNG",
-                    "Postman",
-                    "Insomnia",
-                    "Bruno",
-                    "Claude",
-                    "Cursor/User",
-                    "Code/User",
-                    "gcloud",
-                    "postgresql",
-                    "Notepad++/backup",
-                    "Microsoft/Windows/PowerShell/PSReadLine",
-                ] {
-                    raw.push(roaming.join(sub));
-                }
-            }
-            if let Some(data_local) = dirs::data_local_dir() {
-                raw.push(data_local.join("DBeaverData"));
-            }
-            if let Some(data_dir) = dirs::data_dir() {
-                raw.push(data_dir.join("DBeaverData"));
-            }
+            push_app_config_roots(&mut raw);
         }
         ScanPreset::FullHome => {
             if let Some(home) = dirs::home_dir() {
@@ -107,24 +121,7 @@ pub fn resolve_targets(preset: ScanPreset, custom_paths: &[String]) -> Vec<PathB
         ScanPreset::WslWindowsUsers => {
             for user_dir in wsl_windows_user_dirs() {
                 push_quick_user_root(&user_dir, false, &mut raw);
-                for sub in [
-                    "AppData/Roaming/FileZilla",
-                    "AppData/Roaming/DBeaverData",
-                    "AppData/Roaming/HeidiSQL",
-                    "AppData/Roaming/MobaXterm",
-                    "AppData/Roaming/mRemoteNG",
-                    "AppData/Roaming/Postman",
-                    "AppData/Roaming/Insomnia",
-                    "AppData/Roaming/Bruno",
-                    "AppData/Roaming/Claude",
-                    "AppData/Roaming/Cursor/User",
-                    "AppData/Roaming/Code/User",
-                    "AppData/Roaming/postgresql",
-                    "AppData/Roaming/Notepad++/backup",
-                    "AppData/Roaming/Microsoft/Windows/PowerShell/PSReadLine",
-                ] {
-                    raw.push(user_dir.join(sub));
-                }
+                push_windows_roaming_configs(&user_dir, &mut raw);
             }
         }
         ScanPreset::CustomPaths => {
@@ -138,6 +135,176 @@ pub fn resolve_targets(preset: ScanPreset, custom_paths: &[String]) -> Vec<PathB
     }
 
     deduplicate_existing_roots(raw)
+}
+
+fn push_app_config_roots(raw: &mut Vec<PathBuf>) {
+    if let Some(roaming) = dirs::config_dir() {
+        for sub in [
+            "FileZilla",
+            "filezilla",
+            "DBeaverData",
+            "HeidiSQL",
+            "MobaXterm",
+            "mRemoteNG",
+            "Postman",
+            "Insomnia",
+            "Bruno",
+            "Claude",
+            "Cursor/User",
+            "Code/User",
+            "Windsurf/User",
+            "gcloud",
+            "gh",
+            "GitHub CLI",
+            "rclone",
+            "op",
+            "ngrok",
+            "stripe",
+            "vercel",
+            "supabase",
+            "fly",
+            "doppler",
+            "doctl",
+            "postgresql",
+            "Navicat",
+            "TablePlus",
+            "Termius",
+            "OpenVPN Connect",
+            "Notepad++/backup",
+            "Microsoft/Windows/PowerShell/PSReadLine",
+            "WinSCP.ini",
+        ] {
+            raw.push(roaming.join(sub));
+        }
+    }
+    if let Some(data_local) = dirs::data_local_dir() {
+        raw.push(data_local.join("DBeaverData"));
+        raw.push(data_local.join("Packages/Microsoft.WindowsTerminal_8wekyb3d8bbwe/LocalState"));
+    }
+    if let Some(data_dir) = dirs::data_dir() {
+        raw.push(data_dir.join("DBeaverData"));
+    }
+}
+
+fn push_windows_roaming_configs(user_dir: &Path, raw: &mut Vec<PathBuf>) {
+    for sub in [
+        "AppData/Roaming/FileZilla",
+        "AppData/Roaming/DBeaverData",
+        "AppData/Roaming/HeidiSQL",
+        "AppData/Roaming/MobaXterm",
+        "AppData/Roaming/mRemoteNG",
+        "AppData/Roaming/Postman",
+        "AppData/Roaming/Insomnia",
+        "AppData/Roaming/Bruno",
+        "AppData/Roaming/Claude",
+        "AppData/Roaming/Cursor/User",
+        "AppData/Roaming/Code/User",
+        "AppData/Roaming/Windsurf/User",
+        "AppData/Roaming/GitHub CLI",
+        "AppData/Roaming/rclone",
+        "AppData/Roaming/postgresql",
+        "AppData/Roaming/Navicat",
+        "AppData/Roaming/TablePlus",
+        "AppData/Roaming/Termius",
+        "AppData/Roaming/OpenVPN Connect",
+        "AppData/Roaming/Notepad++/backup",
+        "AppData/Roaming/Microsoft/Windows/PowerShell/PSReadLine",
+        "AppData/Roaming/WinSCP.ini",
+        "OpenVPN/config",
+    ] {
+        raw.push(user_dir.join(sub));
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn push_windows_wsl_distro_homes(raw: &mut Vec<PathBuf>) {
+    const DISTROS: &[&str] = &[
+        "Ubuntu",
+        "Ubuntu-24.04",
+        "Ubuntu-22.04",
+        "Ubuntu-20.04",
+        "Debian",
+        "kali-linux",
+        "Arch",
+        "Alpine",
+        "openSUSE-Tumbleweed",
+        "FedoraLinux-42",
+    ];
+    for prefix in [r"\\wsl.localhost", r"\\wsl$"] {
+        for distro in DISTROS {
+            let candidate = PathBuf::from(format!(r"{prefix}\{distro}\home"));
+            if candidate.exists() {
+                raw.push(candidate);
+            }
+        }
+    }
+}
+
+fn push_config_only_root(user_root: &Path, out: &mut Vec<PathBuf>) {
+    for rel in [
+        // Cloud, SSH, Kubernetes, Docker, AI/MCP, VPN & CLI credentials (2026 infostealer targets)
+        ".ssh",
+        ".aws",
+        ".azure",
+        ".kube",
+        ".docker",
+        ".config/gcloud",
+        ".config/gh",
+        ".config/rclone",
+        ".config/op",
+        ".config/ngrok",
+        ".config/stripe",
+        ".config/vercel",
+        ".config/supabase",
+        ".config/fly",
+        ".config/doppler",
+        ".config/doctl",
+        ".gnupg",
+        ".claude",
+        ".claude.json",
+        ".cursor",
+        ".gemini",
+        ".codex",
+        ".windsurf",
+        ".codeium",
+        ".continue",
+        ".terraform.d",
+        ".m2/settings.xml",
+        ".m2/settings-security.xml",
+        ".gradle/gradle.properties",
+        ".cargo/credentials",
+        ".cargo/credentials.toml",
+        ".composer/auth.json",
+        ".gem/credentials",
+        ".pip/pip.conf",
+        ".npmrc",
+        ".yarnrc",
+        ".yarnrc.yml",
+        ".pypirc",
+        ".netrc",
+        "_netrc",
+        ".pgpass",
+        ".my.cnf",
+        ".s3cfg",
+        ".boto",
+        ".dockercfg",
+        ".vault-token",
+        ".git-credentials",
+        ".gitconfig",
+        ".bash_history",
+        ".zsh_history",
+        ".bashrc",
+        ".zshrc",
+        ".profile",
+        ".zprofile",
+        ".env",
+        ".env.local",
+        "OpenVPN/config",
+        ".local/share/DBeaverData",
+        "Library/DBeaverData",
+    ] {
+        out.push(user_root.join(rel));
+    }
 }
 
 fn push_quick_user_root(user_root: &Path, include_onedrive: bool, out: &mut Vec<PathBuf>) {
@@ -160,44 +327,10 @@ fn push_quick_user_root(user_root: &Path, include_onedrive: bool, out: &mut Vec<
         "repos",
         "git",
         "work",
-        // Cloud, SSH, Kubernetes, Docker, AI/MCP & CLI credentials
-        ".ssh",
-        ".aws",
-        ".azure",
-        ".kube",
-        ".docker",
-        ".config/gcloud",
-        ".gnupg",
-        ".claude",
-        ".cursor",
-        ".gemini",
-        ".codex",
-        ".continue",
-        ".m2/settings.xml",
-        ".m2/settings-security.xml",
-        ".gradle/gradle.properties",
-        ".npmrc",
-        ".pypirc",
-        ".netrc",
-        "_netrc",
-        ".pgpass",
-        ".my.cnf",
-        ".vault-token",
-        ".git-credentials",
-        ".gitconfig",
-        ".bash_history",
-        ".zsh_history",
-        ".bashrc",
-        ".zshrc",
-        ".profile",
-        ".zprofile",
-        ".env",
-        ".env.local",
-        ".local/share/DBeaverData",
-        "Library/DBeaverData",
     ] {
         out.push(user_root.join(rel));
     }
+    push_config_only_root(user_root, out);
     if include_onedrive {
         out.push(user_root.join("OneDrive"));
     }
@@ -302,6 +435,36 @@ pub fn should_skip_dir(path: &Path) -> bool {
             | ".nuget"
             | "pods"
             | "deriveddata"
+            | ".antigravity-ide-server"
+            | ".vscode-server"
+            | ".cursor-server"
+            | ".windsurf-server"
+            | ".pyenv"
+            | ".nvm"
+            | ".fnm"
+            | ".asdf"
+            | ".rbenv"
+            | ".sdkman"
+            | ".conda"
+            | "miniconda3"
+            | "anaconda3"
+            | ".volta"
+            | ".bun"
+            | ".deno"
+            | ".pub-cache"
+            | ".dartserver"
+            | ".mix"
+            | ".hex"
+            | ".ivy2"
+            | ".sbt"
+            | ".npm-cache"
+            | "npm-cache"
+            | "pnpm-store"
+            | "playwright-libs"
+            | ".playwright-libs"
+            | "ms-playwright"
+            | "site-packages"
+            | "dist-packages"
     ) || lower.ends_with(".egg-info")
         || lower.ends_with(".dist-info")
     {
@@ -364,6 +527,36 @@ pub fn should_skip_dir(path: &Path) -> bool {
         || path_lower.ends_with("/.vscode/extensions")
         || path_lower.ends_with("/.agents/skills")
         || path_lower.ends_with("/warcraft iii/custommapdata")
+        || path_lower.ends_with("/.local/opt")
+        || path_lower.ends_with("/.local/lib")
+        || path_lower.ends_with("/.local/bin")
+        || path_lower.ends_with("/.local/pipx")
+        || path_lower.ends_with("/.local/state")
+        || path_lower.ends_with("/.local/share/uv")
+        || path_lower.ends_with("/.local/share/virtualenvs")
+        || path_lower.ends_with("/.local/share/pnpm")
+        || path_lower.ends_with("/.local/share/pip")
+        || path_lower.ends_with("/.local/share/mise")
+        || path_lower.ends_with("/.local/share/trash")
+        || path_lower.ends_with("/go/pkg")
+        || path_lower.ends_with("/appdata/local/programs")
+        || path_lower.ends_with("/appdata/local/packages")
+        || path_lower.ends_with("/appdata/local/google")
+        || path_lower.ends_with("/appdata/local/microsoft")
+        || path_lower.ends_with("/appdata/local/mozilla")
+        || path_lower.ends_with("/appdata/local/bravesoftware")
+        || path_lower.ends_with("/appdata/local/docker")
+        || path_lower.ends_with("/appdata/local/pip")
+        || path_lower.ends_with("/appdata/local/uv")
+        || path_lower.ends_with("/appdata/local/npm-cache")
+        || path_lower.ends_with("/appdata/local/pnpm")
+        || path_lower.ends_with("/appdata/local/yarn")
+        || path_lower.ends_with("/appdata/local/jetbrains")
+        || path_lower.ends_with("/appdata/local/anthropicclaude")
+        || path_lower.ends_with("/appdata/local/cursor")
+        || path_lower.ends_with("/appdata/locallow")
+        || path_lower.ends_with("/library/containers")
+        || path_lower.ends_with("/library/developer")
     {
         return true;
     }
@@ -447,26 +640,35 @@ pub fn is_test_source_file(path: &Path) -> bool {
         || file_name_lower.contains(".spec.")
 }
 
-/// Returns true for user documents, memos, Desktop/Documents/Downloads files, and credential stores
-/// that an attacker prioritizes before generic code repositories.
-pub fn is_user_document_priority(path: &Path) -> bool {
-    if is_manual_memo_priority_dir(path) {
-        return true;
-    }
-    let file_name_lower = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .map(|n| n.to_ascii_lowercase())
-        .unwrap_or_default();
-    if file_name_lower == ".env" || file_name_lower.starts_with(".env.") {
-        return true;
-    }
+/// Priority tier for result triage ordering:
+/// - `2`: User documents, memos, spreadsheets, PDFs, HWP, and password-protected files
+/// - `1`: Config credential stores, `.env` files, archives, remote tools, SSH keys
+/// - `0`: Source code, HTML dumps, and hidden AI CLI local caches
+pub fn document_priority_tier(path: &Path, category: FindingCategory) -> u8 {
+    let norm = path.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
+    let is_ai_cache = [
+        "/.codex/",
+        "/.gemini/",
+        "/.claude/",
+        "/.cursor/",
+        "/.windsurf/",
+        "/.config/antigravity/",
+    ]
+    .iter()
+    .any(|seg| norm.contains(seg));
+
     let ext = path
         .extension()
         .and_then(|e| e.to_str())
         .map(|e| e.to_ascii_lowercase())
         .unwrap_or_default();
-    matches!(
+
+    if matches!(
+        category,
+        FindingCategory::PasswordDocument
+            | FindingCategory::EncryptedFile
+            | FindingCategory::ManualReviewMemo
+    ) || matches!(
         ext.as_str(),
         "txt"
             | "md"
@@ -481,19 +683,57 @@ pub fn is_user_document_priority(path: &Path) -> bool {
             | "pdf"
             | "csv"
             | "tsv"
-            | "zip"
-            | "7z"
-            | "rar"
-            | "kdbx"
-            | "pem"
-            | "key"
-            | "ppk"
-            | "p12"
-            | "pfx"
-            | "xsh"
-            | "rdg"
-            | "env"
-    )
+            | "rtf"
+            | "odt"
+            | "ods"
+    ) {
+        return 2;
+    }
+
+    if is_ai_cache {
+        return 0;
+    }
+
+    let file_name_lower = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(|n| n.to_ascii_lowercase())
+        .unwrap_or_default();
+    if matches!(
+        category,
+        FindingCategory::RemoteDbTool | FindingCategory::PrivateKeyCert
+    ) || file_name_lower == ".env"
+        || file_name_lower.starts_with(".env.")
+        || matches!(
+            file_name_lower.as_str(),
+            "mcp.json" | ".mcp.json" | "rclone.conf" | "hosts.yml" | "credentials.tfrc.json"
+        )
+        || matches!(
+            ext.as_str(),
+            "zip"
+                | "7z"
+                | "rar"
+                | "kdbx"
+                | "pem"
+                | "key"
+                | "ppk"
+                | "p12"
+                | "pfx"
+                | "xsh"
+                | "xfp"
+                | "rdg"
+                | "ovpn"
+                | "tfvars"
+                | "yaml"
+                | "yml"
+                | "ini"
+                | "conf"
+        )
+    {
+        return 1;
+    }
+
+    0
 }
 
 #[cfg(test)]
@@ -526,6 +766,14 @@ mod tests {
         assert!(!should_skip_dir(Path::new("/home/user/.cursor")));
         assert!(!should_skip_dir(Path::new("/home/user/.ssh")));
         assert!(!should_skip_dir(Path::new("/home/user/Desktop")));
+        assert!(!should_skip_dir(Path::new("/home/user/.config/gh")));
+        assert!(!should_skip_dir(Path::new("/home/user/.config/rclone")));
+        assert!(!should_skip_dir(Path::new("/home/user/task")));
+        assert!(should_skip_dir(Path::new("/home/user/.antigravity-ide-server")));
+        assert!(should_skip_dir(Path::new("/home/user/.vscode-server")));
+        assert!(should_skip_dir(Path::new("/home/user/.local/opt")));
+        assert!(should_skip_dir(Path::new("/home/user/.local/share/uv")));
+        assert!(should_skip_dir(Path::new("/mnt/c/Users/User/AppData/Local/Programs")));
     }
 
     #[test]
@@ -549,12 +797,33 @@ mod tests {
         )));
         assert!(!is_test_source_file(Path::new("/home/user/app/src/main.rs")));
 
-        assert!(is_user_document_priority(Path::new(
-            "/home/user/Desktop/새 텍스트 문서.txt"
-        )));
-        assert!(is_user_document_priority(Path::new("/repo/.env.local")));
-        assert!(!is_user_document_priority(Path::new(
-            "/repo/src/components/Button.tsx"
-        )));
+        assert_eq!(
+            document_priority_tier(
+                Path::new("/home/user/Desktop/새 텍스트 문서.txt"),
+                FindingCategory::PasswordDocument
+            ),
+            2
+        );
+        assert_eq!(
+            document_priority_tier(
+                Path::new("/repo/.env.local"),
+                FindingCategory::CredentialFile
+            ),
+            1
+        );
+        assert_eq!(
+            document_priority_tier(
+                Path::new("/home/user/.codex/auth.json"),
+                FindingCategory::CredentialFile
+            ),
+            0
+        );
+        assert_eq!(
+            document_priority_tier(
+                Path::new("/repo/src/components/Button.tsx"),
+                FindingCategory::SecretPattern
+            ),
+            0
+        );
     }
 }

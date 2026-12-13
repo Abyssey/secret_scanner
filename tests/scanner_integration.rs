@@ -938,6 +938,27 @@ fn suppresses_dockerfile_test_templates_tableau_and_classifies_ai_cli_tokens() {
         }),
         "Expected .gemini/oauth_creds.json classified as secret.ai_cli_session_token"
     );
+
+    // Document-first priority: user password document must sort ahead of AI CLI auth & code
+    let doc_idx = snap
+        .findings
+        .iter()
+        .position(|f| f.path.ends_with("비밀번호.txt"))
+        .expect("비밀번호.txt must exist");
+    let auth_idx = snap
+        .findings
+        .iter()
+        .position(|f| f.path.ends_with("auth.json"))
+        .expect("auth.json must exist");
+    let docker_idx = snap
+        .findings
+        .iter()
+        .position(|f| f.file_name == "Dockerfile.prod")
+        .expect("Dockerfile.prod must exist");
+    assert!(
+        doc_idx < auth_idx && doc_idx < docker_idx,
+        "Expected user document (idx={doc_idx}) to rank ahead of AI CLI cache (idx={auth_idx}) and code/Dockerfile (idx={docker_idx})"
+    );
     for noise in [
         "KakaoTalk_chat.txt",
         "noise_samples.md",
@@ -979,5 +1000,82 @@ fn suppresses_dockerfile_test_templates_tableau_and_classifies_ai_cli_tokens() {
             .iter()
             .filter(|f| f.path.ends_with("test_internal_git.py"))
             .collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn detects_2026_config_and_vpn_targets_while_skipping_toolchain_noise() {
+    let dir = TempDir::new("config2026");
+    fs::create_dir_all(dir.path.join(".config/gh")).unwrap();
+    let gh_tok = format!("{}{}", "gho_", "AbCdEf0123456789GhIjKlMnOpQrStUvWxYz");
+    fs::write(
+        dir.path.join(".config/gh/hosts.yml"),
+        format!("github.com:\n    oauth_token: {gh_tok}\n"),
+    )
+    .unwrap();
+
+    fs::create_dir_all(dir.path.join(".config/rclone")).unwrap();
+    let aws_key = format!("{}{}", "AKIA", "55556666REAL7777");
+    fs::write(
+        dir.path.join(".config/rclone/rclone.conf"),
+        format!("[corp-s3]\ntype = s3\naccess_key_id = {aws_key}\n"),
+    )
+    .unwrap();
+
+    fs::create_dir_all(dir.path.join("vpn")).unwrap();
+    fs::write(
+        dir.path.join("vpn/wg0.conf"),
+        "[Interface]\nPrivateKey = oL3x9mP2rT5vW8yB1nD4qF7jK0cM6sZ9aH2eU5iY8kE=\n",
+    )
+    .unwrap();
+
+    fs::create_dir_all(dir.path.join(".cursor")).unwrap();
+    let groq_tok = format!("{}{}", "gsk_", "AbCdEf0123456789GhIjKlMnOpQrStUvWxYz0123456789AbCdEf");
+    fs::write(
+        dir.path.join(".cursor/mcp.json"),
+        format!("{{\"mcpServers\":{{\"groq\":{{\"env\":{{\"GROQ_API_KEY\":\"{groq_tok}\"}}}}}}}}\n"),
+    )
+    .unwrap();
+
+    // Ignored toolchain/IDE extension caches must produce 0 findings
+    fs::create_dir_all(dir.path.join(".vscode-server/extensions/pub")).unwrap();
+    fs::write(
+        dir.path.join(".vscode-server/extensions/pub/.npmrc"),
+        "package-lock=false\n",
+    )
+    .unwrap();
+    fs::create_dir_all(dir.path.join(".local/opt/zig/lib/std")).unwrap();
+    fs::write(
+        dir.path.join(".local/opt/zig/lib/std/openbsd.zig"),
+        "pub extern \"c\" fn pw_dup(pw: [*c]const u8) ?*passwd\n",
+    )
+    .unwrap();
+
+    let scanner = ScannerEngine::new();
+    let snap = scanner.run_blocking_scan(ScanRequest {
+        preset: ScanPreset::CustomPaths,
+        custom_paths: vec![dir.path.to_string_lossy().into_owned()],
+        include_encrypted: true,
+        custom_keywords: vec![],
+        include_test_files: false,
+    });
+
+    assert!(snap.findings.iter().any(|f| f.path.ends_with("hosts.yml")));
+    assert!(snap.findings.iter().any(|f| f.path.ends_with("rclone.conf")));
+    assert!(
+        snap.findings
+            .iter()
+            .any(|f| f.rule_id == "secret.wireguard_private_key")
+    );
+    assert!(
+        snap.findings
+            .iter()
+            .any(|f| f.rule_id == "secret.groq_api_key")
+    );
+    assert!(
+        !snap
+            .findings
+            .iter()
+            .any(|f| f.path.ends_with(".npmrc") || f.path.ends_with("openbsd.zig"))
     );
 }

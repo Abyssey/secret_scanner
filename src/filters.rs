@@ -73,7 +73,9 @@ pub fn is_templated_secret(s: &str) -> bool {
 }
 
 pub fn is_likely_id_string(s: &str) -> bool {
-    let trimmed = s.trim();
+    let trimmed = s
+        .trim()
+        .trim_end_matches([',', ';', ')', ']', '}']);
     if (!trimmed.contains('-') && !trimmed.contains('_'))
         || trimmed.chars().any(char::is_whitespace)
     {

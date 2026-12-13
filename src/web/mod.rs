@@ -17,7 +17,9 @@ use crate::security::{
 use crate::sha256::compute_self_integrity;
 use crate::targets::{clean_display_path, is_wsl, resolve_targets};
 
-const UI_HTML: &str = include_str!("ui.html");
+const UI_INDEX_HTML: &str = include_str!("../../frontend/dist/index.html");
+const UI_APP_CSS: &[u8] = include_bytes!("../../frontend/dist/assets/app.css");
+const UI_APP_JS: &[u8] = include_bytes!("../../frontend/dist/assets/app.js");
 const MAX_HEADER_BYTES: usize = 16 * 1024;
 const MAX_BODY_BYTES: usize = 64 * 1024;
 const COOKIE_NAME: &str = "audit_sid";
@@ -279,8 +281,26 @@ fn handle_connection(
             send_html(
                 &mut stream,
                 "200 OK",
-                UI_HTML,
+                UI_INDEX_HTML,
                 set_cookie_header.as_deref(),
+            );
+        }
+        ("GET", "/assets/app.css") => {
+            send_response(
+                &mut stream,
+                "200 OK",
+                "text/css; charset=utf-8",
+                UI_APP_CSS,
+                None,
+            );
+        }
+        ("GET", "/assets/app.js") => {
+            send_response(
+                &mut stream,
+                "200 OK",
+                "text/javascript; charset=utf-8",
+                UI_APP_JS,
+                None,
             );
         }
         ("GET", "/favicon.ico") => {
@@ -288,10 +308,7 @@ fn handle_connection(
         }
         ("GET", "/api/info") => {
             let wsl = is_wsl();
-            let mut presets = vec![ScanPreset::QuickAttackerTargets, ScanPreset::FullHome];
-            if wsl {
-                presets.push(ScanPreset::WslWindowsUsers);
-            }
+            let presets = vec![ScanPreset::FullAudit, ScanPreset::WslEnvironment];
             let preset_previews: Vec<PresetPreview> = presets
                 .into_iter()
                 .map(|preset| {
@@ -608,7 +625,7 @@ fn send_response(
         "HTTP/1.1 {status}\r\n\
          Content-Type: {content_type}\r\n\
          Content-Length: {}\r\n\
-         Content-Security-Policy: default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'\r\n\
+         Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; font-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'\r\n\
          Cross-Origin-Opener-Policy: same-origin\r\n\
          Cross-Origin-Resource-Policy: same-origin\r\n\
          Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=(), usb=()\r\n\

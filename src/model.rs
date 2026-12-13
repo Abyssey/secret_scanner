@@ -114,6 +114,8 @@ pub struct ScanRequest {
     pub include_encrypted: bool,
     #[serde(default)]
     pub custom_keywords: Vec<String>,
+    #[serde(default)]
+    pub include_test_files: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

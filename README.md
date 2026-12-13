@@ -7,11 +7,11 @@
 
 ## 주요 기능
 
-- **공격자 관점 우선 탐색 (`빠른 긴급 점검`)**: 바탕화면, 문서, 다운로드, 개발 워크스페이스(`projects`, `workspace`, `dev` 등 — 빌드·패키지 캐시, 락파일, AI 내부 세션/브라우저 캐시, WSL 환경 OneDrive 클라우드 폴더 자동 제외), `.env*`, `.git/config` URL 토큰, SSH/AWS/GCP/Azure/Kubernetes/Docker, AI/MCP 설정(`.claude`, `.cursor`, `.gemini`, `.codex`), Xshell(`.xsh`)/Xftp(`.xfp`)/MobaXterm/FileZilla/WinSCP/DBeaver/HeidiSQL/mRemoteNG/Postman/Notepad++ 백업, 셸 히스토리 집중 스캔.
+- **공격자 관점 우선 탐색 (`빠른 긴급 점검` + 문서·메모 우선 정렬)**: 바탕화면, 문서, 다운로드, 개발 워크스페이스(`projects`, `workspace`, `dev` 등 — 빌드·패키지 캐시, 락파일, 개발 테스트 코드 `tests/`·`test_*.py`·`*.spec.ts`, AI 내부 세션/브라우저 캐시, WSL 환경 OneDrive 클라우드 폴더 자동 제외; 필요 시 `--include-tests` 또는 UI 체크박스로 테스트 코드 포함 가능), `.env*`, `.git/config` URL 토큰, SSH/AWS/GCP/Azure/Kubernetes/Docker, AI/MCP 설정(`.claude`, `.cursor`, `.gemini`, `.codex` — `.codex/auth.json` 등은 `AI CLI 로컬 로그인 세션 토큰`으로 명확 분리), Xshell(`.xsh`)/Xftp(`.xfp`)/MobaXterm/FileZilla/WinSCP/DBeaver/HeidiSQL/mRemoteNG/Postman/Notepad++ 백업, 셸 히스토리 집중 스캔. 동일 위험도 내에서는 **일반 문서·메모·자격증명 파일(`.txt`/`.md`/Office/HWP/PDF/ZIP/`.env`)을 코드보다 우선 상단 정렬**합니다.
 - **업계 전문 도구 벤치마킹 기반 4중 오탐 차단 엔진 ([src/filters.rs](src/filters.rs), [src/rules.rs](src/rules.rs))**:
-  - **Yelp `detect-secrets`**: 연속/키보드열 문자열(`is_sequential_string`), 템플릿/상수(`is_templated_secret`), 코드 식별자(`is_likely_id_string`), 함수/환경변수 간접참조(`is_indirect_reference`) 필터
+  - **Yelp `detect-secrets`**: 연속/키보드열 문자열(`is_sequential_string`), 템플릿/상수(`{secret}`·`${VAR}`·`OPENAI_API_KEY` 포함 `is_templated_secret`), 코드 식별자(`is_likely_id_string`), 함수/환경변수/타입 간접참조(`is_indirect_reference`) 필터
   - **Gitleaks**: `stopwords` 리스트(`has_gitleaks_stopword`) 및 소스코드 내 할당문 엔트로피 하한(3.5)
-  - **TruffleHog & Praetorian Nosey Parker**: 로컬 더미 DB URI(`is_local_dummy_db_uri`) 제거, 엄격한 벤더 API 토큰 접두사/길이/엔트로피 및 PGP/파일 포맷 검사
+  - **TruffleHog & Praetorian Nosey Parker & 문서/컨테이너 가드**: 로컬 더미 DB URI(`is_local_dummy_db_uri`) 제거, `Dockerfile*`/`Containerfile*`/`FROM` 이미지 태그 오탐 차단, Tableau `PW-19030`·Excel 다열 헤더·시간(`28:48h`)·`@handle`·네이버 카페 공개 공유 URL 토큰 오탐 차단
 - **단서 없는 일반 텍스트 메모 5단계 정밀 탐색** (`새 텍스트 문서.txt`, `memo.txt` 등 파일명·본문에 `비밀번호`/`PW` 단어가 없는 경우까지 대응):
   1. **사내 서비스·계정 인접 탐지**: `그룹웨어`/`ERP`/`VPN`/`포털`/`네이버`/IP/이메일/`admin` 등 주변 2줄 이내 비밀번호 형태 문자열 탐지
   2. **구분자 쌍 탐지**: `hong.gildong / Pass2026!`, `kim01 | Abc!1234` 등 키워드 없는 `아이디 / 비밀번호` 쌍 식별
@@ -23,18 +23,19 @@
   - 현대·구형 Office 및 한글 문서(`.xlsx`, `.docx`, `.pptx`, `.hwpx`, `.hwp`, `.xls`, `.doc`, `.ppt`, `.pdf`)
   - **무압축해제 `.zip` 아카이브 심층 스캔**: 백업 `.zip` 내부의 `.env`·키·문서를 디스크 임시파일 생성 없이 RAM에서만 검사 (Zip-Bomb 용량 상한 방어)
 - **암호화(비밀번호 보호) 파일 자동 식별**: 암호 설정된 `.xlsx`/`.docx`/`.pptx`/`.xls`/`.doc`, `.hwp`/`.hwpx`, `.pdf`, `.zip`, `.7z`, `.rar`, KeePass `.kdbx`, `.gpg`/`.age` 탐지.
-- **100% 읽기 전용 + 실시간 조치 워크플로우**:
-  - `파일 위치 열기`로 OS 탐색기에서 파일만 하이라이트 선택 (앱 내 자동 삭제 0%)
+- **100% 읽기 전용 + 즉시 탐색기 열기 + 실시간 조치 워크플로우**:
+  - `위치 열기`로 Windows 네이티브 Win32 Shell COM (`SHOpenFolderAndSelectItems` 상주 STA 스레드) 및 WSL2 무서브프로세스 경로 변환(`wsl_to_windows_path`)을 통해 탐색기에서 해당 파일만 즉시 하이라이트 선택 (앱 내 자동 삭제 0%)
+  - 파일 카드 행 전체 클릭으로 상세 내역 펼치기/접기, 파일 경로 텍스트 클릭으로 클립보드 복사 (행당 `위치 열기`·`조치 완료` 단 2개 버튼만 노출)
   - 탐색기에서 파일 삭제 후 브라우저 창으로 돌아오면 **자동으로 삭제 여부를 감지(`파일 삭제 확인됨`)**
-  - 파일 삭제 대신 비밀번호만 교체한 설정 파일용 `조치 완료 표시`, 실시간 조치 진행률 바, 부서 제출용 **`점검 완료 확인서 (시크릿 0%)` 인쇄/PDF** 및 **시크릿 제외 CSV 다운로드**
+  - 파일 삭제 대신 비밀번호만 교체한 설정 파일용 `조치 완료`, 실시간 조치 진행률 바, 부서 제출용 **`점검 완료 확인서 (시크릿 0%)` 인쇄/PDF** 및 **시크릿 제외 CSV 다운로드**
   - 상단 **`안전성 증명`** 모달에서 실행 파일 스스로 계산한 실시간 **SHA-256 무결성 해시** 확인 가능.
-  - **점진적 공개 기반 오프라인 UI ([src/web/ui.html](src/web/ui.html))**: 초기 화면에서는 스캔 범위·시작 버튼만 노출하고, 사내 키워드 등 `고급 옵션`·가이드·결과 워크스페이스·대용량 파일 초과 항목(`나머지 N건 더 보기`)은 필요할 때만 펼쳐집니다.
+  - **점진적 공개 기반 데스크톱 UI ([src/web/ui.html](src/web/ui.html))**: 초기 화면에서는 스캔 범위·시작 버튼만 노출하고, 사내 키워드·테스트 코드 포함(`--include-tests`) 등 `고급 옵션`·가이드·결과 워크스페이스·대용량 파일 초과 항목(`나머지 N건 더 보기`)은 필요할 때만 펼쳐집니다.
 
 ## 빠른 실행 (임직원용)
 
 1. `local-secret-audit.exe` (Windows) 또는 `local-secret-audit` (Linux/macOS)를 실행합니다.
 2. 자동으로 열린 로컬 웹 UI(`127.0.0.1`)에서 **지금 점검 시작**을 클릭합니다 (필요 시 **고급 옵션**을 열어 사내 시스템명·본인 아이디 추가 입력).
-3. 탐지된 파일마다 **파일 위치 열기**를 눌러 내용을 확인 후 직접 삭제하거나, 비밀번호 재발급 후 **조치 완료 표시**를 클릭합니다.
+3. 탐지된 파일 행을 클릭해 상세 내역을 확인한 뒤 **위치 열기**를 눌러 직접 삭제하거나, 비밀번호 재발급 후 **조치 완료**를 클릭합니다.
 4. 필요 시 **점검 완료 확인서**를 인쇄/PDF 저장한 뒤 우측 상단 **종료**로 메모리를 비우고 종료합니다.
 
 ## 개발자 / 보안담당자 CLI & 재현 빌드
@@ -42,6 +43,9 @@
 ```bash
 # 헤드리스 CLI 빠른 스캔 (+ 사내 시스템 키워드 추가 탐색)
 ./dist/local-secret-audit --cli --preset quick --keyword "사내포털,그룹웨어"
+
+# 개발 테스트 코드(tests/, test_*.py 등)까지 포함해 점검
+./dist/local-secret-audit --cli --preset quick --include-tests
 
 # 특정 폴더 점검 + 마스킹된 JSON 출력
 ./dist/local-secret-audit --cli --path /path/to/check --json

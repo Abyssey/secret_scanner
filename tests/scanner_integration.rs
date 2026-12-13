@@ -65,6 +65,7 @@ fn scans_env_vendor_keys_and_suppresses_invalid_and_placeholders() {
         custom_paths: vec![dir.path.to_string_lossy().into_owned()],
         include_encrypted: true,
         custom_keywords: vec![],
+        include_test_files: false,
     });
 
     assert_eq!(snap.status, ScanStatus::Completed);
@@ -132,6 +133,7 @@ fn scans_cp949_korean_tabular_small_memos_and_recheck() {
         custom_paths: vec![dir.path.to_string_lossy().into_owned()],
         include_encrypted: true,
         custom_keywords: vec![],
+        include_test_files: false,
     });
 
     assert!(
@@ -319,6 +321,7 @@ fn scans_plaintext_ooxml_hwp_and_pdf_documents() {
         custom_paths: vec![dir.path.to_string_lossy().into_owned()],
         include_encrypted: true,
         custom_keywords: vec![],
+        include_test_files: false,
     });
 
     for expected_file in [
@@ -425,6 +428,7 @@ fn detects_all_encrypted_file_formats() {
         custom_paths: vec![dir.path.to_string_lossy().into_owned()],
         include_encrypted: true,
         custom_keywords: vec![],
+        include_test_files: false,
     });
 
     for name in [
@@ -483,6 +487,7 @@ fn detects_remote_db_tools_and_deduplicates_targets() {
         custom_paths: vec![dir.path.to_string_lossy().into_owned()],
         include_encrypted: true,
         custom_keywords: vec![],
+        include_test_files: false,
     });
 
     assert!(snap.findings.iter().any(|f| f.path.ends_with("prod.xsh")));
@@ -561,6 +566,7 @@ fn scans_unencrypted_zip_archive_legacy_xls_and_git_config_in_memory() {
         custom_paths: vec![dir.path.to_string_lossy().into_owned()],
         include_encrypted: true,
         custom_keywords: vec![],
+        include_test_files: false,
     });
 
     assert!(
@@ -649,6 +655,7 @@ fn detects_all_five_unlabeled_memo_layers_and_avoids_false_positives() {
         custom_paths: vec![dir.path.to_string_lossy().into_owned()],
         include_encrypted: true,
         custom_keywords: vec!["우리회사포털".to_string()],
+        include_test_files: false,
     });
 
     assert!(
@@ -778,6 +785,7 @@ fn suppresses_real_world_lockfile_code_doc_and_dummy_false_positives() {
         custom_paths: vec![dir.path.to_string_lossy().into_owned()],
         include_encrypted: true,
         custom_keywords: vec![],
+        include_test_files: false,
     });
 
     // Only Desktop/.env's `file.env` (High) + memo_metrics.txt's Layer E Info ManualReviewMemo may appear;
@@ -795,4 +803,181 @@ fn suppresses_real_world_lockfile_code_doc_and_dummy_false_positives() {
     );
     assert_eq!(actionable[0].rule_id, "file.env");
     assert!(!snap.findings.iter().any(|f| f.path.ends_with("render_metrics.txt")));
+}
+
+#[test]
+fn suppresses_dockerfile_test_templates_tableau_and_classifies_ai_cli_tokens() {
+    let dir = TempDir::new("fp_and_ai_cli");
+    let tests_dir = dir.path.join("tests");
+    let codex_dir = dir.path.join(".codex");
+    let gemini_dir = dir.path.join(".gemini");
+    fs::create_dir_all(&tests_dir).unwrap();
+    fs::create_dir_all(&codex_dir).unwrap();
+    fs::create_dir_all(&gemini_dir).unwrap();
+
+    // 1. Dockerfiles (FP base images vs real hardcoded ENV secret)
+    fs::write(
+        dir.path.join("Dockerfile"),
+        "FROM oven/bun:1-alpine AS builder\nWORKDIR /app\nRUN bun install\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.path.join("Dockerfile.prod"),
+        "FROM node:22-alpine\nENV AWS_ACCESS_KEY_ID=AKIA8888REALDOCKER12\n",
+    )
+    .unwrap();
+
+    // 2. Unit test files (f-string placeholder FP + real secret inside test code vs .txt inside tests/)
+    fs::write(
+        tests_dir.join("test_internal_git.py"),
+        "msg = f\"failed for 'https://oauth2:{secret}@gitlab.corp.local/team/service.git/'\"\n\
+         cfg = f\"url=https://oauth2:{secret}@gitlab.internal/a/b.git\"\n",
+    )
+    .unwrap();
+    fs::write(
+        tests_dir.join("test_real_key.py"),
+        "TEST_KEY = \"AKIA7777INTESTCODE12\"\n",
+    )
+    .unwrap();
+    fs::write(
+        tests_dir.join("비밀번호.txt"),
+        "운영자 비밀번호: DocInsideTests99!\n",
+    )
+    .unwrap();
+
+    // 3. AI CLI session tokens (.codex/auth.json & .gemini/oauth_creds.json -> true positive High)
+    let fake_jwt = "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJ1c2VyMTIzNCIsImVtYWlsIjoidXNlckBleGFtcGxlLmNvbSJ9.sig1234567890abcdef";
+    fs::write(
+        codex_dir.join("auth.json"),
+        format!("{{\n  \"tokens\": {{\n    \"id_token\": \"{fake_jwt}\"\n  }}\n}}\n"),
+    )
+    .unwrap();
+    fs::write(
+        gemini_dir.join("oauth_creds.json"),
+        format!("{{\n  \"id_token\": \"{fake_jwt}\"\n}}\n"),
+    )
+    .unwrap();
+
+    // 4. Naver cafe public share link JWT (FP)
+    let cafe_jwt = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJjYWZlVHlwZSI6IkNBRkVfVVJMIiwiY2FmZVVybCI6ImphZWdlYmFsIn0.sig1234567890abcdef";
+    fs::write(
+        dir.path.join("KakaoTalk_chat.txt"),
+        format!("https://cafe.naver.com/jaegebal/6389111?art=ZXh0.{cafe_jwt}\n"),
+    )
+    .unwrap();
+
+    // 5. Tableau SKU PW-19030, @chwrld24, FAQ_No columns, duration 28:48h, Markdown **GitHub, ADR-002, Rust &str
+    fs::write(
+        dir.path.join("noise_samples.md"),
+        "- **GitHub repo**：N/A\n## ADR-002: Architecture\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.path.join("table_noise.csv"),
+        "FAQ_No\tCategory1\tCategory2\n테이블\t근태:l1ae_emp_att_dd_l_v, 연차:l1ae_emp_vac_use_mm_l_v\n법위반 기준(월)\t28:48h, 29:49h\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.path.join("팔로잉_정리.txt"),
+        "계정 목록\n---\n1. @chwrld24\n2. @won__up\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.path.join("tableau_sku.txt"),
+        "Order: PW-19030\nItem: PW-19240\n",
+    )
+    .unwrap();
+    fs::write(dir.path.join("helper.rs"), "fn f(pw: &str) {}\n").unwrap();
+
+    // Default scan (include_test_files: false)
+    let scanner = ScannerEngine::new();
+    let snap = scanner.run_blocking_scan(ScanRequest {
+        preset: ScanPreset::CustomPaths,
+        custom_paths: vec![dir.path.to_string_lossy().into_owned()],
+        include_encrypted: true,
+        custom_keywords: vec![],
+        include_test_files: false,
+    });
+
+    assert!(
+        !snap.findings.iter().any(|f| f.file_name == "Dockerfile"),
+        "Dockerfile with FROM oven/bun:1-alpine must have 0 findings: {:#?}",
+        snap.findings
+    );
+    assert!(
+        snap.findings
+            .iter()
+            .any(|f| f.file_name == "Dockerfile.prod" && f.rule_id == "secret.aws_access_key"),
+        "Real AWS key inside Dockerfile.prod must still be detected"
+    );
+    assert!(
+        !snap.findings.iter().any(|f| f.path.ends_with("test_internal_git.py")),
+        "f-string placeholder inside test_internal_git.py must not match"
+    );
+    assert!(
+        !snap.findings.iter().any(|f| f.path.ends_with("test_real_key.py")),
+        "test_real_key.py must be skipped when include_test_files=false"
+    );
+    assert!(
+        snap.findings.iter().any(|f| f.path.ends_with("비밀번호.txt")),
+        ".txt document inside tests/ must NEVER be skipped"
+    );
+    assert!(
+        snap.findings.iter().any(|f| {
+            f.path.ends_with("auth.json")
+                && f.rule_id == "secret.ai_cli_session_token"
+                && f.category == FindingCategory::CredentialFile
+        }),
+        "Expected .codex/auth.json classified as secret.ai_cli_session_token"
+    );
+    assert!(
+        snap.findings.iter().any(|f| {
+            f.path.ends_with("oauth_creds.json")
+                && f.rule_id == "secret.ai_cli_session_token"
+                && f.category == FindingCategory::CredentialFile
+        }),
+        "Expected .gemini/oauth_creds.json classified as secret.ai_cli_session_token"
+    );
+    for noise in [
+        "KakaoTalk_chat.txt",
+        "noise_samples.md",
+        "table_noise.csv",
+        "팔로잉_정리.txt",
+        "tableau_sku.txt",
+        "helper.rs",
+    ] {
+        assert!(
+            !snap.findings.iter().any(|f| f.path.ends_with(noise)),
+            "Expected zero findings in {noise}, got {:#?}",
+            snap.findings
+        );
+    }
+
+    // Opt-in include_test_files: true must detect real key in test_real_key.py,
+    // while STILL filtering {secret} f-string placeholder in test_internal_git.py!
+    let snap_with_tests = scanner.run_blocking_scan(ScanRequest {
+        preset: ScanPreset::CustomPaths,
+        custom_paths: vec![dir.path.to_string_lossy().into_owned()],
+        include_encrypted: true,
+        custom_keywords: vec![],
+        include_test_files: true,
+    });
+    assert!(
+        snap_with_tests
+            .findings
+            .iter()
+            .any(|f| f.path.ends_with("test_real_key.py") && f.rule_id == "secret.aws_access_key")
+    );
+    assert!(
+        !snap_with_tests
+            .findings
+            .iter()
+            .any(|f| f.path.ends_with("test_internal_git.py")),
+        "Even with include_test_files=true, f-string {{secret}} placeholder must be suppressed: {:#?}",
+        snap_with_tests
+            .findings
+            .iter()
+            .filter(|f| f.path.ends_with("test_internal_git.py"))
+            .collect::<Vec<_>>()
+    );
 }

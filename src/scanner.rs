@@ -10,7 +10,10 @@ use zeroize::Zeroizing;
 use crate::extractors::extract_and_scan_file;
 use crate::model::{Finding, FindingCategory, ScanPreset, ScanRequest, ScanSnapshot, ScanStatus};
 use crate::rules::RuleEngine;
-use crate::targets::{clean_display_path, resolve_targets, should_skip_dir};
+use crate::targets::{
+    clean_display_path, is_test_source_file, is_user_document_priority, resolve_targets,
+    should_skip_dir,
+};
 
 pub struct ScannerEngine {
     rules: Arc<RuleEngine>,
@@ -116,6 +119,7 @@ impl ScannerEngine {
                 &roots,
                 req.include_encrypted,
                 &keywords,
+                req.include_test_files,
                 &rules,
                 &cancel_flag,
                 Some(&state),
@@ -145,6 +149,7 @@ impl ScannerEngine {
             &roots,
             req.include_encrypted,
             &keywords,
+            req.include_test_files,
             &self.rules,
             &self.cancel_flag,
             None,
@@ -185,6 +190,7 @@ fn execute_scan(
     roots: &[PathBuf],
     include_encrypted: bool,
     custom_keywords: &[String],
+    include_test_files: bool,
     rules: &RuleEngine,
     cancel_flag: &AtomicBool,
     live_state: Option<&Arc<RwLock<ScanSnapshot>>>,
@@ -235,6 +241,7 @@ fn execute_scan(
                         rules,
                         include_encrypted,
                         custom_keywords,
+                        include_test_files,
                         cancel_flag,
                         &scanned_files,
                         &skipped_files,
@@ -263,6 +270,7 @@ fn execute_scan(
             rules,
             include_encrypted,
             custom_keywords,
+            include_test_files,
             cancel_flag,
             &scanned_files,
             &skipped_files,
@@ -301,6 +309,7 @@ fn process_batch(
     rules: &RuleEngine,
     include_encrypted: bool,
     custom_keywords: &[String],
+    include_test_files: bool,
     cancel_flag: &AtomicBool,
     scanned_files: &AtomicUsize,
     skipped_files: &AtomicUsize,
@@ -318,6 +327,10 @@ fn process_batch(
         .par_iter()
         .flat_map(|path| {
             if cancel_flag.load(Ordering::Relaxed) {
+                return Vec::new();
+            }
+            if !include_test_files && is_test_source_file(path) {
+                skipped_files.fetch_add(1, Ordering::Relaxed);
                 return Vec::new();
             }
             let Ok(meta) = std::fs::symlink_metadata(path) else {
@@ -342,6 +355,7 @@ fn process_batch(
                 rules,
                 include_encrypted,
                 custom_keywords,
+                include_test_files,
             );
             if raw_hits.is_empty() {
                 return Vec::new();
@@ -430,6 +444,11 @@ fn sort_findings(findings: &mut [Finding]) {
                     (true, true) => b.modified_epoch.cmp(&a.modified_epoch),
                     _ => std::cmp::Ordering::Equal,
                 }
+            })
+            .then_with(|| {
+                let a_doc = is_user_document_priority(Path::new(&a.path));
+                let b_doc = is_user_document_priority(Path::new(&b.path));
+                b_doc.cmp(&a_doc)
             })
             .then_with(|| a.path.cmp(&b.path))
             .then_with(|| a.id.cmp(&b.id))

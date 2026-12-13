@@ -386,6 +386,116 @@ pub fn is_manual_memo_priority_dir(path: &Path) -> bool {
         || lower.contains("/다운로드/")
 }
 
+/// Returns true only for automated unit/integration test *source code* files (never documents,
+/// `.txt`, `.md`, `.env`, archives, or config files), so developer test suites can be excluded
+/// by default without hiding plain-text memos or credential files placed inside test trees.
+pub fn is_test_source_file(path: &Path) -> bool {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .unwrap_or_default();
+    let is_code_ext = matches!(
+        ext.as_str(),
+        "py" | "rs"
+            | "js"
+            | "ts"
+            | "tsx"
+            | "jsx"
+            | "mjs"
+            | "cjs"
+            | "java"
+            | "go"
+            | "kt"
+            | "cs"
+            | "rb"
+            | "php"
+            | "c"
+            | "cpp"
+            | "h"
+            | "hpp"
+            | "swift"
+            | "scala"
+    );
+    if !is_code_ext {
+        return false;
+    }
+
+    let norm_path = path.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
+    let file_name_lower = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(|n| n.to_ascii_lowercase())
+        .unwrap_or_default();
+
+    [
+        "/tests/",
+        "/test/",
+        "/__tests__/",
+        "/spec/",
+        "/specs/",
+        "/fixtures/",
+        "/testdata/",
+        "/e2e/",
+    ]
+    .iter()
+    .any(|seg| norm_path.contains(seg))
+        || file_name_lower.starts_with("test_")
+        || file_name_lower == "conftest.py"
+        || file_name_lower.contains("_test.")
+        || file_name_lower.contains(".test.")
+        || file_name_lower.contains(".spec.")
+}
+
+/// Returns true for user documents, memos, Desktop/Documents/Downloads files, and credential stores
+/// that an attacker prioritizes before generic code repositories.
+pub fn is_user_document_priority(path: &Path) -> bool {
+    if is_manual_memo_priority_dir(path) {
+        return true;
+    }
+    let file_name_lower = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(|n| n.to_ascii_lowercase())
+        .unwrap_or_default();
+    if file_name_lower == ".env" || file_name_lower.starts_with(".env.") {
+        return true;
+    }
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .unwrap_or_default();
+    matches!(
+        ext.as_str(),
+        "txt"
+            | "md"
+            | "xlsx"
+            | "xls"
+            | "docx"
+            | "doc"
+            | "pptx"
+            | "ppt"
+            | "hwp"
+            | "hwpx"
+            | "pdf"
+            | "csv"
+            | "tsv"
+            | "zip"
+            | "7z"
+            | "rar"
+            | "kdbx"
+            | "pem"
+            | "key"
+            | "ppk"
+            | "p12"
+            | "pfx"
+            | "xsh"
+            | "rdg"
+            | "env"
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -416,5 +526,35 @@ mod tests {
         assert!(!should_skip_dir(Path::new("/home/user/.cursor")));
         assert!(!should_skip_dir(Path::new("/home/user/.ssh")));
         assert!(!should_skip_dir(Path::new("/home/user/Desktop")));
+    }
+
+    #[test]
+    fn identifies_test_source_files_without_skipping_docs_or_envs() {
+        assert!(is_test_source_file(Path::new(
+            "/mnt/c/Users/User/Desktop/Dev/abyss/tests/test_internal_git.py"
+        )));
+        assert!(is_test_source_file(Path::new(
+            "/home/user/app/src/auth.spec.ts"
+        )));
+        assert!(is_test_source_file(Path::new(
+            "/home/user/app/conftest.py"
+        )));
+
+        assert!(!is_test_source_file(Path::new(
+            "/home/user/app/tests/비밀번호.txt"
+        )));
+        assert!(!is_test_source_file(Path::new("/home/user/app/tests/.env")));
+        assert!(!is_test_source_file(Path::new(
+            "/home/user/Desktop/새 텍스트 문서.txt"
+        )));
+        assert!(!is_test_source_file(Path::new("/home/user/app/src/main.rs")));
+
+        assert!(is_user_document_priority(Path::new(
+            "/home/user/Desktop/새 텍스트 문서.txt"
+        )));
+        assert!(is_user_document_priority(Path::new("/repo/.env.local")));
+        assert!(!is_user_document_priority(Path::new(
+            "/repo/src/components/Button.tsx"
+        )));
     }
 }

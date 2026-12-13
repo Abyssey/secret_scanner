@@ -15,7 +15,7 @@ use zeroize::Zeroizing;
 
 use crate::model::{FindingCategory, RawFinding};
 use crate::rules::{RuleEngine, check_manual_review_memo};
-use crate::targets::is_cloud_placeholder_file;
+use crate::targets::{is_cloud_placeholder_file, is_test_source_file};
 
 pub const MAX_TEXT_FILE_BYTES: u64 = 4 * 1024 * 1024;
 pub const MAX_CONTAINER_FILE_BYTES: u64 = 25 * 1024 * 1024;
@@ -27,7 +27,11 @@ pub fn extract_and_scan_file(
     rules: &RuleEngine,
     include_encrypted: bool,
     custom_keywords: &[String],
+    include_test_files: bool,
 ) -> Vec<RawFinding> {
+    if !include_test_files && is_test_source_file(path) {
+        return Vec::new();
+    }
     let mut results: Vec<RawFinding> = Vec::new();
     let size_bytes = meta.len();
 
@@ -160,10 +164,15 @@ pub fn extract_and_scan_file(
         && let Some(decoded) = text::decode_text_bytes(&bytes)
     {
         let decoded_zero = Zeroizing::new(decoded);
+        let scan_body: &str = if ext == "rs" && !include_test_files {
+            strip_rust_cfg_test_block(&decoded_zero)
+        } else {
+            &decoded_zero
+        };
         let mut hits = rules.scan_text(
             path,
             None,
-            &decoded_zero,
+            scan_body,
             size_bytes,
             true,
             custom_keywords,
@@ -176,7 +185,7 @@ pub fn extract_and_scan_file(
             path,
             size_bytes,
             modified_epoch,
-            &decoded_zero,
+            scan_body,
             has_actionable,
         ) {
             results.push(memo_hit);
@@ -184,6 +193,17 @@ pub fn extract_and_scan_file(
     }
 
     deduplicate_findings(results)
+}
+
+fn strip_rust_cfg_test_block(text: &str) -> &str {
+    let mut offset = 0usize;
+    for line in text.split_inclusive('\n') {
+        if line.trim() == "#[cfg(test)]" {
+            return &text[..offset];
+        }
+        offset += line.len();
+    }
+    text
 }
 
 fn is_lockfile_or_generated_artifact(path: &Path) -> bool {

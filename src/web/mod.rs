@@ -98,7 +98,7 @@ impl LocalWebServer {
                         });
                     }
                     Err(e) if e.kind() == ErrorKind::WouldBlock => {
-                        std::thread::sleep(Duration::from_millis(30));
+                        std::thread::sleep(Duration::from_millis(5));
                     }
                     Err(_) => {
                         std::thread::sleep(Duration::from_millis(50));
@@ -161,6 +161,7 @@ fn handle_connection(
     safety_proof: &Arc<SafetyProofInfo>,
 ) {
     let _ = stream.set_nonblocking(false);
+    let _ = stream.set_nodelay(true);
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
 

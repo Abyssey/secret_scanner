@@ -40,6 +40,19 @@ pub fn is_templated_secret(s: &str) -> bool {
         return false;
     }
 
+    if (trimmed.len() >= 3 && trimmed.starts_with('{') && trimmed.ends_with('}'))
+        && !trimmed.starts_with("{{")
+    {
+        let inner = &trimmed[1..trimmed.len() - 1];
+        if !inner.is_empty()
+            && inner
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-' | b':' | b'[' | b']'))
+        {
+            return true;
+        }
+    }
+
     if trimmed.starts_with('$')
         || (trimmed.starts_with("{{") && trimmed.ends_with("}}"))
         || (trimmed.starts_with("${") && trimmed.ends_with('}'))
@@ -111,6 +124,9 @@ pub fn is_indirect_reference(val: &str, was_quoted: bool, is_source_code: bool) 
         || lower.starts_with("self.")
         || lower.starts_with("settings.")
         || lower.starts_with("creds.")
+        || lower.starts_with("cfg.")
+        || lower.starts_with("opts.")
+        || lower.starts_with("params.")
         || lower.starts_with("req.")
         || lower.starts_with("ctx.")
         || lower.starts_with("args.")
@@ -125,6 +141,27 @@ pub fn is_indirect_reference(val: &str, was_quoted: bool, is_source_code: bool) 
     }
 
     if !was_quoted && is_source_code {
+        if trimmed.starts_with('&') || trimmed.starts_with('*') {
+            return true;
+        }
+        if matches!(
+            lower.as_str(),
+            "str"
+                | "int"
+                | "float"
+                | "bool"
+                | "bytes"
+                | "any"
+                | "unknown"
+                | "object"
+                | "dict"
+                | "list"
+                | "vec"
+                | "option"
+                | "result"
+        ) {
+            return true;
+        }
         return !trimmed.is_empty()
             && trimmed
                 .bytes()
@@ -211,11 +248,14 @@ mod tests {
     fn templated_filters_placeholders_and_env_names_only() {
         assert!(is_templated_secret("{{API_KEY}}"));
         assert!(is_templated_secret("${DB_PASSWORD}"));
+        assert!(is_templated_secret("{secret}"));
+        assert!(is_templated_secret("{db_pass}"));
         assert!(is_templated_secret("<REDACTED>"));
         assert!(is_templated_secret("$SECRET_VALUE"));
         assert!(is_templated_secret("OPENAI_API_KEY"));
         assert!(is_templated_secret("AWS_SECRET_ACCESS_KEY"));
 
+        assert!(!is_templated_secret("{not a placeholder!}"));
         assert!(!is_templated_secret("AKIA9999TESTKEY12345"));
         assert!(!is_templated_secret("SuperSecret!2026"));
     }
@@ -241,6 +281,9 @@ mod tests {
         assert!(is_indirect_reference("creds.api_key", false, true));
         assert!(is_indirect_reference("redis.password", false, true));
         assert!(is_indirect_reference("this.accessKey", false, true));
+        assert!(is_indirect_reference("cfg.api_key", false, true));
+        assert!(is_indirect_reference("&str", false, true));
+        assert!(is_indirect_reference("str", false, true));
 
         assert!(!is_indirect_reference("S3cr3tP@ss99", true, true));
         assert!(!is_indirect_reference("S3cr3tP@ss99", false, false));

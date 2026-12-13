@@ -142,14 +142,13 @@
   }
 
   .topbar-inner {
-    max-width: 1080px;
+    max-width: 1160px;
     margin: 0 auto;
-    padding: 12px 20px;
+    padding: 14px 28px;
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 16px;
-    flex-wrap: wrap;
   }
 
   .brand {
@@ -188,9 +187,9 @@
 
   /* Layout */
   .wrap {
-    max-width: 1080px;
+    max-width: 1160px;
     margin: 0 auto;
-    padding: 20px 20px 64px;
+    padding: 22px 28px 64px;
     display: flex;
     flex-direction: column;
     gap: 16px;
@@ -746,12 +745,35 @@
   }
 
   .file-head {
-    padding: 13px 16px;
+    padding: 12px 16px;
     display: flex;
-    align-items: flex-start;
+    align-items: center;
     justify-content: space-between;
-    gap: 12px;
-    flex-wrap: wrap;
+    gap: 14px;
+    flex-wrap: nowrap;
+    cursor: pointer;
+    user-select: none;
+    transition: background-color 150ms ease;
+  }
+
+  .file-head:hover {
+    background: var(--surface-hover);
+  }
+
+  .row-chevron {
+    width: 14px;
+    height: 14px;
+    flex-shrink: 0;
+    color: var(--muted);
+    transition: transform 150ms ease, color 150ms ease;
+  }
+
+  .file-head:hover .row-chevron {
+    color: var(--text);
+  }
+
+  .file-card.expanded .row-chevron {
+    transform: rotate(90deg);
   }
 
   .file-main {
@@ -780,17 +802,29 @@
 
   .file-path {
     margin-top: 3px;
+    display: inline-block;
+    max-width: 100%;
     font-family: var(--font-mono);
     font-size: 0.75rem;
     color: var(--muted);
     word-break: break-all;
+    cursor: copy;
+    user-select: text;
+    transition: color 150ms ease;
+  }
+
+  .file-path:hover {
+    color: var(--accent);
+    text-decoration: underline;
+    text-underline-offset: 2px;
   }
 
   .file-actions {
     display: flex;
     align-items: center;
     gap: 6px;
-    flex-wrap: wrap;
+    flex-shrink: 0;
+    margin-left: auto;
   }
 
   .sev-pill {
@@ -1033,26 +1067,6 @@
     transform: translateY(0);
   }
 
-  @media (max-width: 680px) {
-    .topbar-inner, .wrap {
-      padding-left: 14px;
-      padding-right: 14px;
-    }
-    .surface, .empty-state, .guides-surface {
-      padding-left: 14px;
-      padding-right: 14px;
-    }
-    .filter-tabs {
-      margin-left: -14px;
-      margin-right: -14px;
-      padding-left: 10px;
-      padding-right: 10px;
-    }
-    .cert-table th {
-      width: 120px;
-    }
-  }
-
   @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after {
       animation: none !important;
@@ -1146,6 +1160,10 @@
             <input type="checkbox" id="chk-encrypted" checked>
             <span>암호화된 파일(<code>.xlsx</code>·<code>.hwp</code>·<code>.pdf</code>·<code>.zip</code>·<code>.kdbx</code>) 함께 탐지 (긴급 공지 필수조치 #2)</span>
           </label>
+          <label class="inline-check">
+            <input type="checkbox" id="chk-include-tests">
+            <span>개발 테스트 코드(<code>tests/</code>·<code>test_*.py</code>·<code>*.spec.ts</code>)까지 포함 검사 (기본 제외 · 문서/메모는 항상 검사)</span>
+          </label>
         </div>
       </details>
 
@@ -1178,7 +1196,7 @@
         </li>
         <li>
           <span class="step-tag">3단계 · 조치</span>
-          <span>결과에서 <strong>파일 위치 열기</strong>로 탐색기를 열어 직접 삭제하면 창 복귀 시 삭제 여부가 자동 재확인됩니다.</span>
+          <span>결과에서 <strong>위치 열기</strong>로 탐색기를 열어 직접 삭제하면 창 복귀 시 삭제 여부가 자동 재확인됩니다.</span>
         </li>
       </ul>
     </section>
@@ -1224,8 +1242,7 @@
             <option value="shell_history">셸 명령 기록</option>
             <option value="manual_review_memo">수동 확인 메모</option>
           </select>
-          <button class="btn btn-sm" id="btn-expand-all" type="button">모두 펼치기</button>
-          <button class="btn btn-sm" id="btn-collapse-all" type="button">모두 접기</button>
+          <button class="btn btn-sm" id="btn-toggle-all" type="button">모두 접기</button>
         </div>
       </div>
 
@@ -1370,7 +1387,8 @@
     showPreviewChips: false,
     collapsedFiles: new Set(),
     expandedItemPaths: new Set(),
-    acknowledgedPaths: new Set()
+    acknowledgedPaths: new Set(),
+    visiblePaths: []
   };
 
   const CAT_LABELS = {
@@ -1469,7 +1487,7 @@
       chipsEl.hidden = true;
       return;
     }
-    summaryEl.textContent = "읽기 전용 점검 루트 " + found.resolved_count + "개 (빌드 캐시·락파일·AI 로그·WSL OneDrive 자동 제외)";
+    summaryEl.textContent = "읽기 전용 점검 루트 " + found.resolved_count + "개 (빌드 캐시·락파일·테스트 코드·WSL OneDrive 자동 제외)";
     toggleBtn.hidden = false;
     toggleBtn.textContent = state.showPreviewChips ? "경로 접기" : "경로 보기 (" + found.resolved_count + ")";
     chipsEl.hidden = !state.showPreviewChips;
@@ -1655,12 +1673,18 @@
     }
 
     const groups = Array.from(groupsMap.values());
+    state.visiblePaths = groups.map(g => g.path);
+    const toggleAllBtn = document.getElementById("btn-toggle-all");
+    const anyExpanded = groups.some(g => !state.collapsedFiles.has(g.path));
+    toggleAllBtn.textContent = anyExpanded ? "모두 접기" : "모두 펼치기";
+    toggleAllBtn.disabled = groups.length === 0;
+
     if (state.filterMode === "manual_memo") {
-      subtitle.textContent = "단서 없는 소형 메모 " + groups.length + "개 (최근 수정순) — 파일 본문은 노출되지 않으며 직접 열어 확인하세요.";
+      subtitle.textContent = "단서 없는 소형 메모 " + groups.length + "개 (최근 수정순) — 항목 클릭 시 메타 신호 확인 · 본문은 노출되지 않습니다.";
     } else if (state.filterMode === "resolved") {
       subtitle.textContent = "삭제 확인 또는 비밀번호 교체 완료 처리된 파일: " + groups.length + "개";
     } else {
-      subtitle.textContent = "표시 중: " + groups.length + "개 파일 (" + filtered.length + "건) — [파일 위치 열기]로 직접 삭제하거나 변경 후 [조치 완료 표시]를 누르세요.";
+      subtitle.textContent = "표시 중: " + groups.length + "개 파일 (" + filtered.length + "건 · 문서·메모 우선 정렬) — 항목을 클릭해 상세 내역을 펼치고 접으며, 파일 경로를 클릭하면 복사됩니다.";
     }
 
     if (groups.length === 0) {
@@ -1687,7 +1711,7 @@
       const hiddenCount = g.items.length - visibleItems.length;
 
       const row = document.createElement("div");
-      row.className = "file-card" + (isResolved ? " resolved" : "");
+      row.className = "file-card" + (isResolved ? " resolved" : "") + (isCollapsed ? "" : " expanded");
 
       const cats = Array.from(new Set(g.items.map(i => CAT_LABELS[i.category] || i.category)));
       const catBadges = cats.map(c => '<span class="sev-pill b-cat">' + escapeHtml(c) + '</span>').join(" ");
@@ -1724,7 +1748,8 @@
       }
 
       row.innerHTML =
-        '<div class="file-head">' +
+        '<div class="file-head" tabindex="0" aria-expanded="' + (!isCollapsed) + '">' +
+          '<svg class="icon row-chevron" viewBox="0 0 24 24" aria-hidden="true"><polyline points="9 18 15 12 9 6"/></svg>' +
           '<div class="file-main">' +
             '<div class="file-title-line">' +
               statusBadge +
@@ -1732,22 +1757,47 @@
               catBadges +
               '<span class="file-meta">(' + formatBytes(g.size_bytes) + escapeHtml(modText) + ')</span>' +
             '</div>' +
-            '<div class="file-path">' + escapeHtml(g.path) + '</div>' +
+            '<div class="file-path" tabindex="0" title="클릭하여 파일 경로 복사">' + escapeHtml(g.path) + '</div>' +
           '</div>' +
           '<div class="file-actions">' +
-            '<button class="btn btn-primary btn-sm btn-reveal" type="button" ' + (g.removed ? 'disabled' : '') + '>파일 위치 열기</button>' +
+            '<button class="btn btn-primary btn-sm btn-reveal" type="button" ' + (g.removed ? 'disabled' : '') + '>위치 열기</button>' +
             '<button class="btn btn-sm btn-ack ' + (g.acknowledged ? 'btn-ack-active' : '') + '" type="button" ' + (g.removed ? 'disabled' : '') + '>' +
-              (g.acknowledged ? '조치 취소' : '조치 완료 표시') +
-            '</button>' +
-            '<button class="btn btn-sm btn-copy-path" type="button">경로 복사</button>' +
-            '<button class="btn btn-sm btn-toggle-card" type="button" aria-expanded="' + (!isCollapsed) + '">' +
-              (isCollapsed ? '펼치기' : '접기') +
+              (g.acknowledged ? '조치 취소' : '조치 완료') +
             '</button>' +
           '</div>' +
         '</div>' +
         '<div class="finding-list ' + (isCollapsed ? 'collapsed' : '') + '">' + itemsHtml + '</div>';
 
-      row.querySelector(".btn-reveal").addEventListener("click", async () => {
+      const toggleRow = () => {
+        if (state.collapsedFiles.has(g.path)) state.collapsedFiles.delete(g.path);
+        else state.collapsedFiles.add(g.path);
+        renderResults(state.snapshot);
+      };
+
+      const fileHead = row.querySelector(".file-head");
+      fileHead.addEventListener("click", () => toggleRow());
+      fileHead.addEventListener("keydown", e => {
+        if (e.target === fileHead && (e.key === "Enter" || e.key === " ")) {
+          e.preventDefault();
+          toggleRow();
+        }
+      });
+
+      const filePathEl = row.querySelector(".file-path");
+      filePathEl.addEventListener("click", e => {
+        e.stopPropagation();
+        copyText(g.path, "파일 경로를 클립보드에 복사했습니다.");
+      });
+      filePathEl.addEventListener("keydown", e => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          e.stopPropagation();
+          copyText(g.path, "파일 경로를 클립보드에 복사했습니다.");
+        }
+      });
+
+      row.querySelector(".btn-reveal").addEventListener("click", async e => {
+        e.stopPropagation();
         try {
           await api("POST", "/api/reveal", { finding_id: g.firstId });
           showToast("OS 파일 탐색기에서 파일 위치를 열었습니다.");
@@ -1756,7 +1806,8 @@
         }
       });
 
-      row.querySelector(".btn-ack").addEventListener("click", () => {
+      row.querySelector(".btn-ack").addEventListener("click", e => {
+        e.stopPropagation();
         if (state.acknowledgedPaths.has(g.path)) {
           state.acknowledgedPaths.delete(g.path);
           showToast("미조치 상태로 되돌렸습니다.");
@@ -1764,16 +1815,6 @@
           state.acknowledgedPaths.add(g.path);
           showToast("비밀번호 변경·조치 완료로 체크했습니다.");
         }
-        renderResults(state.snapshot);
-      });
-
-      row.querySelector(".btn-copy-path").addEventListener("click", () => {
-        copyText(g.path, "파일 경로를 클립보드에 복사했습니다.");
-      });
-
-      row.querySelector(".btn-toggle-card").addEventListener("click", () => {
-        if (state.collapsedFiles.has(g.path)) state.collapsedFiles.delete(g.path);
-        else state.collapsedFiles.add(g.path);
         renderResults(state.snapshot);
       });
 
@@ -1906,15 +1947,17 @@
   document.getElementById("search-input").addEventListener("input", () => renderResults(state.snapshot));
   document.getElementById("category-select").addEventListener("change", () => renderResults(state.snapshot));
 
-  document.getElementById("btn-expand-all").addEventListener("click", () => {
-    state.collapsedFiles.clear();
-    renderResults(state.snapshot);
-  });
-  document.getElementById("btn-collapse-all").addEventListener("click", () => {
-    if (state.snapshot && state.snapshot.findings) {
-      state.snapshot.findings.forEach(f => state.collapsedFiles.add(f.path));
-      renderResults(state.snapshot);
+  document.getElementById("btn-toggle-all").addEventListener("click", () => {
+    const targetPaths = state.visiblePaths.length
+      ? state.visiblePaths
+      : ((state.snapshot && state.snapshot.findings) || []).map(f => f.path);
+    const anyExpanded = targetPaths.some(p => !state.collapsedFiles.has(p));
+    if (anyExpanded) {
+      targetPaths.forEach(p => state.collapsedFiles.add(p));
+    } else {
+      targetPaths.forEach(p => state.collapsedFiles.delete(p));
     }
+    renderResults(state.snapshot);
   });
 
   document.getElementById("btn-start").addEventListener("click", async () => {
@@ -1923,12 +1966,14 @@
     const kwRaw = document.getElementById("custom-keywords").value;
     const customKeywords = kwRaw.split(/\r?\n|,/).map(s => s.trim()).filter(Boolean);
     const includeEncrypted = document.getElementById("chk-encrypted").checked;
+    const includeTestFiles = document.getElementById("chk-include-tests").checked;
     try {
       await api("POST", "/api/scan/start", {
         preset: state.preset,
         custom_paths: customPaths,
         include_encrypted: includeEncrypted,
-        custom_keywords: customKeywords
+        custom_keywords: customKeywords,
+        include_test_files: includeTestFiles
       });
       await refreshStatus();
       if (!state.pollTimer) {

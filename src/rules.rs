@@ -186,7 +186,7 @@ impl RuleEngine {
             )
             .unwrap(),
             generic_ko_assign: Regex::new(
-                r#"(?:(?:비밀번호|패스워드|비번|초기비번|관리자비번|접속암호|접속비번|암호)|(?:^|[^A-Za-z0-9])[Pp]/?[Ww])(?:\s*[:=\-|]\s*|(?:은|는)?\s+)["']?([^\s"',;|`·()\[\]{}]{4,})["']?"#,
+                r#"(?:(?:비밀번호|패스워드|비번|초기비번|관리자비번|접속암호|접속비번|암호)(?:\s*[:=\-|]\s*|(?:은|는)?\s+)|(?:^|[^A-Za-z0-9])[Pp]/?[Ww](?:\s*[:=|]\s*|\s+-\s+|\s+))["']?([^\s"',;|`·()\[\]{}]{4,})["']?"#,
             )
             .unwrap(),
             xshell_pass: Regex::new(r"(?i)^Password=([^\r\n]{4,})").unwrap(),
@@ -507,6 +507,7 @@ impl RuleEngine {
             if self.prefilter.is_match(line) {
                 let before = findings.len();
                 self.match_high_confidence_line(
+                    path,
                     line,
                     line_no,
                     section_label,
@@ -579,6 +580,7 @@ impl RuleEngine {
     #[allow(clippy::too_many_arguments)]
     fn match_high_confidence_line(
         &self,
+        path: &Path,
         line: &str,
         line_no: usize,
         section_label: Option<&str>,
@@ -842,19 +844,32 @@ impl RuleEngine {
             return;
         }
 
-        // JWT Token (decode JSON header to confirm)
+        // JWT Token (decode JSON header to confirm, ignore public share tokens, classify AI CLI stores)
         if let Some(m) = self.jwt_token.find(line)
             && is_valid_jwt_header(m.as_str())
+            && !is_public_non_auth_jwt(line, m.start(), m.as_str())
         {
-            out.push(RawFinding {
-                severity: Severity::High,
-                category: base_cat,
-                rule_id: "secret.jwt_token",
-                rule_name: "JWT 인증 토큰",
-                location: format_location(section_label, Some(line_no), "텍스트"),
-                masked_match: mask_context_line(line, m.start(), m.end()),
-                remediation_hint: "장기 유효 JWT 토큰이거나 서명키 노출 우려가 있다면 세션을 만료하고 파일에서 제거하세요.".to_string(),
-            });
+            if is_ai_cli_auth_file(path) {
+                out.push(RawFinding {
+                    severity: Severity::High,
+                    category: FindingCategory::CredentialFile,
+                    rule_id: "secret.ai_cli_session_token",
+                    rule_name: "AI CLI 로컬 로그인 세션 토큰 (실제 평문 자격증명)",
+                    location: format_location(section_label, Some(line_no), "인증 파일"),
+                    masked_match: mask_context_line(line, m.start(), m.end()),
+                    remediation_hint: "실제 로그인된 AI CLI 세션 토큰(JWT/OAuth)이 평문으로 저장된 파일입니다. 해당 도구 사용 중이라면 정상 생성 파일이나, 유출 우려 시 로그아웃·재로그인(토큰 갱신) 후 불필요한 PC에서는 삭제하세요.".to_string(),
+                });
+            } else {
+                out.push(RawFinding {
+                    severity: Severity::High,
+                    category: base_cat,
+                    rule_id: "secret.jwt_token",
+                    rule_name: "JWT 인증 토큰",
+                    location: format_location(section_label, Some(line_no), "텍스트"),
+                    masked_match: mask_context_line(line, m.start(), m.end()),
+                    remediation_hint: "장기 유효 JWT 토큰이거나 서명키 노출 우려가 있다면 세션을 만료하고 파일에서 제거하세요.".to_string(),
+                });
+            }
             return;
         }
 
@@ -1192,6 +1207,14 @@ impl RuleEngine {
         let mut best: Option<(u8, usize, usize, usize)> = None;
         for ci in candidate_indices {
             let line = lines[ci];
+            let ctrim = line.trim();
+            if ctrim.starts_with('#')
+                || ctrim.starts_with('|')
+                || ctrim.starts_with("> ")
+                || ctrim.starts_with("```")
+            {
+                continue;
+            }
             if let Some((score, start, end)) =
                 self.find_best_memo_token_in_line(line, false, exclude_keyword)
             {
@@ -1250,10 +1273,32 @@ impl RuleEngine {
             || trimmed.len() > 256
             || trimmed.starts_with('|')
             || trimmed.matches('|').count() >= 2
+            || trimmed.matches('\t').count() >= 2
             || trimmed.contains("://")
             || trimmed.contains('=')
             || trimmed.contains('{')
             || trimmed.contains('}')
+        {
+            return None;
+        }
+
+        if let Some(first_word) = trimmed.split_whitespace().next()
+            && matches!(
+                first_word.to_ascii_uppercase().as_str(),
+                "FROM"
+                    | "RUN"
+                    | "COPY"
+                    | "ADD"
+                    | "CMD"
+                    | "ENTRYPOINT"
+                    | "WORKDIR"
+                    | "EXPOSE"
+                    | "ENV"
+                    | "ARG"
+                    | "LABEL"
+                    | "VOLUME"
+                    | "USER"
+            )
         {
             return None;
         }
@@ -1264,16 +1309,19 @@ impl RuleEngine {
             .filter_map(|sep| trimmed.find(sep).map(|pos| (pos, sep.len())))
             .min_by_key(|(pos, _)| *pos)
             .or_else(|| {
-                // Single '/' or '|' only when neither side looks like a filesystem path or date
+                // Single '/' or '|' only when neither side looks like a filesystem path, image:tag, or date
                 if let Some(pos) = trimmed.find('|') {
                     Some((pos, 1))
                 } else if let Some(pos) = trimmed.find('/') {
                     let left = &trimmed[..pos];
                     let right = &trimmed[pos + 1..];
+                    let right_first = right.split_whitespace().next().unwrap_or("");
                     if !left.is_empty()
+                        && !left.contains(char::is_whitespace)
                         && !left.contains('\\')
                         && !right.contains('/')
                         && !right.contains('\\')
+                        && !right_first.contains(':')
                         && !left.chars().all(|c| c.is_ascii_digit())
                     {
                         Some((pos, 1))
@@ -1484,6 +1532,51 @@ impl RuleEngine {
             return true;
         }
 
+        // Non-ASCII tokens, Markdown emphasis, @handles, time durations, snake_case IDs, ticket IDs
+        if !tok.is_ascii()
+            || tok.starts_with("**")
+            || tok.ends_with("**")
+            || tok.starts_with("__")
+            || tok.ends_with("__")
+        {
+            return true;
+        }
+
+        if let Some(handle) = tok.strip_prefix('@')
+            && handle.len() >= 2
+            && handle
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
+        {
+            return true;
+        }
+
+        if let Some(stem) = tok.strip_suffix(['h', 'm', 's', 'H', 'M', 'S'])
+            && stem.contains(':')
+            && stem
+                .bytes()
+                .all(|b| b.is_ascii_digit() || b == b':' || b == b'.')
+        {
+            return true;
+        }
+
+        if tok.matches('_').count() >= 2
+            && tok
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+        {
+            return true;
+        }
+
+        if let Some((prefix, num)) = tok.split_once('-')
+            && (2..=6).contains(&prefix.len())
+            && prefix.bytes().all(|b| b.is_ascii_uppercase())
+            && !num.is_empty()
+            && num.bytes().all(|b| b.is_ascii_digit())
+        {
+            return true;
+        }
+
         false
     }
 }
@@ -1657,6 +1750,13 @@ fn is_excluded_doc_filename(file_name_lower: &str) -> bool {
     file_name_lower.starts_with("readme")
         || file_name_lower.starts_with("read me")
         || (file_name_lower.starts_with("prompt") && file_name_lower.ends_with(".md"))
+        || file_name_lower == "dockerfile"
+        || file_name_lower.starts_with("dockerfile.")
+        || file_name_lower.ends_with(".dockerfile")
+        || file_name_lower == "containerfile"
+        || file_name_lower.starts_with("containerfile.")
+        || file_name_lower.ends_with("_diag.txt")
+        || file_name_lower.ends_with(".diag.txt")
         || matches!(
             file_name_lower,
             "requirements.txt"
@@ -1683,6 +1783,29 @@ fn is_excluded_doc_filename(file_name_lower: &str) -> bool {
                 | "skill.md"
                 | "security.md"
                 | "safety_proof_summary.md"
+                | "makefile"
+                | "gnumakefile"
+                | "jenkinsfile"
+                | "vagrantfile"
+                | "procfile"
+                | "gemfile"
+                | "rakefile"
+                | "brewfile"
+                | "justfile"
+                | "caddyfile"
+                | "docker-compose.yml"
+                | "docker-compose.yaml"
+                | "compose.yml"
+                | "compose.yaml"
+                | "antigravity.md"
+                | "product.md"
+                | "decisions.md"
+                | "session_handoff.md"
+                | "releasenotes.txt"
+                | "release_notes.txt"
+                | "release-notes.txt"
+                | "changelog.txt"
+                | "changes.txt"
         )
 }
 
@@ -1745,10 +1868,41 @@ fn is_markdown_separator(row: &str) -> bool {
 }
 
 fn trim_trailing_punct(s: &str) -> &str {
-    s.trim_matches(|c: char| matches!(c, '"' | '\'' | ',' | ';' | ')' | ']' | '}'))
+    let mut out = s.trim_start_matches(['"', '\'']);
+    while let Some(last) = out.chars().next_back() {
+        let strip = match last {
+            '"' | '\'' | ',' | ';' => true,
+            ')' => {
+                out.bytes().filter(|&b| b == b')').count()
+                    > out.bytes().filter(|&b| b == b'(').count()
+            }
+            ']' => {
+                out.bytes().filter(|&b| b == b']').count()
+                    > out.bytes().filter(|&b| b == b'[').count()
+            }
+            '}' => {
+                out.bytes().filter(|&b| b == b'}').count()
+                    > out.bytes().filter(|&b| b == b'{').count()
+            }
+            _ => false,
+        };
+        if strip {
+            out = &out[..out.len() - last.len_utf8()];
+        } else {
+            break;
+        }
+    }
+    out
 }
 
 fn clean_escaped_suffix(mut s: &str) -> &str {
+    if let Some(idx) = [r"\r", r"\n"]
+        .iter()
+        .filter_map(|esc| s.find(esc))
+        .min()
+    {
+        s = &s[..idx];
+    }
     while let Some(stripped) = s
         .strip_suffix(r"\n")
         .or_else(|| s.strip_suffix(r"\r"))
@@ -1935,6 +2089,32 @@ pub fn is_valid_github_token_crc32(token: &str) -> bool {
     let entropy = &bytes[4..34];
     let expected = base62_encode_6(crc32fast::hash(entropy));
     &bytes[34..40] == expected.as_slice()
+}
+
+fn is_ai_cli_auth_file(path: &Path) -> bool {
+    let norm = path.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
+    norm.ends_with("/.codex/auth.json")
+        || norm.ends_with("/.gemini/oauth_creds.json")
+        || norm.ends_with("/.claude/.credentials.json")
+        || norm.ends_with("/.claude/credentials.json")
+}
+
+fn is_public_non_auth_jwt(line: &str, match_start: usize, token: &str) -> bool {
+    let line_lower = line.to_ascii_lowercase();
+    if line_lower.contains("cafe.naver.com/")
+        || line[..match_start].to_ascii_lowercase().ends_with("art=")
+    {
+        return true;
+    }
+    let mut parts = token.split('.');
+    let _hdr = parts.next();
+    if let Some(payload_b64) = parts.next()
+        && let Some(decoded) = decode_base64url(payload_b64)
+        && let Ok(payload_str) = std::str::from_utf8(&decoded)
+    {
+        return payload_str.contains("\"cafeType\"") || payload_str.contains("\"CAFE_URL\"");
+    }
+    false
 }
 
 fn is_valid_jwt_header(token: &str) -> bool {

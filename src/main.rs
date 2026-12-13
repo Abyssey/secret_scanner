@@ -13,6 +13,7 @@ struct CliArgs {
     paths: Vec<String>,
     keywords: Vec<String>,
     include_encrypted: bool,
+    include_test_files: bool,
     json_output: bool,
     no_open: bool,
     show_help: bool,
@@ -25,6 +26,7 @@ fn parse_args() -> Result<CliArgs, String> {
         paths: Vec::new(),
         keywords: Vec::new(),
         include_encrypted: true,
+        include_test_files: false,
         json_output: false,
         no_open: false,
         show_help: false,
@@ -35,6 +37,7 @@ fn parse_args() -> Result<CliArgs, String> {
         match arg.as_str() {
             "--cli" => cfg.cli_mode = true,
             "--no-encrypted" => cfg.include_encrypted = false,
+            "--include-tests" => cfg.include_test_files = true,
             "--json" => cfg.json_output = true,
             "--no-open" => cfg.no_open = true,
             "-h" | "--help" => cfg.show_help = true,
@@ -81,6 +84,7 @@ fn print_help() {
            --path <경로>              특정 폴더/파일 스캔 (여러 번 지정 가능)\n  \
            --keyword <단어>           사내 시스템명·아이디 추가 탐색 (쉼표 구분/중복 가능)\n  \
            --no-encrypted             암호화 파일 탐지 비활성화\n  \
+           --include-tests            개발 테스트 코드(tests/test_*.py 등)까지 포함 검사\n  \
            --json                     CLI 결과를 마스킹된 JSON으로 출력\n  \
            --no-open                  웹 모드에서 브라우저 자동 열기 비활성화\n  \
            -h, --help                 도움말 표시",
@@ -110,6 +114,7 @@ fn main() -> ExitCode {
             custom_paths: args.paths,
             include_encrypted: args.include_encrypted,
             custom_keywords: args.keywords,
+            include_test_files: args.include_test_files,
         };
         let snap = scanner.run_blocking_scan(req);
         if args.json_output {

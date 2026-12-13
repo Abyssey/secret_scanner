@@ -94,7 +94,6 @@ export interface FileGroup {
   sizeBytes: number;
   modifiedEpoch: number | null;
   removed: boolean;
-  acknowledged: boolean;
   maxSeverity: Severity;
   firstId: string;
   hasPairedId: boolean;
@@ -106,5 +105,4 @@ export type ResultsTab =
   | "unresolved"
   | "documents"
   | "configs"
-  | "encrypted"
-  | "resolved";
+  | "encrypted";

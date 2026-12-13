@@ -1,0 +1,25 @@
+/* Pretendard v1.3.9 (OFL-1.1) — self-hosted local Korean/Latin subsets, zero network requests. */
+
+@font-face {
+  font-family: "Pretendard";
+  font-style: normal;
+  font-display: fallback;
+  font-weight: 400;
+  src: url("./fonts/Pretendard-Regular.subset.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Pretendard";
+  font-style: normal;
+  font-display: fallback;
+  font-weight: 500;
+  src: url("./fonts/Pretendard-Medium.subset.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Pretendard";
+  font-style: normal;
+  font-display: fallback;
+  font-weight: 600;
+  src: url("./fonts/Pretendard-SemiBold.subset.woff2") format("woff2");
+}

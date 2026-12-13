@@ -13,7 +13,7 @@ export default defineConfig({
     outDir: "dist",
     emptyOutDir: true,
     cssCodeSplit: false,
-    assetsInlineLimit: 65536,
+    assetsInlineLimit: 524288,
     rollupOptions: {
       output: {
         inlineDynamicImports: true,

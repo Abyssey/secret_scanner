@@ -147,13 +147,37 @@ pub(super) fn encode_win32_search_pattern_units(units: &[u16]) -> Vec<u16> {
     }
     let trimmed = &units[..end];
     let is_drive_root = trimmed.len() == 2 && trimmed[1] == b':' as u16;
-    let is_unc_or_verbatim =
-        trimmed.len() >= 2 && trimmed[0] == b'\\' as u16 && trimmed[1] == b'\\' as u16;
-    let mut out = Vec::with_capacity(trimmed.len() + 7);
-    if !is_drive_root && !is_unc_or_verbatim && trimmed.len() >= 240 {
-        out.extend_from_slice(&[b'\\' as u16, b'\\' as u16, b'?' as u16, b'\\' as u16]);
+    let is_verbatim = trimmed.len() >= 4
+        && trimmed[0] == b'\\' as u16
+        && trimmed[1] == b'\\' as u16
+        && (trimmed[2] == b'?' as u16 || trimmed[2] == b'.' as u16)
+        && trimmed[3] == b'\\' as u16;
+    let is_unc =
+        !is_verbatim && trimmed.len() >= 2 && trimmed[0] == b'\\' as u16 && trimmed[1] == b'\\' as u16;
+
+    let mut out = Vec::with_capacity(trimmed.len() + 9);
+    if trimmed.len() >= 220 {
+        if is_unc {
+            out.extend_from_slice(&[
+                b'\\' as u16,
+                b'\\' as u16,
+                b'?' as u16,
+                b'\\' as u16,
+                b'U' as u16,
+                b'N' as u16,
+                b'C' as u16,
+                b'\\' as u16,
+            ]);
+            out.extend_from_slice(&trimmed[2..]);
+        } else if !is_verbatim && !is_drive_root {
+            out.extend_from_slice(&[b'\\' as u16, b'\\' as u16, b'?' as u16, b'\\' as u16]);
+            out.extend_from_slice(trimmed);
+        } else {
+            out.extend_from_slice(trimmed);
+        }
+    } else {
+        out.extend_from_slice(trimmed);
     }
-    out.extend_from_slice(trimmed);
     out.push(b'\\' as u16);
     out.push(b'*' as u16);
     out.push(0);
@@ -409,13 +433,28 @@ mod tests {
             r"C:\*"
         );
 
-        let unc: Vec<u16> = format!(r"\\server\share\{}", "가".repeat(245))
+        let short_unc: Vec<u16> = r"\\wsl.localhost\Ubuntu\home".encode_utf16().collect();
+        let short_unc_out = encode_win32_search_pattern_units(&short_unc);
+        assert_eq!(
+            String::from_utf16_lossy(&short_unc_out[..short_unc_out.len() - 1]),
+            r"\\wsl.localhost\Ubuntu\home\*"
+        );
+
+        let long_unc: Vec<u16> = format!(r"\\wsl.localhost\Ubuntu\home\{}", "가".repeat(220))
             .encode_utf16()
             .collect();
-        let unc_out = encode_win32_search_pattern_units(&unc);
-        let unc_str = String::from_utf16_lossy(&unc_out[..unc_out.len() - 1]);
-        assert!(unc_str.starts_with(r"\\server\share\"));
-        assert!(!unc_str.starts_with(r"\\?\"));
+        let long_unc_out = encode_win32_search_pattern_units(&long_unc);
+        let long_unc_str = String::from_utf16_lossy(&long_unc_out[..long_unc_out.len() - 1]);
+        assert!(long_unc_str.starts_with(r"\\?\UNC\wsl.localhost\Ubuntu\home\"));
+        assert!(long_unc_str.ends_with(r"\*"));
+
+        let verbatim_unc: Vec<u16> = format!(r"\\?\UNC\wsl.localhost\Ubuntu\home\{}", "a".repeat(220))
+            .encode_utf16()
+            .collect();
+        let verbatim_out = encode_win32_search_pattern_units(&verbatim_unc);
+        let verbatim_str = String::from_utf16_lossy(&verbatim_out[..verbatim_out.len() - 1]);
+        assert!(verbatim_str.starts_with(r"\\?\UNC\wsl.localhost\"));
+        assert!(!verbatim_str.starts_with(r"\\?\UNC\\\"));
 
         let long_dir: Vec<u16> = format!(r"C:\Users\한글\{}", "폴더\\".repeat(85))
             .encode_utf16()

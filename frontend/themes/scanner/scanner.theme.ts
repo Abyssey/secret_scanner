@@ -4,7 +4,8 @@
 import {defineTheme} from '@astryxdesign/core/theme';
 import {scannerSettings} from './scanner.settings';
 
-const SANS_FALLBACKS = 'system-ui, -apple-system, BlinkMacSystemFont, sans-serif';
+const SANS_FALLBACKS =
+  '-apple-system, BlinkMacSystemFont, "Malgun Gothic", "Apple SD Gothic Neo", system-ui, sans-serif';
 const MONO_FALLBACKS = 'ui-monospace, Menlo, Consolas, monospace';
 
 export const scannerTheme = defineTheme({
@@ -16,11 +17,11 @@ export const scannerTheme = defineTheme({
       ratio: 1.2,
     },
     body: {
-      family: 'Figtree',
+      family: 'Pretendard',
       fallbacks: SANS_FALLBACKS,
     },
     heading: {
-      family: 'Figtree',
+      family: 'Pretendard',
       fallbacks: SANS_FALLBACKS,
       weights: {
         '1': '600',

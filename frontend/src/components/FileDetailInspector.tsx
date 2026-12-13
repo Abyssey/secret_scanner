@@ -1,6 +1,5 @@
 import {
   ArrowTopRightOnSquareIcon,
-  CheckIcon,
   ClipboardDocumentIcon,
   FolderOpenIcon,
 } from "@heroicons/react/24/outline";
@@ -29,7 +28,6 @@ interface FileDetailInspectorProps {
   group: FileGroup | null;
   onOpenFile: (findingId: string) => void;
   onReveal: (findingId: string) => void;
-  onToggleAck: (path: string) => void;
   onCopyPath: (path: string) => void;
 }
 
@@ -37,7 +35,6 @@ export function FileDetailInspector({
   group,
   onOpenFile,
   onReveal,
-  onToggleAck,
   onCopyPath,
 }: FileDetailInspectorProps) {
   if (!group) {
@@ -62,22 +59,26 @@ export function FileDetailInspector({
     ...(dateText ? [`수정 ${dateText}`] : []),
   ];
 
-  const bannerStatus =
-    group.removed || group.acknowledged
-      ? "success"
-      : group.hasPairedId
-        ? "error"
+  const isEncryptedGroup = group.items.some((item) => item.category === "encrypted_file");
+  const bannerStatus = group.removed
+    ? "success"
+    : group.hasPairedId
+      ? "error"
+      : isEncryptedGroup
+        ? "warning"
         : "info";
   const bannerTitle = group.removed
     ? "PC에서 파일 삭제가 확인되었습니다"
-    : group.acknowledged
-      ? "조치 완료로 표시된 항목입니다"
-      : group.hasPairedId
-        ? "아이디와 비밀번호가 함께 노출되어 즉시 계정이 탈취될 수 있습니다"
+    : group.hasPairedId
+      ? "아이디와 비밀번호가 함께 노출되어 즉시 계정이 탈취될 수 있습니다"
+      : isEncryptedGroup
+        ? "암호화 파일 조치 안내"
         : "권장 조치 안내";
   const bannerDescription = group.removed
     ? "사용한 계정·키의 재발급까지 마쳤다면 추가 조치가 필요하지 않습니다."
-    : uniqueHints.join(" ");
+    : isEncryptedGroup && !group.hasPairedId
+      ? "비밀번호로 잠겨 있어 내부 확인이 불가합니다. 유출 시 공격자에게 '중요한 정보가 들어 있는 파일'이라는 표지판이자 오프라인 크래킹 표적이 되므로, 계정 정보가 있다면 교체 후 삭제를 권장합니다."
+      : uniqueHints.join(" ");
 
   return (
     <VStack gap={4}>
@@ -85,8 +86,6 @@ export function FileDetailInspector({
         <HStack gap={2} vAlign="center" wrap="wrap">
           {group.removed ? (
             <Badge variant="green" label="파일 삭제됨" />
-          ) : group.acknowledged ? (
-            <Badge variant="green" label="조치 완료" />
           ) : (
             <Badge
               variant={severityBadgeVariant(group.maxSeverity)}
@@ -94,7 +93,7 @@ export function FileDetailInspector({
             />
           )}
           <Badge variant="neutral" label={primaryCategory} />
-          {group.hasPairedId && !group.removed && !group.acknowledged ? (
+          {group.hasPairedId && !group.removed ? (
             <>
               <Badge variant="error" label="ID/PW 동시 노출" />
               {group.pairedIds.map((pid) => (
@@ -142,14 +141,6 @@ export function FileDetailInspector({
             label="폴더 열기"
             isDisabled={group.removed}
             onClick={() => onReveal(group.firstId)}
-          />
-          <Button
-            variant={group.acknowledged ? "secondary" : "ghost"}
-            size="md"
-            icon={<Icon icon={CheckIcon} />}
-            label={group.acknowledged ? "미해결로 되돌리기" : "조치 완료 표시"}
-            isDisabled={group.removed}
-            onClick={() => onToggleAck(group.path)}
           />
         </HStack>
       </VStack>

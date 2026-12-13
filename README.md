@@ -28,9 +28,9 @@ PC에 남아 있는 비밀번호 메모, `.env` 설정, 암호화 파일을 빠�
 
 1. 위 표에서 [**`local-secret-audit.exe`**](https://github.com/Abyssey/secret_scanner/releases/latest/download/local-secret-audit.exe)를 내려받아 **더블클릭**합니다.
 2. 처음 실행할 때 `Windows의 PC 보호(SmartScreen)` 파란 경고 창이 뜨면 **`추가 정보`** → **`실행`**을 누릅니다. *(코드 서명이 없는 단독 실행 파일에 뜨는 기본 안내입니다. 걱정되면 랜선을 뽑거나 Wi-Fi를 끈 상태로 실행해도 됩니다.)*
-3. 브라우저에 점검 화면(`http://127.0.0.1`)이 열리면 기본 선택인 **`전체 검사`** 그대로 **`전체 검사 시작`**을 누릅니다. Windows에서는 연결된 `C:\`, `D:\`, `E:\` 등 로컬 고정 디스크를 모두 탐색하고, WSL2 리눅스 바이너리를 쓸 때만 `/mnt/c`, `/mnt/d` 마운트와 리눅스 홈을 함께 검사합니다. *(필요하면 **추가 옵션**에서 사내 포털명이나 본인 ID를 넣거나, **`추측성 메모 패턴까지 넓게 찾기 (오탐 포함)`**(CLI: `--wide-memo`)과 테스트 코드 포함 여부를 켤 수 있습니다.)*
-4. 검사가 끝나면 왼쪽 파일 목록(`↑`/`↓` 이동)과 오른쪽 상세 패널로 결과가 나뉩니다. **`문서 · 메모`**, **`환경 · 설정`**, **`암호화 파일`** 탭을 차례로 확인합니다. 오른쪽 패널의 **`파일 열기`**를 누르면 `.env`·설정·스크립트(`.bat`, `.ps1`, `.sh` 등)는 실행되지 않도록 메모장/텍스트 편집기로 열고, 문서·압축 파일(`.docx`, `.xlsx`, `.hwp`, `.pdf`, `.zip`)은 기본 뷰어로 엽니다. 실행 파일이나 암호화 볼트(`.exe`, `.dll`, `.kdbx` 등)는 **`폴더 열기`**만 허용합니다. 확인과 교체를 마친 파일은 **`조치 완료 표시`**를 눌러 **`해결됨`** 탭으로 정리합니다.
-5. 정리가 끝나면 오른쪽 위 **`종료`** 버튼을 눌러 메모리에 남은 점검 데이터를 지우고 끝냅니다.
+3. 브라우저에 점검 화면(`http://127.0.0.1`, 오프라인 인라인 내장 **Pretendard** · 모노크롬 화이트/차콜 UI)이 열리면 기본 선택인 **`전체 검사`** 그대로 **`전체 검사 시작`**을 누릅니다. Windows에서는 연결된 `C:\`, `D:\`, `E:\` 등 로컬 고정 디스크를 모두 탐색하며, **`WSL 환경 검사`**를 선택하면 `wsl.exe -l -q`로 설치된 배포판을 찾아 `\\wsl.localhost\<배포판>\home`(`\\wsl$\...` 폴백, 긴 경로 `\\?\UNC\` 포함)의 `.env`·SSH·클라우드·AI 설정을 직접 스캔합니다(WSL 미설치 시 안내 배너 표시). *(필요하면 **추가 옵션**에서 사내 포털명이나 본인 ID를 넣거나, **`추측성 메모 패턴까지 넓게 찾기 (오탐 포함)`**(CLI: `--wide-memo`)과 테스트 코드 포함 여부를 켤 수 있습니다.)*
+4. 검사가 끝나면 왼쪽 파일 목록(`↑`/`↓` 이동)과 오른쪽 상세 패널로 결과가 나뉩니다. **`전체`**, **`문서 · 메모`**, **`환경 · 설정`**, **`암호화 파일`** 탭을 차례로 확인합니다. 오른쪽 패널은 **`파일 열기`**(`.env`·스크립트는 실행 없이 메모장/텍스트 편집기, 문서·압축 파일은 기본 뷰어)와 **`폴더 열기`** 2개 버튼만으로 단순화했으며, 파일을 삭제한 뒤 브라우저 창으로 돌아오면 목록에서 자동으로 정리됩니다. **`암호화 파일`** 탭 상단과 상세 패널에서는 "유출 시 공격자에게 중요 파일 표지판이자 오프라인 크래킹 표적이 되므로 계정 정보가 있다면 교체 후 삭제하라"는 안내 배너를 함께 표시합니다.
+5. 정리가 끝나면 오른쪽 위 적색 **`종료`** 버튼을 눌러 메모리에 남은 점검 데이터를 지우고 끝냅니다. (우측 상단에는 테마 전환과 `종료` 버튼만 배치했습니다.)
 
 ### macOS / Linux / WSL2 사용자
 
@@ -47,7 +47,7 @@ chmod +x ./local-secret-audit-linux-x86_64
 
 ### 오프라인 동작 직접 확인
 
-- 실행 전에 Wi-Fi를 끄거나 랜선을 뽑아도 똑같이 작동합니다. 실행 중 오른쪽 위 **`오프라인 검증`**을 누르면 바이너리가 직접 계산한 실시간 **SHA-256 해시**와 아웃바운드 통신·파일 삭제 API 심볼 **0건** 결과를 바로 대조할 수 있습니다.
+- 실행 전에 Wi-Fi를 끄거나 랜선을 뽑아도 똑같이 작동합니다. 첫 화면 카드 아래 **`외부 전송 0% · 파일 자동 삭제 없음 · 메모리 즉시 소거 · 오프라인 검증`** 문구를 누르면 바이너리가 직접 계산한 실시간 **SHA-256 해시**와 아웃바운드 통신·파일 삭제 API 심볼 **0건** 결과를 바로 대조할 수 있습니다.
 - PowerShell 해시 대조: `Get-FileHash .\local-secret-audit.exe -Algorithm SHA256`
 
 ---
@@ -62,9 +62,9 @@ chmod +x ./local-secret-audit-linux-x86_64
   - `.env`, `.env.*`, `.env_*`, `.env-*`, `*.env`, `.envrc`의 접두어 변수(`POSTGRES_PASSWORD`, `JWT_SECRET`, `ENCRYPTION_KEY`, `ACCESS_TOKEN` 등), JSON 따옴표/camelCase 키(`"password": ...`, `"clientSecret": ...`, 8KB 초과 단일행 JSON 포함), 한 줄에 여러 시크릿이 들어간 경우(인접 시크릿까지 함께 마스킹)를 검사합니다.
   - 주요 개발·클라우드·AI/CLI 설정(`.aws`, `.ssh`, `.kube`, `.docker`, `.npmrc` `_authToken`, `gh/hosts.yml`, `rclone.conf`, `mcp.json`, WireGuard `PrivateKey`, Google OAuth `GOCSPX-`, Notion `ntn_`/`secret_`, Linear `lin_api_`, Doppler/PlanetScale/Pulumi/Grafana/Vercel/Postman, Groq/Perplexity/xAI, `redis://:pw@host`, Xshell/WinSCP/FileZilla/DBeaver)을 포함하며, `--rules <custom.toml>`로 `keywords = []` 룰과 기본 룰 오버라이드를 포함한 커스텀 TOML 룰 팩을 적용할 수 있습니다.
   - **AI CLI 로그인 세션 통합 분류**: Claude Code(`.claude/.credentials.json` OAuth `sk-ant-oat01-`/`sk-ant-ort01-`, `.claude/credentials.json`, `.claude.json`, `.claude/settings.json`), Codex(`.codex/auth.json`), Gemini CLI(`.gemini/oauth_creds.json`)를 단일 `secret.ai_cli_session_token`(`High` · **`환경 · 설정`** 탭)으로 모아 표시하고 로그아웃·토큰 갱신 안내를 제공합니다. 동시에 AI CLI 디렉터리 내 비인증 하위 폴더(세션 로그·브라우저 프로필·확장 캐시)는 건너뛰어 속도를 유지합니다.
-- **암호화 파일**: 비밀번호가 걸린 `.xlsx`/`.docx`/`.pptx`/`.xls`/`.doc`, `.hwp`/`.hwpx`, `.pdf`, `.zip`, `.7z`(대용량 푸터 탐색 포함), `.rar`, KeePass `.kdbx`, PGP/GPG(`.gpg` 공개키 링 제외), `.age`를 식별합니다.
+- **암호화 파일**: 비밀번호가 걸린 `.xlsx`/`.docx`/`.pptx`/`.xls`/`.doc`, `.hwp`/`.hwpx`, `.pdf`, `.zip`, `.7z`(대용량 푸터 탐색 포함), `.rar`, KeePass `.kdbx`, PGP/GPG(`.gpg` 공개키 링 제외), `.age`를 식별하며, `암호화 파일` 탭과 상세 인스펙터에서 오프라인 크래킹 위험 및 교체 후 삭제 안내를 제공합니다.
 - **속도와 오탐 제어**:
-  - 스레드 로컬 `Zeroizing` 재사용 버퍼와 SIMD raw-byte `AhoCorasick` 빠른 거부로 디코딩 전에 무관한 파일을 걸러내며(`keywords = []` 커스텀 룰은 자동 우회), 실측 기준 `C:\`+`D:\` 22,905개 파일 전수 스캔을 **14.9초**에 마치고 Windows 스티커 메모(`plum.sqlite-wal`)·Desktop `새 텍스트 문서.txt`(`id : dty`) ID/PW 쌍을 최상단에 배치합니다.
+  - 스레드 로컬 `Zeroizing` 재사용 버퍼와 SIMD raw-byte `AhoCorasick` 빠른 거부로 디코딩 전에 무관한 파일을 걸러내며(`keywords = []` 커스텀 룰은 자동 우회), 실측 기준 `C:\`+`D:\` 22,905개 파일 전수 스캔을 **14.65초**에 마치고 Windows 스티커 메모(`plum.sqlite-wal`)·Desktop `새 텍스트 문서.txt`(`id : dty`) ID/PW 쌍을 최상단에 배치합니다. Windows `.exe`의 **`WSL 환경 검사`**는 `\\wsl.localhost\Ubuntu\home` 7,642개 파일에서 `.env`·세션 파일 18건을 직접 탐지했습니다.
   - Yelp `detect-secrets`·Gitleaks·TruffleHog 기준을 참고해 Firebase 공개 Web API Key, `Dockerfile`, 락파일, 테스트 소스(`tests/`·`test_*.py`, 옵션으로 포함 가능), 로컬 더미 DB URI, 한글 안내문 자리표시자(`여러분의 서비스키를 입력하세요` 등), 4조각 URL 공유 파라미터, 비인증 `*_pass` 키(`EVENT_PASS`, `RENDER_PASS` 등)를 자동으로 제외합니다.
 
 ---

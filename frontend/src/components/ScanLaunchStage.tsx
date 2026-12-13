@@ -1,5 +1,6 @@
 import { ShieldCheckIcon } from "@heroicons/react/24/outline";
 import { Badge } from "@astryxdesign/core/Badge";
+import { Banner } from "@astryxdesign/core/Banner";
 import { Button } from "@astryxdesign/core/Button";
 import { Card } from "@astryxdesign/core/Card";
 import { Center } from "@astryxdesign/core/Center";
@@ -22,6 +23,7 @@ interface ScanLaunchStageProps {
   isWsl: boolean;
   os: string;
   fullAuditRoots: readonly string[];
+  wslRoots: readonly string[];
   defaultCustomHint: string;
   customPaths: string;
   onCustomPathsChange: (val: string) => void;
@@ -36,6 +38,7 @@ interface ScanLaunchStageProps {
   hasPreviousScan: boolean;
   onStart: () => void;
   onBackToResults: () => void;
+  onOpenProof: () => void;
 }
 
 export function ScanLaunchStage({
@@ -44,6 +47,7 @@ export function ScanLaunchStage({
   isWsl,
   os,
   fullAuditRoots,
+  wslRoots,
   defaultCustomHint,
   customPaths,
   onCustomPathsChange,
@@ -58,9 +62,12 @@ export function ScanLaunchStage({
   hasPreviousScan,
   onStart,
   onBackToResults,
+  onOpenProof,
 }: ScanLaunchStageProps) {
   const showWslLabel = isWsl || os === "windows";
   const rootsSummary = formatTargetRootsSummary(fullAuditRoots);
+  const wslSummary = formatTargetRootsSummary(wslRoots);
+  const showNoWslBanner = os === "windows" && preset === "wsl_environment" && wslRoots.length === 0;
   const ctaLabel =
     preset === "full_audit"
       ? "전체 검사 시작"
@@ -99,15 +106,19 @@ export function ScanLaunchStage({
                       ? "Windows 로컬 드라이브 전체와 WSL 홈의 문서·메모·접속 설정 전체"
                       : "PC 전체 드라이브의 문서·메모·환경변수(.env)·접속 설정 파일"
                 }
-                endContent={<Badge variant="blue" label="권장" />}
+                endContent={<Badge variant="neutral" label="권장" />}
               />
               <RadioListItem
                 value="wsl_environment"
                 label={showWslLabel ? "WSL 환경 검사" : "개발·접속 설정"}
                 description={
-                  showWslLabel
-                    ? "WSL 리눅스 홈의 .env·SSH·클라우드·AI 설정 집중 점검"
-                    : ".env·SSH·클라우드·DB·AI 접속 설정 파일만 집중 점검"
+                  os === "windows"
+                    ? wslRoots.length > 0
+                      ? `WSL 배포판 홈(${wslSummary})의 .env·SSH·클라우드·AI 설정 집중 점검`
+                      : "설치된 WSL 배포판을 찾지 못했습니다 (WSL 미설치 시 전체 검사 또는 특정 경로 사용)"
+                    : isWsl
+                      ? "WSL 리눅스 홈의 .env·SSH·클라우드·AI 설정 집중 점검"
+                      : ".env·SSH·클라우드·DB·AI 접속 설정 파일만 집중 점검"
                 }
               />
               <RadioListItem
@@ -116,6 +127,15 @@ export function ScanLaunchStage({
                 description="지정한 폴더·드라이브·파일만 선택해 점검"
               />
             </RadioList>
+
+            {showNoWslBanner ? (
+              <Banner
+                status="info"
+                collapsible={false}
+                title="설치된 WSL 배포판을 찾지 못했습니다"
+                description="Windows에 WSL이 설치되어 있지 않거나 실행 중인 배포판이 없습니다. WSL을 설치한 뒤 다시 시도하거나 전체 검사·특정 경로를 이용해 주세요."
+              />
+            ) : null}
 
             {preset === "custom_paths" ? (
               <TextArea
@@ -193,9 +213,14 @@ export function ScanLaunchStage({
           </VStack>
         </Card>
 
-        <Text type="supporting" color="secondary" justify="center">
-          외부 전송 0% · 파일 자동 삭제 없음 · 메모리 즉시 소거
-        </Text>
+        <Center axis="horizontal">
+          <Button
+            variant="ghost"
+            size="sm"
+            label="외부 전송 0% · 파일 자동 삭제 없음 · 메모리 즉시 소거 · 오프라인 검증"
+            onClick={onOpenProof}
+          />
+        </Center>
       </VStack>
     </Center>
   );

@@ -9,11 +9,11 @@
 1. **외부 네트워크 송신 0% (컴파일/기계어 레벨 차단)**
    - `Cargo.toml`에 HTTP 클라이언트(`reqwest`, `ureq`, `hyper` 등), TLS(`rustls`, `openssl`, `native-tls`), 비동기 네트워크 런타임(`tokio`) 크레이트를 단 하나도 포함하지 않습니다.
    - `src/` 전체에서 아웃바운드 소켓(`TcpStream::connect`, `UdpSocket`) 호출이 0건이며, `127.0.0.1:0` 직결 바인딩으로 DNS 조회(`getaddrinfo`) 심볼까지 제거했습니다.
-   - 내장 웹 UI 번들(`frontend/dist/{index.html,assets/app.css,assets/app.js}`)에는 `http://` 또는 `https://` 외부 URL/CDN/폰트 요청이 0건입니다.
+   - 내장 웹 UI 번들(`frontend/dist/{index.html,assets/app.css,assets/app.js}`)에는 `http://` 또는 `https://` 외부 URL/CDN/폰트 요청이 0건입니다.(`Pretendard` `.woff2` 서브셋 3종은 `app.css` 내 `data:font/woff2;base64,...`로 인라인 내장)
 
 2. **엄격한 읽기 전용 (Read-Only 100%)**
    - `src/` 전체에서 파일 삭제(`remove_file`, `remove_dir`, `remove_dir_all`) 및 디스크 쓰기(`fs::write`, `File::create`, `OpenOptions`) 호출이 0건입니다.
-   - 탐지된 파일의 삭제는 반드시 사용자가 `파일 열기`(텍스트 편집기/기본 뷰어) 또는 `폴더 열기`(OS 탐색기)로 직접 확인한 뒤 수행하며, Unix 자식 프로세스 회수와 Win32 COM `CoUninitialize` RAII 정리를 통해 좀비 프로세스나 핸들 누수를 남기지 않습니다.
+   - 탐지된 파일의 삭제는 반드시 사용자가 `파일 열기`(텍스트 편집기/기본 뷰어) 또는 `폴더 열기`(OS 탐색기)로 직접 확인한 뒤 수행(`clean_display_path`로 `\\?\UNC\` 포함 안전 변환)하며, Unix 자식 프로세스 회수와 Win32 COM `CoUninitialize` RAII 정리를 통해 좀비 프로세스나 핸들 누수를 남기지 않습니다.
 
 3. **2차 유출 ("보물지도" 생성) 차단**
    - 탐지된 시크릿 원문, 파일/스트림 추출기 스레드 로컬 버퍼, 로컬 HTTP 서버 세션 토큰·요청 본문은 모두 `zeroize::Zeroizing`으로 감싸 마스킹 직후 즉시 `0`으로 소거하며 `Finding`/`RawFinding`의 `Drop`에서도 일괄 덮어씁니다.

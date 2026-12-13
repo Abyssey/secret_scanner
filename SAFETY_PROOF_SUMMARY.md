@@ -23,7 +23,7 @@
 | **네트워크 엔진** | 발견된 비밀번호·`.env`를 외부 서버로 몰래 전송하지 않나? | HTTP 클라이언트(`reqwest` 등)·TLS(`openssl`/`rustls`) 미사용. 표준 라이브러리 `127.0.0.1` 루프백 리스너만 사용 | Windows `.exe`(`WS2_32.dll`) 및 Linux ELF 심볼 검사 결과 **`connect` / `sendto` / `getaddrinfo`(DNS 조회) 심볼 0건** |
 | **파일 시스템** | 내 업무 파일이나 시스템 파일을 멋대로 지우거나 변조하지 않나? | 파일 쓰기·삭제 API를 소스코드 전체에서 배제하고 **`파일 열기`**(`.env`·스크립트는 실행 없이 `notepad.exe`/텍스트 편집기, 문서는 기본 뷰어) 및 **`폴더 열기`**(Windows Win32 Shell COM `SHOpenFolderAndSelectItems` / WSL `explorer /select`)만 호출 | 바이너리 내 **`DeleteFile` / `RemoveDirectory` / `unlink` 심볼 0건** + `src/` 정적 감사 테스트 강제 |
 | **메모리·리포트** | 스캔 결과 자체가 해커의 '비밀번호 보물지도' 파일로 남지 않나? | 디스크에 로그·리포트 파일 생성 0건. 파일 원문·TLS·HTTP 요청 본문·세션 토큰 버퍼를 `zeroize::Zeroizing`으로 즉시 소거하고 화면·API에는 마스킹만 전달(ID/PW 동시 노출 시 `paired_id`만 안전 필터 거쳐 표시) | DOM 전수 검사 **원문 시크릿 노출 0글자**, `Cache-Control: no-store` 적용, 스캔당 `10,000`건 상한 및 `Drop` 즉시 소거 |
-| **로컬 웹 UI** | 로컬 화면이 열릴 때 외부 악성 사이트(CSRF/DNS Rebinding/Slowloris)가 공격하지 않나? | 256-bit `Zeroizing` 일회용 토큰 → `HttpOnly; SameSite=Strict` 쿠키, `Host`·`Origin`·`X-LSA-Client` 3중 검증, 동시 연결 `32`개 상한(`503`), 요청 제한시간 `10초`(`408`), 외부 차단 `CSP` | 외부 URL(`http://`/`https://`) 요청 **0건**, 비인가·교차출처(`401`/`403`) 및 Slowloris(`408`/`503`) 실측 통과 |
+| **로컬 웹 UI** | 로컬 화면이 열릴 때 외부 악성 사이트(CSRF/DNS Rebinding/Slowloris)나 폰트 CDN 요청이 발생하지 않나? | 256-bit `Zeroizing` 일회용 토큰 → `HttpOnly; SameSite=Strict` 쿠키, `Host`·`Origin`·`X-LSA-Client` 3중 검증, 동시 연결 `32`개 상한(`503`), 요청 제한시간 `10초`(`408`), 외부 차단 `CSP`, `Pretendard` 서브셋 `.woff2` CSS 인라인 내장 | 외부 URL(`http://`/`https://`) 요청 **0건**, HTTP 4xx/5xx 폰트 누락 **0건**, 비인가·교차출처(`401`/`403`) 및 Slowloris(`408`/`503`) 실측 통과 |
 | **백신 / EDR 호환** | 사내 백신이나 EDR이 해킹툴(인포스틸러)로 오탐해 경보가 울리지 않나? | OS 자격증명 금고나 Windows DPAPI(`CryptUnprotectData`) 복호화 없이 순수 로컬 파일만 읽기 전용으로 스캔 | 바이너리 내 **`CryptUnprotectData` / 자격증명 덤프 심볼 0건** |
 | **오픈소스 공급망** | 출처 불명 라이브러리 수백 개가 섞여 백도어가 들어있지 않나? | 감사가 완료된 공개 크레이트 **23개**만 직접 사용 (`Cargo.lock` 버전 고정, 네트워크/TLS/브라우저·OS금고/외부 DLL 의존 0개) | `cargo tree` 및 `tests/security_audit.rs` 자동 감사 매 빌드 강제 통과 |
 
@@ -48,21 +48,23 @@
 2. **네트워크 포트 실시간 확인**
    - 실행 중 명령 프롬프트(CMD)에서 `netstat -ano | findstr LISTENING` (Linux: `ss -tanp`) 실행 시 외부 IP 연결(`ESTABLISHED`)은 **0건**이며 오직 내 PC 내부인 `127.0.0.1` 포트 1개만 열려 있습니다.
 3. **실행 파일 무결성(SHA-256) 대조**
-   - 프로그램 상단 **`오프라인 검증`** 버튼을 누르면 실행 파일 스스로 계산한 실시간 **SHA-256 해시**가 표시됩니다.
+   - 초기 화면 하단 **`외부 전송 0% · 파일 자동 삭제 없음 · 메모리 즉시 소거 · 오프라인 검증`** 문구를 누르면 실행 파일 스스로 계산한 실시간 **SHA-256 해시**가 표시됩니다.
    - Windows PowerShell `Get-FileHash .\local-secret-audit.exe -Algorithm SHA256` (또는 `dist/SHA256SUMS.txt`) 값과 일치하는지 확인하세요.
 
 ---
 
-## 5. 최신 검증 및 공식 릴리스 바이너리 SHA-256 해시 (`v2.1.0`)
+## 5. 최신 검증 및 공식 릴리스 바이너리 SHA-256 해시 (`v2.2.0`)
 
-- **자동화 테스트 (`cargo test --all-targets`)**: 총 **75개 테스트 통과** (단위 40 + 통합 31 + 보안감사 4, 실패 0건) + **`npx astryx doctor --built .`** (`28 pass, 0 warn, 0 fail`) + **`impeccable detect`** (`[]`)
+- **자동화 테스트 (`cargo test --all-targets`)**: 총 **76개 테스트 통과** (단위 41 + 통합 31 + 보안감사 4, 실패 0건) + **`npx astryx doctor --built .`** (`28 pass, 0 warn, 0 fail`) + **`impeccable detect`** (`[]`)
 - **정적 린트 (`cargo clippy --all-targets -- -D warnings`)**: 경고 **0건**
-- **메모리·FD·종료 스트레스 검증 (10회 연속 스캔, Linux ELF `11,799,216` B)**: `VmRSS 10,204 kB → 21,400 kB` 수렴(`VmHWM 21,400 kB`), 열려 있는 FD **`4`개 유지**, `/api/shutdown` 종료 코드 `0`, 잔류 좀비 프로세스 **`0`건**
+- **메모리·FD·종료 스트레스 검증 (10회 연속 스캔, Linux ELF `12,774,976` B)**: `VmRSS 10,260 kB → 20,608 kB` 수렴(`VmHWM 20,608 kB`), 열려 있는 FD **`4`개 유지**, `/api/shutdown` 종료 코드 `0`, 잔류 좀비 프로세스 **`0`건**
 - **ELF / PE32+ 기계어 심볼 감사**: 아웃바운드 `connect`·`WSAConnect`·`sendto`·DNS(`getaddrinfo`)·파일삭제(`DeleteFileW`/`RemoveDirectoryW`/`unlink`)·DPAPI(`CryptUnprotectData`) 심볼 **0건**
-- **실측 성능 벤치마크 (`C:\` + `D:\` 22,905개 파일 전수 스캔, `.exe` `11,464,192` B)**: 초기 **14,943 ms** / 재스캔 **14,959 ms**, 스티커 메모(`plum.sqlite-wal` ID/PW 쌍)·Desktop `새 텍스트 문서.txt`(`paired_id: "dty"`) `Critical` 최상위 배치, AI CLI 세션 토큰(`.codex/auth.json`, `.gemini/oauth_creds.json`) `secret.ai_cli_session_token` 통합, 탐지 **181건 / 39개 파일**
-- **로컬 빌드 SHA-256 (`./scripts/build-release.sh` 기준, 공식 GitHub Releases `v2.1.0` 해시는 태그 빌드 완료 직후 동기화)**:
+- **실측 성능 벤치마크 (`.exe` `12,451,840` B)**:
+  - **`전체 검사` (`C:\` + `D:\` 22,905개 파일)**: **14,650 ms**, 스티커 메모(`plum.sqlite-wal` ID/PW 쌍)·Desktop `새 텍스트 문서.txt`(`paired_id: "dty"`) `Critical` 최상위 배치, 탐지 **181건 / 39개 파일**
+  - **`WSL 환경 검사` (`\\wsl.localhost\Ubuntu\home` 7,642개 파일)**: **42,417 ms**, 리눅스 홈 `.env`·세션 토큰 **18건 / 8개 파일** 탐지
+- **로컬 빌드 SHA-256 (`./scripts/build-release.sh` 기준, 공식 GitHub Releases `v2.2.0` 해시는 태그 빌드 완료 직후 동기화)**:
 
 ```text
-f94128c4c29d3dcbee090bb8a609a890e25989ae23dbf31fa9c6d052babb7332  local-secret-audit
-c04d38d1e33a2a861f030cdafbd8357c22f299e2de9703bc8f6dd177f7b16ef8  local-secret-audit.exe
+4a35e135fd1aa6cc9ea662202bc4217f010f34978ac463307f501fa95b924f04  local-secret-audit
+93ca6185194455391c06e152f9ea60490cbd0a84f38401bfb60253dfb15a6360  local-secret-audit.exe
 ```

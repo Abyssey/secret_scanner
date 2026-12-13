@@ -71,9 +71,8 @@ mod win_shell {
     }
 
     fn reveal_via_com(path: &Path) -> bool {
-        let raw = path.to_string_lossy();
-        let clean = raw.strip_prefix(r"\\?\").unwrap_or(&raw);
-        let wide: Vec<u16> = std::ffi::OsStr::new(clean)
+        let clean = crate::targets::clean_display_path(path);
+        let wide: Vec<u16> = std::ffi::OsStr::new(&clean)
             .encode_wide()
             .chain(std::iter::once(0))
             .collect();
@@ -89,9 +88,10 @@ mod win_shell {
     }
 
     fn fallback_explorer(path: &Path) {
-        let raw = path.to_string_lossy();
-        let clean = raw.strip_prefix(r"\\?\").unwrap_or(&raw);
-        let _ = Command::new("explorer.exe").args(["/select,", clean]).spawn();
+        let clean = crate::targets::clean_display_path(path);
+        let _ = Command::new("explorer.exe")
+            .args(["/select,", clean.as_str()])
+            .spawn();
     }
 }
 
@@ -264,12 +264,6 @@ pub fn classify_open_action(path: &Path) -> FileOpenAction {
     FileOpenAction::TextEditor
 }
 
-#[cfg_attr(not(any(target_os = "windows", target_os = "linux")), allow(dead_code))]
-fn strip_win_verbatim(path: &Path) -> String {
-    let raw = path.to_string_lossy();
-    raw.strip_prefix(r"\\?\").unwrap_or(&raw).to_string()
-}
-
 /// Safely opens the finding target file (or falls back to revealing its folder for binaries).
 pub fn open_file_safely(path: &Path) -> Result<String, String> {
     if !path.exists() {
@@ -290,7 +284,7 @@ pub fn open_file_safely(path: &Path) -> Result<String, String> {
 
     #[cfg(target_os = "windows")]
     {
-        let clean = strip_win_verbatim(&canonical);
+        let clean = crate::targets::clean_display_path(&canonical);
         match action {
             FileOpenAction::TextEditor => {
                 Command::new("notepad.exe")
@@ -361,7 +355,6 @@ pub fn open_file_safely(path: &Path) -> Result<String, String> {
             }
         }
 
-        let _ = strip_win_verbatim(&canonical);
         let child = Command::new("xdg-open")
             .arg(&canonical)
             .spawn()

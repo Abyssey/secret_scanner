@@ -175,16 +175,23 @@ pub fn resolve_targets(preset: ScanPreset, custom_paths: &[String]) -> Vec<PathB
             }
         }
         ScanPreset::WslEnvironment => {
-            if is_wsl() {
-                if let Some(home) = dirs::home_dir() {
-                    raw.push(home);
+            #[cfg(target_os = "windows")]
+            {
+                raw.extend(discover_windows_wsl_home_roots());
+            }
+            #[cfg(not(target_os = "windows"))]
+            {
+                if is_wsl() {
+                    if let Some(home) = dirs::home_dir() {
+                        raw.push(home);
+                    }
+                    push_app_config_roots(&mut raw);
+                } else {
+                    if let Some(home) = dirs::home_dir() {
+                        push_config_only_root(&home, &mut raw);
+                    }
+                    push_app_config_roots(&mut raw);
                 }
-                push_app_config_roots(&mut raw);
-            } else {
-                if let Some(home) = dirs::home_dir() {
-                    push_config_only_root(&home, &mut raw);
-                }
-                push_app_config_roots(&mut raw);
             }
         }
         ScanPreset::QuickAttackerTargets => {
@@ -224,6 +231,67 @@ pub fn resolve_targets(preset: ScanPreset, custom_paths: &[String]) -> Vec<PathB
     }
 
     deduplicate_existing_roots(raw)
+}
+
+pub fn parse_wsl_distro_list(raw: &[u8]) -> Vec<String> {
+    let text = if raw.starts_with(&[0xFF, 0xFE]) || (raw.len() >= 2 && raw[1] == 0) {
+        let slice = raw.strip_prefix(&[0xFF, 0xFE]).unwrap_or(raw);
+        let (cow, _, _) = encoding_rs::UTF_16LE.decode(slice);
+        cow.into_owned()
+    } else {
+        String::from_utf8_lossy(raw).into_owned()
+    };
+
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let name = line
+            .trim_matches(|c: char| c.is_whitespace() || c == '\u{FEFF}' || c == '\0');
+        if name.is_empty() {
+            continue;
+        }
+        let lower = name.to_ascii_lowercase();
+        if lower == "docker-desktop"
+            || lower == "docker-desktop-data"
+            || lower.starts_with("docker-desktop")
+        {
+            continue;
+        }
+        if !out.iter().any(|existing: &String| existing.eq_ignore_ascii_case(name)) {
+            out.push(name.to_string());
+        }
+    }
+    out
+}
+
+#[cfg(target_os = "windows")]
+fn discover_windows_wsl_home_roots() -> Vec<PathBuf> {
+    use std::os::windows::process::CommandExt as _;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    let Ok(output) = std::process::Command::new("wsl.exe")
+        .args(["-l", "-q"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+    else {
+        return Vec::new();
+    };
+    if !output.status.success() {
+        return Vec::new();
+    }
+
+    let mut roots = Vec::new();
+    for distro in parse_wsl_distro_list(&output.stdout) {
+        let primary = PathBuf::from(format!(r"\\wsl.localhost\{distro}\home"));
+        if primary.is_dir() {
+            roots.push(primary);
+            continue;
+        }
+        let fallback = PathBuf::from(format!(r"\\wsl$\{distro}\home"));
+        if fallback.is_dir() {
+            roots.push(fallback);
+        }
+    }
+    roots
 }
 
 fn push_app_config_roots(raw: &mut Vec<PathBuf>) {
@@ -1292,6 +1360,40 @@ drivers /usr/lib/wsl/drivers 9p ro,nosuid 0 0\n";
                 false
             ),
             0
+        );
+    }
+
+    #[test]
+    fn parses_wsl_distro_lists_and_cleans_unc_verbatim_paths() {
+        let mut utf16_bom: Vec<u8> = vec![0xFF, 0xFE];
+        for cu in "Ubuntu\r\ndocker-desktop\r\ndocker-desktop-data\r\nDebian\r\nUbuntu\r\n"
+            .encode_utf16()
+        {
+            utf16_bom.extend_from_slice(&cu.to_le_bytes());
+        }
+        assert_eq!(
+            parse_wsl_distro_list(&utf16_bom),
+            vec!["Ubuntu".to_string(), "Debian".to_string()]
+        );
+
+        let mut utf16_no_bom = Vec::new();
+        for cu in "Ubuntu-24.04\r\n\0docker-desktop\r\n".encode_utf16() {
+            utf16_no_bom.extend_from_slice(&cu.to_le_bytes());
+        }
+        assert_eq!(
+            parse_wsl_distro_list(&utf16_no_bom),
+            vec!["Ubuntu-24.04".to_string()]
+        );
+
+        let utf8 = b"docker-desktop-data\nKali\nubuntu\n";
+        assert_eq!(
+            parse_wsl_distro_list(utf8),
+            vec!["Kali".to_string(), "ubuntu".to_string()]
+        );
+
+        assert_eq!(
+            clean_display_path(Path::new(r"\\?\UNC\wsl.localhost\Ubuntu\home\abyss\.env")),
+            r"\\wsl.localhost\Ubuntu\home\abyss\.env"
         );
     }
 }

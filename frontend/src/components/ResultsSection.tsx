@@ -45,14 +45,11 @@ interface ResultsSectionProps {
   onTabChange: (tab: ResultsTab) => void;
   query: string;
   onQueryChange: (q: string) => void;
-  acknowledgedPaths: ReadonlySet<string>;
   selectedPath: string | null;
   onSelectPath: (path: string) => void;
   onOpenFile: (findingId: string) => void;
   onReveal: (findingId: string) => void;
-  onToggleAck: (path: string) => void;
   onCopyPath: (path: string) => void;
-  onRecheck: () => void;
   onChangeScope: () => void;
   onRescan: () => void;
 }
@@ -66,14 +63,11 @@ export function ResultsSection({
   onTabChange,
   query,
   onQueryChange,
-  acknowledgedPaths,
   selectedPath,
   onSelectPath,
   onOpenFile,
   onReveal,
-  onToggleAck,
   onCopyPath,
-  onRecheck,
   onChangeScope,
   onRescan,
 }: ResultsSectionProps) {
@@ -97,13 +91,13 @@ export function ResultsSection({
         : "특정 경로";
   const rootsSummary = formatTargetRootsSummary(snapshot.target_roots);
 
-  const counts = computeTabCounts(snapshot.findings, acknowledgedPaths);
+  const counts = computeTabCounts(snapshot.findings);
   const unresolvedPairedFiles = new Set(
     snapshot.findings
-      .filter((f) => Boolean(f.paired_id) && !isResolvedFinding(f, acknowledgedPaths))
+      .filter((f) => Boolean(f.paired_id) && !isResolvedFinding(f))
       .map((f) => f.path),
   ).size;
-  const groups = groupFindings(snapshot.findings, tab, query, acknowledgedPaths);
+  const groups = groupFindings(snapshot.findings, tab, query);
   const activeGroup =
     groups.find((g) => g.path === selectedPath) ?? groups[0] ?? null;
 
@@ -172,13 +166,6 @@ export function ResultsSection({
               </VStack>
 
               <HStack gap={1.5} vAlign="center">
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  label="삭제 재확인"
-                  isDisabled={snapshot.findings.length === 0}
-                  onClick={onRecheck}
-                />
                 <Button variant="ghost" size="sm" label="범위 변경" onClick={onChangeScope} />
                 <Button variant="secondary" size="sm" label="다시 검사" onClick={onRescan} />
               </HStack>
@@ -192,7 +179,7 @@ export function ResultsSection({
               >
                 <Tab
                   value="unresolved"
-                  label="미해결"
+                  label="전체"
                   endContent={<Badge variant="neutral" label={formatCount(counts.unresolved)} />}
                 />
                 <Tab
@@ -209,11 +196,6 @@ export function ResultsSection({
                   value="encrypted"
                   label="암호화 파일"
                   endContent={<Badge variant="neutral" label={formatCount(counts.encrypted)} />}
-                />
-                <Tab
-                  value="resolved"
-                  label="해결됨"
-                  endContent={<Badge variant="neutral" label={formatCount(counts.resolved)} />}
                 />
               </TabList>
 
@@ -256,9 +238,7 @@ export function ResultsSection({
                     "";
                   const statusLabel = group.removed
                     ? "삭제됨"
-                    : group.acknowledged
-                      ? "확인됨"
-                      : SEVERITY_LABELS[group.maxSeverity];
+                    : SEVERITY_LABELS[group.maxSeverity];
                   const endText =
                     group.items.length > 1
                       ? `${primaryCat} · ${formatCount(group.items.length)}`
@@ -285,7 +265,7 @@ export function ResultsSection({
                           <Text type="label" weight="semibold" maxLines={1}>
                             {group.fileName}
                           </Text>
-                          {group.hasPairedId && !group.removed && !group.acknowledged ? (
+                          {group.hasPairedId && !group.removed ? (
                             <StackItem size="static">
                               <HStack gap={1} vAlign="center">
                                 <Badge variant="error" label="ID/PW 동시 노출" />
@@ -297,8 +277,6 @@ export function ResultsSection({
                           ) : null}
                           {group.removed ? (
                             <Badge variant="green" label="삭제됨" />
-                          ) : group.acknowledged ? (
-                            <Badge variant="green" label="완료" />
                           ) : null}
                         </HStack>
                       }
@@ -329,33 +307,41 @@ export function ResultsSection({
       }
       content={
         <LayoutContent isScrollable padding={5} label="선택된 파일 상세">
-          {groups.length === 0 ? (
-            <Center axis="both" height="100%" minHeight={320}>
-              <EmptyState
-                isCompact
-                title={
-                  tab === "resolved"
-                    ? "아직 해결된 파일이 없습니다"
-                    : snapshot.findings.length === 0
+          <VStack gap={4}>
+            {tab === "encrypted" ? (
+              <Banner
+                status="warning"
+                collapsible={false}
+                title="암호화 파일 안내"
+                description="비밀번호로 잠겨 있어 내부 확인이 불가합니다. 유출 시 공격자에게 '중요한 정보가 들어 있는 파일'이라는 표지판이자 오프라인 크래킹 표적이 되므로, 계정 정보가 있다면 교체 후 삭제를 권장합니다."
+              />
+            ) : null}
+
+            {groups.length === 0 ? (
+              <Center axis="both" height="100%" minHeight={320}>
+                <EmptyState
+                  isCompact
+                  title={
+                    snapshot.findings.length === 0
                       ? "위험 파일이 발견되지 않았습니다"
                       : "표시할 파일이 없습니다"
-                }
-                description={
-                  tab === "unresolved" && counts.documents > 0
-                    ? "문서 · 메모 탭에서 일반 메모 항목도 함께 확인해 보세요."
-                    : "다른 탭을 선택하거나 검색어를 지워 보세요."
-                }
+                  }
+                  description={
+                    tab === "unresolved" && counts.documents > 0
+                      ? "문서 · 메모 탭에서 일반 메모 항목도 함께 확인해 보세요."
+                      : "다른 탭을 선택하거나 검색어를 지워 보세요."
+                  }
+                />
+              </Center>
+            ) : (
+              <FileDetailInspector
+                group={activeGroup}
+                onOpenFile={onOpenFile}
+                onReveal={onReveal}
+                onCopyPath={onCopyPath}
               />
-            </Center>
-          ) : (
-            <FileDetailInspector
-              group={activeGroup}
-              onOpenFile={onOpenFile}
-              onReveal={onReveal}
-              onToggleAck={onToggleAck}
-              onCopyPath={onCopyPath}
-            />
-          )}
+            )}
+          </VStack>
         </LayoutContent>
       }
     />

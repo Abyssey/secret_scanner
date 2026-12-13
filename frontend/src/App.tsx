@@ -46,7 +46,6 @@ export function App() {
   const [showSetup, setShowSetup] = useState(true);
   const [tab, setTab] = useState<ResultsTab>("unresolved");
   const [query, setQuery] = useState("");
-  const [acknowledgedPaths, setAcknowledgedPaths] = useState<Set<string>>(() => new Set());
   const [selectedPath, setSelectedPath] = useState<string | null>(null);
 
   const [isProofOpen, setIsProofOpen] = useState(false);
@@ -112,41 +111,33 @@ export function App() {
     };
   }, [refreshStatus, stopPolling, showToast]);
 
-  const handleRecheck = useCallback(
-    async (silentIfUnchanged: boolean) => {
-      if (snapshot.status === "running" || snapshot.findings.length === 0) {
-        return;
+  const handleRecheck = useCallback(async () => {
+    if (snapshot.status === "running" || snapshot.findings.length === 0) {
+      return;
+    }
+    const prevRemoved = snapshot.findings.filter((f) => f.removed).length;
+    try {
+      const nextSnap = await api.recheck();
+      setSnapshot(nextSnap);
+      const nowRemoved = nextSnap.findings.filter((f) => f.removed).length;
+      if (nowRemoved > prevRemoved) {
+        showToast({
+          body: `${formatCount(nowRemoved - prevRemoved)}건의 파일 삭제가 확인되어 목록에서 정리했습니다.`,
+          uniqueID: "recheck-info",
+        });
       }
-      const prevRemoved = snapshot.findings.filter((f) => f.removed).length;
-      try {
-        const nextSnap = await api.recheck();
-        setSnapshot(nextSnap);
-        const nowRemoved = nextSnap.findings.filter((f) => f.removed).length;
-        if (nowRemoved > prevRemoved) {
-          showToast({
-            body: `${formatCount(nowRemoved - prevRemoved)}건의 파일 삭제가 확인되었습니다.`,
-            uniqueID: "recheck-info",
-          });
-        } else if (!silentIfUnchanged) {
-          showToast({
-            body: "파일 존재 여부를 다시 확인했습니다.",
-            uniqueID: "recheck-info",
-          });
-        }
-      } catch {
-        // Ignore silent focus recheck failures
-      }
-    },
-    [snapshot.status, snapshot.findings, showToast],
-  );
+    } catch {
+      // Ignore silent focus recheck failures
+    }
+  }, [snapshot.status, snapshot.findings, showToast]);
 
   useEffect(() => {
     const onFocus = () => {
-      void handleRecheck(true);
+      void handleRecheck();
     };
     const onVisChange = () => {
       if (document.visibilityState === "visible") {
-        void handleRecheck(true);
+        void handleRecheck();
       }
     };
     window.addEventListener("focus", onFocus);
@@ -177,7 +168,6 @@ export function App() {
     }
 
     setSelectedPath(null);
-    setAcknowledgedPaths(new Set());
     setTab("unresolved");
     setShowSetup(false);
 
@@ -259,20 +249,6 @@ export function App() {
     }
   };
 
-  const handleToggleAck = (path: string) => {
-    setAcknowledgedPaths((prev) => {
-      const next = new Set(prev);
-      if (next.has(path)) {
-        next.delete(path);
-        showToast({ body: "미해결 상태로 되돌렸습니다.", uniqueID: "ack-toggle" });
-      } else {
-        next.add(path);
-        showToast({ body: "해결됨으로 표시했습니다.", uniqueID: "ack-toggle" });
-      }
-      return next;
-    });
-  };
-
   const handleCopyPath = async (path: string) => {
     try {
       await navigator.clipboard.writeText(path);
@@ -305,6 +281,8 @@ export function App() {
 
   const fullAuditRoots =
     appInfo?.preset_previews.find((p) => p.preset === "full_audit")?.sample_paths || [];
+  const wslRoots =
+    appInfo?.preset_previews.find((p) => p.preset === "wsl_environment")?.sample_paths || [];
 
   if (isTerminated) {
     return (
@@ -325,7 +303,6 @@ export function App() {
         <ScannerTopNav
           effectiveDark={effectiveDark}
           onToggleTheme={toggleColorMode}
-          onOpenProof={() => setIsProofOpen(true)}
           onRequestShutdown={() => setIsShutdownOpen(true)}
         />
       }
@@ -352,6 +329,7 @@ export function App() {
           isWsl={isWsl}
           os={os}
           fullAuditRoots={fullAuditRoots}
+          wslRoots={wslRoots}
           defaultCustomHint={appInfo?.default_custom_hint || ""}
           customPaths={customPaths}
           onCustomPathsChange={setCustomPaths}
@@ -366,6 +344,7 @@ export function App() {
           hasPreviousScan={hasScanned}
           onStart={() => void handleStart()}
           onBackToResults={() => setShowSetup(false)}
+          onOpenProof={() => setIsProofOpen(true)}
         />
       ) : (
         <ResultsSection
@@ -377,14 +356,11 @@ export function App() {
           onTabChange={setTab}
           query={query}
           onQueryChange={setQuery}
-          acknowledgedPaths={acknowledgedPaths}
           selectedPath={selectedPath}
           onSelectPath={setSelectedPath}
           onOpenFile={(id) => void handleOpenFile(id)}
           onReveal={(id) => void handleReveal(id)}
-          onToggleAck={handleToggleAck}
           onCopyPath={(p) => void handleCopyPath(p)}
-          onRecheck={() => void handleRecheck(false)}
           onChangeScope={() => setShowSetup(true)}
           onRescan={() => void handleStart()}
         />

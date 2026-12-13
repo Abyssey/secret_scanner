@@ -1,1 +1,1 @@
-["{\n  \"name\": \"scanner\",\n  \"like\": \"neutral\",\n  \"mode\": \"both\",\n  \"settings\": [],\n  \"lifted\": []\n}\n"]
+["{\n  \"name\": \"scanner\",\n  \"like\": \"neutral\",\n  \"mode\": \"both\",\n  \"settings\": [],\n  \"lifted\": []\n}\n","{\n  \"name\": \"scanner\",\n  \"like\": \"neutral\",\n  \"mode\": \"both\",\n  \"settings\": [\n    {\n      \"thing\": \"accent\",\n      \"value\": \"#2563EB\",\n      \"source\": \"dial\"\n    }\n  ],\n  \"lifted\": [],\n  \"palette\": \"1b85c280155c1948f79a1bc1e51897cd55bd3b535aceac70b758a3bcf3ab9861\"\n}\n"]

@@ -71,9 +71,9 @@ export function severityRank(severity: Severity): number {
 }
 
 export function statusDotVariant(
-  group: Pick<FileGroup, "removed" | "acknowledged" | "maxSeverity">,
+  group: Pick<FileGroup, "removed" | "maxSeverity">,
 ): "success" | "error" | "warning" | "neutral" {
-  if (group.removed || group.acknowledged) return "success";
+  if (group.removed) return "success";
   switch (group.maxSeverity) {
     case "critical":
       return "error";
@@ -116,11 +116,8 @@ export function isDocumentPriorityGroup(group: FileGroup): boolean {
   return DOC_EXTS.has(group.fileName.slice(dotIdx + 1).toLowerCase());
 }
 
-export function isResolvedFinding(
-  f: Finding,
-  acknowledgedPaths: ReadonlySet<string>,
-): boolean {
-  return f.removed || acknowledgedPaths.has(f.path);
+export function isResolvedFinding(f: Finding): boolean {
+  return f.removed;
 }
 
 export function isDocumentCategory(cat: FindingCategory): boolean {
@@ -139,18 +136,14 @@ export function isConfigCategory(cat: FindingCategory): boolean {
 
 export function computeTabCounts(
   findings: readonly Finding[],
-  acknowledgedPaths: ReadonlySet<string>,
 ): Record<ResultsTab, number> {
   const unresolvedFiles = new Set<string>();
   const docFiles = new Set<string>();
   const configFiles = new Set<string>();
   const encryptedFiles = new Set<string>();
-  const resolvedFiles = new Set<string>();
 
   for (const f of findings) {
-    const resolved = isResolvedFinding(f, acknowledgedPaths);
-    if (resolved) {
-      resolvedFiles.add(f.path);
+    if (isResolvedFinding(f)) {
       continue;
     }
     if (f.category !== "manual_review_memo") {
@@ -172,7 +165,6 @@ export function computeTabCounts(
     documents: docFiles.size,
     configs: configFiles.size,
     encrypted: encryptedFiles.size,
-    resolved: resolvedFiles.size,
   };
 }
 
@@ -180,26 +172,24 @@ export function groupFindings(
   findings: readonly Finding[],
   tab: ResultsTab,
   query: string,
-  acknowledgedPaths: ReadonlySet<string>,
 ): FileGroup[] {
   const q = query.trim().toLowerCase();
   const map = new Map<string, FileGroup>();
 
   for (const f of findings) {
-    const resolved = isResolvedFinding(f, acknowledgedPaths);
-    if (tab === "unresolved" && (resolved || f.category === "manual_review_memo")) {
+    if (isResolvedFinding(f)) {
       continue;
     }
-    if (tab === "documents" && (resolved || !isDocumentCategory(f.category))) {
+    if (tab === "unresolved" && f.category === "manual_review_memo") {
       continue;
     }
-    if (tab === "configs" && (resolved || !isConfigCategory(f.category))) {
+    if (tab === "documents" && !isDocumentCategory(f.category)) {
       continue;
     }
-    if (tab === "encrypted" && (resolved || f.category !== "encrypted_file")) {
+    if (tab === "configs" && !isConfigCategory(f.category)) {
       continue;
     }
-    if (tab === "resolved" && !resolved) {
+    if (tab === "encrypted" && f.category !== "encrypted_file") {
       continue;
     }
 
@@ -219,7 +209,6 @@ export function groupFindings(
         sizeBytes: f.size_bytes,
         modifiedEpoch: f.modified_epoch,
         removed: f.removed,
-        acknowledged: acknowledgedPaths.has(f.path),
         maxSeverity: f.severity,
         firstId: f.id,
         hasPairedId: pairedId !== null,

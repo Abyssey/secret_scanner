@@ -9,14 +9,12 @@ import { TopNav } from "@astryxdesign/core/TopNav";
 interface ScannerTopNavProps {
   effectiveDark: boolean;
   onToggleTheme: () => void;
-  onOpenProof: () => void;
   onRequestShutdown: () => void;
 }
 
 export function ScannerTopNav({
   effectiveDark,
   onToggleTheme,
-  onOpenProof,
   onRequestShutdown,
 }: ScannerTopNavProps) {
   return (
@@ -32,7 +30,6 @@ export function ScannerTopNav({
       }
       endContent={
         <HStack gap={2} vAlign="center">
-          <Button variant="ghost" size="sm" label="오프라인 검증" onClick={onOpenProof} />
           <IconButton
             variant="ghost"
             size="sm"
@@ -41,7 +38,7 @@ export function ScannerTopNav({
             icon={<Icon icon={effectiveDark ? SunIcon : MoonIcon} />}
             onClick={onToggleTheme}
           />
-          <Button variant="ghost" size="sm" label="종료" onClick={onRequestShutdown} />
+          <Button variant="destructive" size="sm" label="종료" onClick={onRequestShutdown} />
         </HStack>
       }
     />

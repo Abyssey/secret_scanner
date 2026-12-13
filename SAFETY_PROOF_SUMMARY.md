@@ -53,23 +53,24 @@
 
 ---
 
-## 5. 최신 검증 및 공식 릴리스 바이너리 SHA-256 해시 (`v2.2.0`)
+## 5. 최신 검증 및 공식 릴리스 바이너리 SHA-256 해시 (`v2.3.0`)
 
-- **자동화 테스트 (`cargo test --all-targets`)**: 총 **76개 테스트 통과** (단위 41 + 통합 31 + 보안감사 4, 실패 0건) + **`npx astryx doctor --built .`** (`28 pass, 0 warn, 0 fail`) + **`impeccable detect`** (`[]`)
+- **자동화 테스트 (`cargo test --all-targets`)**: 총 **76개 테스트 통과** (단위 41 + 통합 31 + 보안감사 4, 실패 0건) + **`npx astryx doctor --built .`** (`28 pass, 0 warn, 0 fail`) + **`impeccable detect`** (`[]`) + **Apple `contrast.mjs`** (라이트/다크 전 쌍 `4.5:1+` 통과)
 - **정적 린트 (`cargo clippy --all-targets -- -D warnings`)**: 경고 **0건**
-- **메모리·FD·종료 스트레스 검증 (10회 연속 스캔, Linux ELF `12,774,976` B)**: `VmRSS 10,260 kB → 20,608 kB` 수렴(`VmHWM 20,608 kB`), 열려 있는 FD **`4`개 유지**, `/api/shutdown` 종료 코드 `0`, 잔류 좀비 프로세스 **`0`건**
-- **ELF / PE32+ 기계어 심볼 감사**: GitHub Releases `v2.2.0` 공식 `local-secret-audit.exe` (`12,135,936` B, `objdump -p`) 및 로컬 빌드 ELF/PE32+ 모두 아웃바운드 `connect`·`WSAConnect`·`sendto`·DNS(`getaddrinfo`)·파일삭제(`DeleteFileW`/`RemoveDirectoryW`/`unlink`)·DPAPI(`CryptUnprotectData`) 심볼 **0건**
-- **실측 성능 벤치마크 (로컬 크로스 빌드 `.exe` `12,451,840` B)**:
+- **UI·접근성 E2E (`Playwright` 7개 화면 실측)**: OS `prefers-color-scheme` 자동 추종, 균일한 2행 사이드바(`56–57px`), `암호화 파일` 단일 경고 배너(`1건`), `1024×768` 가로 넘침 `0건`, 외부 네트워크 요청 **`0`건**, 콘솔/페이지 오류 `0/0`
+- **메모리·FD·종료 스트레스 검증 (`v2.2.0` 스캐너·웹 코어 10회 연속 스캔 기준, Linux ELF `12,774,976` B)**: `VmRSS 10,260 kB → 20,608 kB` 수렴(`VmHWM 20,608 kB`), 열려 있는 FD **`4`개 유지**, `/api/shutdown` 종료 코드 `0`, 잔류 좀비 프로세스 **`0`건**
+- **ELF / PE32+ 기계어 심볼 감사**: GitHub Releases `v2.3.0` 공식 `local-secret-audit.exe` (`12,148,224` B, `objdump -p`) 및 로컬 빌드 ELF/PE32+ 모두 아웃바운드 `connect`·`WSAConnect`·`sendto`·DNS(`getaddrinfo`)·파일삭제(`DeleteFileW`/`RemoveDirectoryW`/`unlink`)·DPAPI(`CryptUnprotectData`) 심볼 **0건**
+- **스캔 엔진 실측 벤치마크 (`v2.2.0` 로컬 크로스 빌드 `.exe` `12,451,840` B, `v2.3.0` 탐지 코어 동일)**:
   - **`전체 검사` (`C:\` + `D:\` 22,905개 파일)**: **14,650 ms**, 스티커 메모(`plum.sqlite-wal` ID/PW 쌍)·Desktop `새 텍스트 문서.txt`(`paired_id: "dty"`) `Critical` 최상위 배치, 탐지 **181건 / 39개 파일**
   - **`WSL 환경 검사` (`\\wsl.localhost\Ubuntu\home` 7,642개 파일)**: **42,417 ms**, 리눅스 홈 `.env`·세션 토큰 **18건 / 8개 파일** 탐지
-- **공식 배포 SHA-256 ([GitHub Releases `v2.2.0`](https://github.com/Abyssey/secret_scanner/releases/tag/v2.2.0) · [`SHA256SUMS.txt`](https://github.com/Abyssey/secret_scanner/releases/latest/download/SHA256SUMS.txt))**:
+- **공식 배포 SHA-256 ([GitHub Releases `v2.3.0`](https://github.com/Abyssey/secret_scanner/releases/tag/v2.3.0) · [`SHA256SUMS.txt`](https://github.com/Abyssey/secret_scanner/releases/latest/download/SHA256SUMS.txt))**:
 
 ```text
-854542be766f0df863a5637993678105c96fdc67eb1c68f177a1b5730a7cef28  local-secret-audit.exe
-854542be766f0df863a5637993678105c96fdc67eb1c68f177a1b5730a7cef28  local-secret-audit-windows-x86_64.exe
-49989b830c8aafca62a51be334091d9822ea58e5a9f8f9422b037601c853354a  local-secret-audit-macos-arm64
-742f6b1bf7d9dd341693ec4d2b795dc4274e39f6442c39a8deefcce79316d683  local-secret-audit-macos-x86_64
-45654f1903b611812fab17c7ecd474083ed4eebcf9396d13603dc884444b9e19  local-secret-audit-linux-x86_64
+e914604b165678fcf302e25f2614acf5eca578902bee08eb3752212b8f9ff085  local-secret-audit.exe
+e914604b165678fcf302e25f2614acf5eca578902bee08eb3752212b8f9ff085  local-secret-audit-windows-x86_64.exe
+c7ea7328a9962f97a1caf26da3e852bfae45af474e50aa2e8b4733d5dfeb350f  local-secret-audit-macos-arm64
+2abe9030869457a88c7c05c2d958ab5675a665fdcd540c98dec57487af80359c  local-secret-audit-macos-x86_64
+c7537bc9857aaa55233be8a935430b1c65ef9c9b7d432930c712c952efd93c38  local-secret-audit-linux-x86_64
 ```
 
-*(참고: WSL2 로컬 `./scripts/build-release.sh` 크로스 컴파일 `dist/` 산출물 해시는 환경 차이로 `local-secret-audit` `4a35e135fd1aa6cc9ea662202bc4217f010f34978ac463307f501fa95b924f04`, `local-secret-audit.exe` `93ca6185194455391c06e152f9ea60490cbd0a84f38401bfb60253dfb15a6360`입니다.)*
+*(참고: WSL2 로컬 `./scripts/build-release.sh` 크로스 컴파일 `dist/` 산출물 해시는 환경 차이로 `local-secret-audit` `6057d307e93cdf74aff65a355c3e57bcf196601ca441e09026db404a886064c8`, `local-secret-audit.exe` `98766707872c19ac198bd26f2892d4fa6bb921bf7b391b14fc26d6c2ca4d3683`입니다.)*

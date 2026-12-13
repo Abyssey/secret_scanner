@@ -32,9 +32,9 @@ pub fn extract_hwp_sections(bytes: &[u8]) -> Vec<(String, String)> {
         let mut raw = Vec::new();
         let _ = prv.take(262_144).read_to_end(&mut raw);
         let (cow, _, _) = encoding_rs::UTF_16LE.decode(&raw);
-        let cleaned = cow.trim().to_string();
-        if !cleaned.is_empty() {
-            out.push(("HWP 미리보기".to_string(), cleaned));
+        let normalized = normalize_prvtext(cow.trim());
+        if !normalized.is_empty() {
+            out.push(("HWP 미리보기".to_string(), normalized));
         }
     }
 
@@ -47,7 +47,11 @@ pub fn extract_hwp_sections(bytes: &[u8]) -> Vec<(String, String)> {
             s.contains("BodyText/Section")
         })
         .collect();
-    sections.sort();
+    sections.sort_by(|a, b| {
+        let sa = a.to_string_lossy();
+        let sb = b.to_string_lossy();
+        sa.len().cmp(&sb.len()).then_with(|| sa.cmp(&sb))
+    });
     sections.truncate(32);
 
     for sec_path in sections {
@@ -74,6 +78,22 @@ pub fn extract_hwp_sections(bytes: &[u8]) -> Vec<(String, String)> {
     }
 
     out
+}
+
+fn normalize_prvtext(raw: &str) -> String {
+    raw.lines()
+        .map(|line| {
+            let t = line.trim();
+            if t.starts_with('<') && t.ends_with('>') && t.contains("><") {
+                t.trim_start_matches('<')
+                    .trim_end_matches('>')
+                    .replace("><", "\t")
+            } else {
+                line.to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn parse_hwp_para_text(data: &[u8]) -> String {
@@ -118,13 +138,39 @@ fn decode_hwp_utf16_record(rec: &[u8], out: &mut String) {
             1 | 2 | 3 | 11 | 12 | 14 | 15 | 16 | 17 | 18 | 21 | 22 | 23 => {
                 i = i.saturating_add(14);
             }
-            9 => out.push('\t'),
+            // Inline HWP controls (incl. Field End = 4, Reserved = 5..=8/19..=20, Tab = 9) also occupy
+            // 8 WCHARs in HWP 5.0 streams ending with a sentinel equal to `cu`.
+            9 => {
+                out.push('\t');
+                if i + 14 <= rec.len() && u16::from_le_bytes([rec[i + 12], rec[i + 13]]) == cu {
+                    i += 14;
+                }
+            }
+            4..=8 | 19 | 20 => {
+                if i + 14 <= rec.len() && u16::from_le_bytes([rec[i + 12], rec[i + 13]]) == cu {
+                    i += 14;
+                }
+            }
             10 | 13 => {
                 if !out.ends_with('\n') {
                     out.push('\n');
                 }
             }
             0..=31 => {}
+            0xD800..=0xDBFF => {
+                if i + 1 < rec.len() {
+                    let low = u16::from_le_bytes([rec[i], rec[i + 1]]);
+                    if (0xDC00..=0xDFFF).contains(&low) {
+                        let cp = 0x10000
+                            + ((u32::from(cu) - 0xD800) << 10)
+                            + (u32::from(low) - 0xDC00);
+                        if let Some(ch) = char::from_u32(cp) {
+                            out.push(ch);
+                        }
+                        i += 2;
+                    }
+                }
+            }
             _ => {
                 if let Some(ch) = char::from_u32(u32::from(cu)) {
                     out.push(ch);

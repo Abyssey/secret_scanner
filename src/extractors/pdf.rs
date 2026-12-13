@@ -4,6 +4,7 @@ use flate2::read::ZlibDecoder;
 
 const MAX_PDF_STREAM_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_TOTAL_PDF_TEXT: usize = 4 * 1024 * 1024;
+const MAX_PDF_FALLBACK_BYTES: usize = 65_536;
 
 pub fn extract_pdf_sections(bytes: &[u8]) -> Vec<(String, String)> {
     let mut collected = String::new();
@@ -49,9 +50,9 @@ pub fn extract_pdf_sections(bytes: &[u8]) -> Vec<(String, String)> {
         pos = data_end + b"endstream".len();
     }
 
-    // Fallback for plain uncompressed PDF literal text outside streams
+    // Bounded fallback for plain uncompressed PDF literal text outside streams
     if collected.trim().is_empty() {
-        extract_pdf_text_literals(bytes, &mut collected);
+        extract_pdf_text_literals(&bytes[..bytes.len().min(MAX_PDF_FALLBACK_BYTES)], &mut collected);
     }
 
     let trimmed = collected.trim().to_string();
@@ -68,14 +69,17 @@ fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 
 fn extract_pdf_text_literals(stream: &[u8], out: &mut String) {
     let mut i = 0usize;
+    let mut in_tj_array = false;
+
     while i < stream.len() && out.len() < MAX_TOTAL_PDF_TEXT {
-        if stream[i] == b'(' {
+        let b = stream[i];
+        if b == b'(' {
             let mut raw = Vec::new();
             i += 1;
             let mut depth = 1usize;
             while i < stream.len() && depth > 0 {
-                let b = stream[i];
-                if b == b'\\' && i + 1 < stream.len() {
+                let ch = stream[i];
+                if ch == b'\\' && i + 1 < stream.len() {
                     let next = stream[i + 1];
                     match next {
                         b'n' => raw.push(b'\n'),
@@ -87,43 +91,131 @@ fn extract_pdf_text_literals(stream: &[u8], out: &mut String) {
                     i += 2;
                     continue;
                 }
-                if b == b'(' {
+                if ch == b'(' {
                     depth += 1;
-                    raw.push(b);
-                } else if b == b')' {
+                    raw.push(ch);
+                } else if ch == b')' {
                     depth -= 1;
                     if depth > 0 {
-                        raw.push(b);
+                        raw.push(ch);
                     }
                 } else {
-                    raw.push(b);
+                    raw.push(ch);
                 }
                 i += 1;
             }
             if !raw.is_empty() {
-                append_decoded_pdf_bytes(&raw, out);
+                append_decoded_pdf_bytes(&raw, out, !in_tj_array);
             }
-        } else {
-            // Check common PDF text positioning newline operators
-            if i + 2 <= stream.len()
-                && (&stream[i..i + 2] == b"T*" || &stream[i..i + 2] == b"Td" || &stream[i..i + 2] == b"TD")
-                && !out.ends_with('\n')
+        } else if b == b'<' && stream.get(i + 1) != Some(&b'<') {
+            if let Some((raw, next_i)) = decode_pdf_hex_string(stream, i + 1) {
+                if !raw.is_empty() {
+                    append_decoded_pdf_bytes(&raw, out, !in_tj_array);
+                }
+                i = next_i;
+            } else {
+                i += 1;
+            }
+        } else if b == b'[' {
+            in_tj_array = true;
+            i += 1;
+        } else if b == b']' && in_tj_array {
+            in_tj_array = false;
+            if !out.ends_with([' ', '\n', '\t']) && !out.is_empty() {
+                out.push(' ');
+            }
+            i += 1;
+        } else if in_tj_array && b == b'-' {
+            let start = i;
+            i += 1;
+            while i < stream.len() && (stream[i].is_ascii_digit() || stream[i] == b'.') {
+                i += 1;
+            }
+            if let Ok(num_str) = std::str::from_utf8(&stream[start..i])
+                && let Ok(adj) = num_str.parse::<f32>()
+                && adj <= -180.0
+                && !out.ends_with([' ', '\n', '\t'])
                 && !out.is_empty()
             {
-                out.push('\n');
+                out.push(' ');
+            }
+        } else {
+            if i + 2 <= stream.len()
+                && (&stream[i..i + 2] == b"T*"
+                    || &stream[i..i + 2] == b"Td"
+                    || &stream[i..i + 2] == b"TD")
+                && (i == 0 || stream[i - 1].is_ascii_whitespace())
+                && !out.is_empty()
+            {
+                let op = &stream[i..i + 2];
+                if (op == b"Td" || op == b"TD") && is_zero_ty_operand(&stream[..i]) {
+                    if !out.ends_with('\t') && !out.ends_with('\n') {
+                        out.push('\t');
+                    }
+                } else if !out.ends_with('\n') {
+                    out.push('\n');
+                }
             }
             i += 1;
         }
     }
 }
 
-fn append_decoded_pdf_bytes(raw: &[u8], out: &mut String) {
+fn decode_pdf_hex_string(stream: &[u8], start: usize) -> Option<(Vec<u8>, usize)> {
+    let mut i = start;
+    let mut nibbles = Vec::new();
+    while i < stream.len() && nibbles.len() <= 8192 {
+        let b = stream[i];
+        if b == b'>' {
+            if nibbles.len() % 2 == 1 {
+                nibbles.push(0);
+            }
+            let bytes: Vec<u8> = nibbles
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|c| (c[0] << 4) | c[1])
+                .collect();
+            return Some((bytes, i + 1));
+        }
+        if b.is_ascii_whitespace() {
+            i += 1;
+            continue;
+        }
+        let val = match b {
+            b'0'..=b'9' => b - b'0',
+            b'a'..=b'f' => b - b'a' + 10,
+            b'A'..=b'F' => b - b'A' + 10,
+            _ => return None,
+        };
+        nibbles.push(val);
+        i += 1;
+    }
+    None
+}
+
+fn is_zero_ty_operand(before: &[u8]) -> bool {
+    let trimmed_end = before
+        .iter()
+        .rposition(|b| !b.is_ascii_whitespace())
+        .map_or(0, |p| p + 1);
+    let prefix = &before[..trimmed_end];
+    let tok_start = prefix
+        .iter()
+        .rposition(|b| b.is_ascii_whitespace())
+        .map_or(0, |p| p + 1);
+    matches!(&prefix[tok_start..], b"0" | b"0.0" | b"-0" | b"-0.0")
+}
+
+fn append_decoded_pdf_bytes(raw: &[u8], out: &mut String, trailing_space: bool) {
     if raw.starts_with(&[0xFE, 0xFF]) {
         let (cow, _, _) = encoding_rs::UTF_16BE.decode(&raw[2..]);
         let s = cow.trim();
         if !s.is_empty() {
             out.push_str(s);
-            out.push('\n');
+            if trailing_space {
+                out.push('\n');
+            }
         }
         return;
     }
@@ -136,7 +228,9 @@ fn append_decoded_pdf_bytes(raw: &[u8], out: &mut String) {
         let trimmed = printable.trim();
         if !trimmed.is_empty() {
             out.push_str(trimmed);
-            out.push(' ');
+            if trailing_space {
+                out.push(' ');
+            }
         }
     }
 }

@@ -14,6 +14,22 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: frontend/package-lock.json
+      - name: Build Astryx frontend & run doctor
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run typecheck
+          npm run build
+          npx astryx doctor --built .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: frontend-dist
+          path: frontend/dist
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
@@ -29,33 +45,80 @@ jobs:
           - os: windows-latest
             target: x86_64-pc-windows-msvc
             bin_name: local-secret-audit.exe
-            asset_name: local-secret-audit-windows-x86_64.exe
+            asset_name: local-secret-audit.exe
+            extra_asset: local-secret-audit-windows-x86_64.exe
           - os: macos-latest
             target: aarch64-apple-darwin
             bin_name: local-secret-audit
             asset_name: local-secret-audit-macos-arm64
+            extra_asset: ""
           - os: macos-latest
             target: x86_64-apple-darwin
             bin_name: local-secret-audit
             asset_name: local-secret-audit-macos-x86_64
+            extra_asset: ""
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
             bin_name: local-secret-audit
             asset_name: local-secret-audit-linux-x86_64
+            extra_asset: ""
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: frontend-dist
+          path: frontend/dist
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
       - run: cargo build --release --target ${{ matrix.target }}
-      - name: Package artifact and checksum
+      - name: Verify Linux ELF binary has zero outbound/delete symbols
+        if: matrix.os == 'ubuntu-latest'
         shell: bash
         run: |
-          mkdir -p dist
-          cp "target/${{ matrix.target }}/release/${{ matrix.bin_name }}" "dist/${{ matrix.asset_name }}"
-          (cd dist && shasum -a 256 "${{ matrix.asset_name }}" > "${{ matrix.asset_name }}.sha256" || sha256sum "${{ matrix.asset_name }}" > "${{ matrix.asset_name }}.sha256")
+          if nm -D "target/${{ matrix.target }}/release/${{ matrix.bin_name }}" | grep -E " (connect|sendto|getaddrinfo|unlink|unlinkat|rmdir)(@|$)"; then
+            echo "SECURITY AUDIT FAILED: Linux ELF imports forbidden outbound/delete symbol!" >&2
+            exit 1
+          fi
+      - name: Package release binary
+        shell: bash
+        run: |
+          mkdir -p release-out
+          cp "target/${{ matrix.target }}/release/${{ matrix.bin_name }}" "release-out/${{ matrix.asset_name }}"
+          if [ -n "${{ matrix.extra_asset }}" ]; then
+            cp "target/${{ matrix.target }}/release/${{ matrix.bin_name }}" "release-out/${{ matrix.extra_asset }}"
+          fi
       - uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.asset_name }}
-          path: dist/*
+          name: bin-${{ matrix.target }}
+          path: release-out/*
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/tags/v')
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: bin-*
+          merge-multiple: true
+          path: release-assets
+      - name: Set executable permissions and generate SHA256SUMS.txt
+        shell: bash
+        run: |
+          chmod +x release-assets/local-secret-audit-macos-* release-assets/local-secret-audit-linux-*
+          (
+            cd release-assets
+            sha256sum \
+              local-secret-audit.exe \
+              local-secret-audit-windows-x86_64.exe \
+              local-secret-audit-macos-arm64 \
+              local-secret-audit-macos-x86_64 \
+              local-secret-audit-linux-x86_64 > SHA256SUMS.txt
+          )
+          cat release-assets/SHA256SUMS.txt
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: release-assets/*
+          generate_release_notes: true

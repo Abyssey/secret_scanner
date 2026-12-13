@@ -1,4 +1,4 @@
-use std::io::{Cursor, Read};
+use std::io::{Cursor, Read, Seek, SeekFrom};
 use std::path::Path;
 
 use crate::model::Severity;
@@ -11,6 +11,59 @@ pub struct EncryptedHit {
     pub rule_name: &'static str,
     pub severity: Severity,
     pub detail: String,
+}
+
+pub fn is_header_only_encrypted_ext(ext: &str) -> bool {
+    matches!(ext, "kdbx" | "age" | "gpg" | "pgp" | "rar" | "7z")
+}
+
+pub fn is_magic_header_only_encrypted(header: &[u8]) -> bool {
+    is_kdbx(header) || is_7z(header) || is_rar(header)
+}
+
+pub fn detect_7z_encrypted_seek(
+    file: &mut std::fs::File,
+    header: &[u8],
+    size_bytes: u64,
+) -> Option<EncryptedHit> {
+    if !is_7z(header) {
+        return None;
+    }
+    if is_7z_encrypted(header) {
+        return Some(EncryptedHit {
+            rule_id: "enc.7z",
+            rule_name: "암호화된 7z 압축파일 (비밀번호 보호됨)",
+            severity: Severity::High,
+            detail: "7z AES-256 암호화 코덱 감지됨".to_string(),
+        });
+    }
+    if header.len() >= 32 {
+        let next_hdr_offset = u64::from_le_bytes([
+            header[12], header[13], header[14], header[15], header[16], header[17], header[18],
+            header[19],
+        ]);
+        let next_hdr_size = u64::from_le_bytes([
+            header[20], header[21], header[22], header[23], header[24], header[25], header[26],
+            header[27],
+        ]);
+        if let Some(footer_pos) = 32u64.checked_add(next_hdr_offset)
+            && next_hdr_size > 0
+            && footer_pos < size_bytes
+            && file.seek(SeekFrom::Start(footer_pos)).is_ok()
+        {
+            let cap = next_hdr_size.min(65_536);
+            let mut footer = Vec::with_capacity(cap as usize);
+            if file.take(cap).read_to_end(&mut footer).is_ok() && is_7z_encrypted(&footer) {
+                return Some(EncryptedHit {
+                    rule_id: "enc.7z",
+                    rule_name: "암호화된 7z 압축파일 (비밀번호 보호됨)",
+                    severity: Severity::High,
+                    detail: "7z AES-256 암호화 코덱(푸터 헤더) 감지됨".to_string(),
+                });
+            }
+        }
+    }
+    None
 }
 
 pub fn needs_container_inspection(path: &Path, header: &[u8]) -> bool {
@@ -340,20 +393,106 @@ fn is_7z_encrypted(bytes: &[u8]) -> bool {
     bytes.windows(4).any(|w| w == [0x06, 0xF1, 0x07, 0x01])
 }
 
+fn read_rar5_vint(bytes: &[u8]) -> Option<(u64, usize)> {
+    let mut val = 0u64;
+    for (idx, &b) in bytes.iter().take(10).enumerate() {
+        val |= u64::from(b & 0x7F) << (idx * 7);
+        if (b & 0x80) == 0 {
+            return Some((val, idx + 1));
+        }
+    }
+    None
+}
+
 fn is_rar_encrypted(bytes: &[u8]) -> bool {
     if bytes.len() < 12 {
         return false;
     }
     // RAR5 signature: 52 61 72 21 1A 07 01 00
     if bytes.get(6..8) == Some(&[0x01, 0x00]) {
-        // First block after 8-byte signature: 4-byte CRC32 + vint header_size + vint header_type
-        // Header type 4 == HEAD_CRYPT (archive header encryption)
-        if bytes.len() > 14 && bytes[13] == 0x04 {
-            return true;
-        }
-        // Also inspect block flags for encryption markers in small headers
-        if bytes.windows(2).any(|w| w == [0x04, 0x01]) && bytes.len() < 1024 {
-            return true;
+        let mut pos = 8usize;
+        for _ in 0..8 {
+            if pos + 4 >= bytes.len() {
+                break;
+            }
+            pos += 4; // header CRC32
+            let Some((hdr_size_u64, sz_len)) = read_rar5_vint(&bytes[pos..]) else {
+                break;
+            };
+            pos += sz_len;
+            let Ok(hdr_size) = usize::try_from(hdr_size_u64) else {
+                break;
+            };
+            let Some(hdr_end) = pos.checked_add(hdr_size) else {
+                break;
+            };
+            if hdr_end > bytes.len() {
+                break;
+            }
+            let Some((hdr_type, ty_len)) = read_rar5_vint(&bytes[pos..hdr_end]) else {
+                break;
+            };
+            let mut hpos = pos + ty_len;
+            // Header type 4 == HEAD_CRYPT (archive header encryption)
+            if hdr_type == 4 {
+                return true;
+            }
+            let Some((hdr_flags, fl_len)) = read_rar5_vint(&bytes[hpos..hdr_end]) else {
+                break;
+            };
+            hpos += fl_len;
+
+            let extra_size = if (hdr_flags & 0x01) != 0 {
+                let Some((es, el)) = read_rar5_vint(&bytes[hpos..hdr_end]) else {
+                    break;
+                };
+                hpos += el;
+                usize::try_from(es).unwrap_or(0)
+            } else {
+                0
+            };
+            let data_size = if (hdr_flags & 0x02) != 0 {
+                let Some((ds, _)) = read_rar5_vint(&bytes[hpos..hdr_end]) else {
+                    break;
+                };
+                usize::try_from(ds).unwrap_or(0)
+            } else {
+                0
+            };
+
+            // HEAD_FILE (type 2): inspect extra area for FHEXTRA_CRYPT (record type 1)
+            if hdr_type == 2 && extra_size > 0 && extra_size <= hdr_end - hpos {
+                let mut epos = hdr_end - extra_size;
+                while epos < hdr_end {
+                    let Some((rec_sz_u64, rsl)) = read_rar5_vint(&bytes[epos..hdr_end]) else {
+                        break;
+                    };
+                    epos += rsl;
+                    let Ok(rec_sz) = usize::try_from(rec_sz_u64) else {
+                        break;
+                    };
+                    let Some(rec_end) = epos.checked_add(rec_sz) else {
+                        break;
+                    };
+                    if rec_end > hdr_end {
+                        break;
+                    }
+                    if let Some((rec_type, _)) = read_rar5_vint(&bytes[epos..rec_end])
+                        && rec_type == 1
+                    {
+                        return true;
+                    }
+                    epos = rec_end;
+                }
+            }
+
+            let Some(next_pos) = hdr_end.checked_add(data_size) else {
+                break;
+            };
+            if next_pos <= pos {
+                break;
+            }
+            pos = next_pos;
         }
         return false;
     }
@@ -396,6 +535,26 @@ fn is_rar_encrypted(bytes: &[u8]) -> bool {
     false
 }
 
+fn is_openpgp_public_keyring(trimmed_start: &[u8]) -> bool {
+    if trimmed_start.starts_with(b"-----BEGIN PGP PUBLIC KEY BLOCK-----") {
+        return true;
+    }
+    if let Some(&b0) = trimmed_start.first()
+        && (b0 & 0x80) != 0
+    {
+        let tag = if (b0 & 0x40) != 0 {
+            b0 & 0x3F
+        } else {
+            (b0 >> 2) & 0x0F
+        };
+        // RFC 4880: Tag 6 = Public-Key Packet, Tag 14 = Public-Subkey Packet
+        if tag == 6 || tag == 14 {
+            return true;
+        }
+    }
+    false
+}
+
 fn detect_pgp_or_age(ext: &str, bytes: &[u8]) -> Option<EncryptedHit> {
     if bytes.starts_with(b"age-encryption.org/v1") || ext == "age" {
         return Some(EncryptedHit {
@@ -411,6 +570,9 @@ fn detect_pgp_or_age(ext: &str, bytes: &[u8]) -> Option<EncryptedHit> {
         .iter()
         .position(|b| !b.is_ascii_whitespace())
         .map_or(&[][..], |idx| &head_no_bom[idx..]);
+    if is_openpgp_public_keyring(trimmed_start) {
+        return None;
+    }
     let is_source_or_doc_ext = matches!(
         ext,
         "rs" | "py"
@@ -449,4 +611,37 @@ fn detect_pgp_or_age(ext: &str, bytes: &[u8]) -> Option<EncryptedHit> {
         });
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn suppresses_pgp_public_keyring_and_unencrypted_rar5_fp() {
+        // ASCII armored PGP public key in .gpg file
+        let pub_armor = b"-----BEGIN PGP PUBLIC KEY BLOCK-----\nVersion: GnuPG\n";
+        assert!(detect_encrypted(Path::new("trusted.gpg"), pub_armor).is_none());
+
+        // Binary OpenPGP Tag 6 (old format: 0x99 = 1001_1001 -> tag 6)
+        assert!(detect_encrypted(Path::new("keyring.gpg"), &[0x99, 0x01, 0x0D, 0x04]).is_none());
+
+        // Plaintext RAR5 HEAD_MAIN (type 1) containing [0x04, 0x01] inside body must NOT trigger
+        let mut rar5_plain = vec![0x52, 0x61, 0x72, 0x21, 0x1A, 0x07, 0x01, 0x00];
+        rar5_plain.extend_from_slice(&[0x00, 0x00, 0x00, 0x00]); // CRC
+        rar5_plain.push(0x04); // hdr_size = 4
+        rar5_plain.push(0x01); // hdr_type = 1 (HEAD_MAIN)
+        rar5_plain.push(0x00); // hdr_flags = 0
+        rar5_plain.extend_from_slice(&[0x04, 0x01]);
+        assert!(detect_encrypted(Path::new("plain.rar"), &rar5_plain).is_none());
+
+        // Encrypted RAR5 HEAD_CRYPT (type 4) MUST trigger
+        let mut rar5_crypt = vec![0x52, 0x61, 0x72, 0x21, 0x1A, 0x07, 0x01, 0x00];
+        rar5_crypt.extend_from_slice(&[0x00, 0x00, 0x00, 0x00]); // CRC
+        rar5_crypt.push(0x03); // hdr_size = 3
+        rar5_crypt.push(0x04); // hdr_type = 4 (HEAD_CRYPT)
+        rar5_crypt.push(0x00); // hdr_flags = 0
+        rar5_crypt.push(0x00);
+        assert!(detect_encrypted(Path::new("secret.rar"), &rar5_crypt).is_some());
+    }
 }

@@ -64,12 +64,68 @@ pub fn is_templated_secret(s: &str) -> bool {
         return true;
     }
 
-    // UPPER_SNAKE_CASE environment variable / constant name (e.g., OPENAI_API_KEY, DB_PASSWORD)
-    trimmed.len() >= 6
+    // UPPER_SNAKE_CASE environment variable / constant name (e.g., OPENAI_API_KEY, DB_PASSWORD),
+    // while avoiding false suppression of real uppercase alphanumeric passwords like SEOUL_2026.
+    if trimmed.len() >= 6
         && trimmed.contains('_')
         && trimmed
             .bytes()
             .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+    {
+        const ENV_SUFFIXES: &[&str] = &[
+            "_KEY",
+            "_SECRET",
+            "_TOKEN",
+            "_PASSWORD",
+            "_PASS",
+            "_PWD",
+            "_AUTH",
+            "_URL",
+            "_URI",
+            "_ID",
+            "_HOST",
+            "_PORT",
+            "_USER",
+            "_USERNAME",
+            "_NAME",
+            "_DIR",
+            "_PATH",
+            "_FILE",
+            "_MODE",
+            "_ENV",
+            "_CREDENTIAL",
+            "_CREDENTIALS",
+            "_CERT",
+            "_HEADER",
+            "_PREFIX",
+            "_SUFFIX",
+            "_VAR",
+            "_VALUE",
+        ];
+        const ENV_PREFIXES: &[&str] = &[
+            "AWS_",
+            "GCP_",
+            "AZURE_",
+            "OPENAI_",
+            "ANTHROPIC_",
+            "GITHUB_",
+            "GITLAB_",
+            "SLACK_",
+            "STRIPE_",
+            "SUPABASE_",
+            "DATABASE_",
+            "POSTGRES_",
+            "MYSQL_",
+            "REDIS_",
+            "NEXT_PUBLIC_",
+            "VITE_",
+            "REACT_APP_",
+        ];
+        return ENV_SUFFIXES.iter().any(|suf| trimmed.ends_with(suf))
+            || ENV_PREFIXES.iter().any(|pre| trimmed.starts_with(pre));
+    }
+
+    false
 }
 
 pub fn is_likely_id_string(s: &str) -> bool {
@@ -82,10 +138,35 @@ pub fn is_likely_id_string(s: &str) -> bool {
         return false;
     }
     let parts: Vec<&str> = trimmed.split(['-', '_']).collect();
-    parts.len() >= 2
+    let all_lower_alpha = parts.len() >= 2
         && parts
             .iter()
-            .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_lowercase()))
+            .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_lowercase()));
+    if !all_lower_alpha {
+        return false;
+    }
+    parts.len() <= 3
+        || trimmed.contains('_')
+        || matches!(
+            parts.last().copied(),
+            Some(
+                "key"
+                    | "id"
+                    | "token"
+                    | "secret"
+                    | "name"
+                    | "type"
+                    | "header"
+                    | "mode"
+                    | "code"
+                    | "field"
+                    | "slug"
+                    | "ref"
+                    | "path"
+                    | "url"
+                    | "uri"
+            )
+        )
 }
 
 pub fn is_indirect_reference(val: &str, was_quoted: bool, is_source_code: bool) -> bool {
@@ -96,7 +177,7 @@ pub fn is_indirect_reference(val: &str, was_quoted: bool, is_source_code: bool) 
         && !before.is_empty()
         && before
             .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'.')
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b':'))
     {
         return true;
     }
@@ -115,6 +196,7 @@ pub fn is_indirect_reference(val: &str, was_quoted: bool, is_source_code: bool) 
         || trimmed.starts_with('<')
         || trimmed.starts_with('{')
         || trimmed.starts_with('[')
+        || (!was_quoted && trimmed.starts_with('('))
         || lower.starts_with("process.env.")
         || lower.starts_with("os.environ")
         || lower.starts_with("os.getenv")
@@ -213,8 +295,6 @@ pub fn has_gitleaks_stopword(secret: &str) -> bool {
         "dummy",
         "mock",
         "fake",
-        "changeme",
-        "change_me",
         "your_api",
         "your_key",
         "your_secret",
@@ -241,7 +321,13 @@ pub fn has_gitleaks_stopword(secret: &str) -> bool {
         "sk-example-",
         "sk-rotate-",
     ];
-    STOPWORDS.iter().any(|w| lower.contains(w))
+    lower.starts_with("your-")
+        || lower.starts_with("your_")
+        || lower.starts_with("123456:abc")
+        || lower.starts_with("canary")
+        || lower.ends_with("-here")
+        || lower.ends_with("_here")
+        || STOPWORDS.iter().any(|w| lower.contains(w))
 }
 
 pub fn is_local_dummy_db_uri(user: &str, pw: &str, host: &str) -> bool {

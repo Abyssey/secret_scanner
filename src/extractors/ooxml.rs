@@ -35,7 +35,7 @@ fn collect_zip_entry_names(
             names.push(name.into_owned());
         }
     }
-    names.sort();
+    names.sort_by(|a, b| a.len().cmp(&b.len()).then_with(|| a.cmp(b)));
     names
 }
 
@@ -75,6 +75,7 @@ fn parse_xlsx_shared_strings<R: Read>(reader: R) -> Vec<String> {
     let mut strings = Vec::new();
     let mut in_si = false;
     let mut in_t = false;
+    let mut in_rph = false;
     let mut current = String::new();
 
     loop {
@@ -84,25 +85,38 @@ fn parse_xlsx_shared_strings<R: Read>(reader: R) -> Vec<String> {
                 let local = local_name(qname.as_ref());
                 if local == "si" {
                     in_si = true;
+                    in_rph = false;
                     current.clear();
-                } else if in_si && local == "t" {
+                } else if local == "rPh" {
+                    in_rph = true;
+                } else if in_si && !in_rph && local == "t" {
                     in_t = true;
+                }
+            }
+            Ok(Event::Empty(e)) => {
+                let qname = e.name();
+                let local = local_name(qname.as_ref());
+                if local == "si" {
+                    strings.push(String::new());
                 }
             }
             Ok(Event::End(e)) => {
                 let qname = e.name();
                 let local = local_name(qname.as_ref());
-                if local == "t" {
+                if local == "rPh" {
+                    in_rph = false;
+                } else if local == "t" {
                     in_t = false;
                 } else if local == "si" {
                     in_si = false;
+                    in_rph = false;
                     strings.push(std::mem::take(&mut current));
                 }
             }
-            Ok(Event::Text(e)) if in_si && in_t => {
+            Ok(Event::Text(e)) if in_si && in_t && !in_rph => {
                 current.push_str(&e.xml10_content());
             }
-            Ok(Event::GeneralRef(e)) if in_si && in_t => {
+            Ok(Event::GeneralRef(e)) if in_si && in_t && !in_rph => {
                 push_general_ref(&e, &mut current);
             }
             Ok(Event::Eof) | Err(_) => break,
@@ -213,17 +227,24 @@ fn extract_pptx(archive: &mut ZipArchive<Cursor<&[u8]>>) -> Vec<(String, String)
     });
     slide_names.truncate(MAX_SHEETS_OR_SLIDES);
 
+    let mut note_names = collect_zip_entry_names(archive, |name| {
+        name.starts_with("ppt/notesSlides/notesSlide") && name.ends_with(".xml")
+    });
+    note_names.truncate(MAX_SHEETS_OR_SLIDES);
+
     let mut out = Vec::new();
-    for name in slide_names {
-        if let Ok(entry) = archive.by_name(&name) {
-            let text = parse_text_nodes(entry.take(MAX_XML_ENTRY_BYTES), "t", &["p", "tr"], &["tc"]);
-            if !text.trim().is_empty() {
-                let short = name
-                    .rsplit('/')
-                    .next()
-                    .unwrap_or(&name)
-                    .trim_end_matches(".xml");
-                out.push((format!("PowerPoint({short})"), text));
+    for (prefix, list) in [("PowerPoint", slide_names), ("PowerPoint노트", note_names)] {
+        for name in list {
+            if let Ok(entry) = archive.by_name(&name) {
+                let text = parse_text_nodes(entry.take(MAX_XML_ENTRY_BYTES), "t", &["p", "tr"], &["tc"]);
+                if !text.trim().is_empty() {
+                    let short = name
+                        .rsplit('/')
+                        .next()
+                        .unwrap_or(&name)
+                        .trim_end_matches(".xml");
+                    out.push((format!("{prefix}({short})"), text));
+                }
             }
         }
     }
@@ -272,6 +293,19 @@ fn parse_text_nodes<R: Read>(
                 let local = local_name(qname.as_ref());
                 if local == text_tag {
                     in_text = true;
+                } else if local == "tab" && !out.ends_with('\t') && !out.ends_with('\n') {
+                    out.push('\t');
+                } else if matches!(local, "br" | "lineBreak" | "cr") && !out.ends_with('\n') {
+                    out.push('\n');
+                }
+            }
+            Ok(Event::Empty(e)) => {
+                let qname = e.name();
+                let local = local_name(qname.as_ref());
+                if local == "tab" && !out.ends_with('\t') && !out.ends_with('\n') {
+                    out.push('\t');
+                } else if matches!(local, "br" | "lineBreak" | "cr") && !out.ends_with('\n') {
+                    out.push('\n');
                 }
             }
             Ok(Event::End(e)) => {

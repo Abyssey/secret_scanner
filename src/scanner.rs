@@ -1,13 +1,13 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
-use std::time::{Instant, UNIX_EPOCH};
+use std::sync::{Arc, Mutex, RwLock, mpsc};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
-use ignore::WalkBuilder;
+use ignore::{ParallelVisitor, ParallelVisitorBuilder, WalkBuilder, WalkState};
 use rayon::prelude::*;
 use zeroize::Zeroizing;
 
-use crate::extractors::extract_and_scan_file;
+use crate::extractors::{extract_and_scan_file, file_ext_lower, should_skip_content_open};
 use crate::model::{Finding, ScanPreset, ScanRequest, ScanSnapshot, ScanStatus, Severity};
 use crate::rules::RuleEngine;
 use crate::targets::{
@@ -191,6 +191,122 @@ fn normalize_custom_keywords(raw: &[String]) -> Vec<String> {
     out
 }
 
+struct ScanWalkBuilder<'a> {
+    tx: mpsc::SyncSender<Vec<PathBuf>>,
+    rules: &'a RuleEngine,
+    include_encrypted: bool,
+    include_test_files: bool,
+    cancel_flag: &'a AtomicBool,
+    scanned_files: &'a AtomicUsize,
+    skipped_files: &'a AtomicUsize,
+    current_path_holder: &'a Mutex<String>,
+    live_state: Option<&'a Arc<RwLock<ScanSnapshot>>>,
+    seq_guard: Option<(&'a Arc<AtomicU64>, u64)>,
+    started: &'a Instant,
+    findings_acc: &'a Mutex<Vec<Finding>>,
+    publish_gate: &'a Mutex<(Instant, usize)>,
+}
+
+impl<'s> ParallelVisitorBuilder<'s> for ScanWalkBuilder<'s> {
+    fn build(&mut self) -> Box<dyn ParallelVisitor + 's> {
+        Box::new(ScanWalkVisitor {
+            tx: self.tx.clone(),
+            batch: Vec::with_capacity(32),
+            fast_tick: 0,
+            rules: self.rules,
+            include_encrypted: self.include_encrypted,
+            include_test_files: self.include_test_files,
+            cancel_flag: self.cancel_flag,
+            scanned_files: self.scanned_files,
+            skipped_files: self.skipped_files,
+            current_path_holder: self.current_path_holder,
+            live_state: self.live_state,
+            seq_guard: self.seq_guard,
+            started: self.started,
+            findings_acc: self.findings_acc,
+            publish_gate: self.publish_gate,
+        })
+    }
+}
+
+struct ScanWalkVisitor<'a> {
+    tx: mpsc::SyncSender<Vec<PathBuf>>,
+    batch: Vec<PathBuf>,
+    fast_tick: usize,
+    rules: &'a RuleEngine,
+    include_encrypted: bool,
+    include_test_files: bool,
+    cancel_flag: &'a AtomicBool,
+    scanned_files: &'a AtomicUsize,
+    skipped_files: &'a AtomicUsize,
+    current_path_holder: &'a Mutex<String>,
+    live_state: Option<&'a Arc<RwLock<ScanSnapshot>>>,
+    seq_guard: Option<(&'a Arc<AtomicU64>, u64)>,
+    started: &'a Instant,
+    findings_acc: &'a Mutex<Vec<Finding>>,
+    publish_gate: &'a Mutex<(Instant, usize)>,
+}
+
+impl ParallelVisitor for ScanWalkVisitor<'_> {
+    fn visit(&mut self, entry: Result<ignore::DirEntry, ignore::Error>) -> WalkState {
+        if self.cancel_flag.load(Ordering::Relaxed) {
+            return WalkState::Quit;
+        }
+        let Ok(ent) = entry else {
+            self.skipped_files.fetch_add(1, Ordering::Relaxed);
+            return WalkState::Continue;
+        };
+        if ent.file_type().is_some_and(|ft| ft.is_file()) {
+            let path = ent.path();
+            if !self.include_test_files && is_test_source_file(path) {
+                self.skipped_files.fetch_add(1, Ordering::Relaxed);
+                return WalkState::Continue;
+            }
+            let ext = file_ext_lower(path);
+            if should_skip_content_open(path, &ext, self.include_encrypted)
+                && self.rules.scan_filename(path).is_none()
+            {
+                self.scanned_files.fetch_add(1, Ordering::Relaxed);
+                self.fast_tick += 1;
+                if self.fast_tick >= 128 {
+                    self.fast_tick = 0;
+                    if let Ok(mut cur) = self.current_path_holder.try_lock() {
+                        *cur = clean_display_path(path);
+                    }
+                    maybe_publish_progress(
+                        self.live_state,
+                        self.seq_guard,
+                        self.started,
+                        self.scanned_files,
+                        self.skipped_files,
+                        self.current_path_holder,
+                        self.findings_acc,
+                        self.publish_gate,
+                    );
+                }
+                return WalkState::Continue;
+            }
+            self.batch.push(ent.into_path());
+            if self.batch.len() >= 32 {
+                let send_batch = std::mem::replace(&mut self.batch, Vec::with_capacity(32));
+                if self.tx.send(send_batch).is_err() {
+                    return WalkState::Quit;
+                }
+            }
+        }
+        WalkState::Continue
+    }
+}
+
+impl Drop for ScanWalkVisitor<'_> {
+    fn drop(&mut self) {
+        if !self.batch.is_empty() && !self.cancel_flag.load(Ordering::Relaxed) {
+            let leftover = std::mem::take(&mut self.batch);
+            let _ = self.tx.send(leftover);
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn execute_scan(
     roots: &[PathBuf],
@@ -208,14 +324,15 @@ fn execute_scan(
     let next_id = AtomicUsize::new(1);
     let findings_acc: Mutex<Vec<Finding>> = Mutex::new(Vec::new());
     let current_path_holder: Mutex<String> = Mutex::new(String::new());
+    let publish_gate: Mutex<(Instant, usize)> = Mutex::new((started, 0));
 
-    let mut batch: Vec<PathBuf> = Vec::with_capacity(256);
-
-    for root in roots {
-        if cancel_flag.load(Ordering::Relaxed) {
-            break;
+    if !roots.is_empty() && !cancel_flag.load(Ordering::Relaxed) {
+        let walk_threads = std::thread::available_parallelism().map_or(4, |n| n.get().clamp(2, 6));
+        let mut builder = WalkBuilder::new(&roots[0]);
+        for root in &roots[1..] {
+            builder.add(root);
         }
-        let walker = WalkBuilder::new(root)
+        builder
             .hidden(false)
             .git_ignore(false)
             .git_global(false)
@@ -223,25 +340,29 @@ fn execute_scan(
             .ignore(false)
             .parents(false)
             .follow_links(false)
+            .threads(walk_threads)
             .filter_entry(|entry| {
                 if entry.depth() > 0 && entry.file_type().is_some_and(|ft| ft.is_dir()) {
                     return !should_skip_dir(entry.path());
                 }
                 true
-            })
-            .build();
+            });
 
-        for dent in walker {
-            if cancel_flag.load(Ordering::Relaxed) {
-                break;
-            }
-            let Ok(entry) = dent else {
-                skipped_files.fetch_add(1, Ordering::Relaxed);
-                continue;
-            };
-            if entry.file_type().is_some_and(|ft| ft.is_file()) {
-                batch.push(entry.into_path());
-                if batch.len() >= 256 {
+        std::thread::scope(|s| {
+            let (tx, rx) = mpsc::sync_channel::<Vec<PathBuf>>(64);
+            let scanned_ref = &scanned_files;
+            let skipped_ref = &skipped_files;
+            let next_id_ref = &next_id;
+            let findings_ref = &findings_acc;
+            let path_ref = &current_path_holder;
+            let gate_ref = &publish_gate;
+            let started_ref = &started;
+
+            s.spawn(move || {
+                rx.into_iter().par_bridge().for_each(|batch| {
+                    if cancel_flag.load(Ordering::Relaxed) {
+                        return;
+                    }
                     process_batch(
                         &batch,
                         rules,
@@ -249,41 +370,42 @@ fn execute_scan(
                         custom_keywords,
                         include_test_files,
                         cancel_flag,
-                        &scanned_files,
-                        &skipped_files,
-                        &next_id,
-                        &findings_acc,
-                        &current_path_holder,
+                        scanned_ref,
+                        skipped_ref,
+                        next_id_ref,
+                        findings_ref,
+                        path_ref,
                     );
-                    batch.clear();
-                    publish_progress(
+                    maybe_publish_progress(
                         live_state,
                         seq_guard,
-                        &started,
-                        &scanned_files,
-                        &skipped_files,
-                        &current_path_holder,
-                        &findings_acc,
+                        started_ref,
+                        scanned_ref,
+                        skipped_ref,
+                        path_ref,
+                        findings_ref,
+                        gate_ref,
                     );
-                }
-            }
-        }
-    }
+                });
+            });
 
-    if !batch.is_empty() && !cancel_flag.load(Ordering::Relaxed) {
-        process_batch(
-            &batch,
-            rules,
-            include_encrypted,
-            custom_keywords,
-            include_test_files,
-            cancel_flag,
-            &scanned_files,
-            &skipped_files,
-            &next_id,
-            &findings_acc,
-            &current_path_holder,
-        );
+            let mut visit_builder = ScanWalkBuilder {
+                tx,
+                rules,
+                include_encrypted,
+                include_test_files,
+                cancel_flag,
+                scanned_files: &scanned_files,
+                skipped_files: &skipped_files,
+                current_path_holder: &current_path_holder,
+                live_state,
+                seq_guard,
+                started: &started,
+                findings_acc: &findings_acc,
+                publish_gate: &publish_gate,
+            };
+            builder.build_parallel().visit(&mut visit_builder);
+        });
     }
 
     let mut final_findings = findings_acc.into_inner().unwrap_or_default();
@@ -324,7 +446,7 @@ fn process_batch(
     current_path_holder: &Mutex<String>,
 ) {
     if let Some(last) = batch.last()
-        && let Ok(mut cur) = current_path_holder.lock()
+        && let Ok(mut cur) = current_path_holder.try_lock()
     {
         *cur = clean_display_path(last);
     }
@@ -333,10 +455,6 @@ fn process_batch(
         .par_iter()
         .flat_map(|path| {
             if cancel_flag.load(Ordering::Relaxed) {
-                return Vec::new();
-            }
-            if !include_test_files && is_test_source_file(path) {
-                skipped_files.fetch_add(1, Ordering::Relaxed);
                 return Vec::new();
             }
             let Ok(meta) = std::fs::symlink_metadata(path) else {
@@ -405,7 +523,8 @@ fn process_batch(
     }
 }
 
-fn publish_progress(
+#[allow(clippy::too_many_arguments)]
+fn maybe_publish_progress(
     live_state: Option<&Arc<RwLock<ScanSnapshot>>>,
     seq_guard: Option<(&Arc<AtomicU64>, u64)>,
     started: &Instant,
@@ -413,6 +532,7 @@ fn publish_progress(
     skipped_files: &AtomicUsize,
     current_path_holder: &Mutex<String>,
     findings_acc: &Mutex<Vec<Finding>>,
+    publish_gate: &Mutex<(Instant, usize)>,
 ) {
     let Some(state) = live_state else {
         return;
@@ -422,16 +542,27 @@ fn publish_progress(
     {
         return;
     }
+    let Ok(mut gate) = publish_gate.try_lock() else {
+        return;
+    };
+    if gate.0.elapsed() < Duration::from_millis(120) {
+        return;
+    }
+    gate.0 = Instant::now();
+
     let Ok(mut guard) = state.write() else {
         return;
     };
     guard.scanned_files = scanned_files.load(Ordering::Relaxed);
     guard.skipped_files = skipped_files.load(Ordering::Relaxed);
     guard.elapsed_ms = started.elapsed().as_millis() as u64;
-    if let Ok(cur) = current_path_holder.lock() {
+    if let Ok(cur) = current_path_holder.try_lock() {
         guard.current_path = cur.clone();
     }
-    if let Ok(acc) = findings_acc.lock() {
+    if let Ok(acc) = findings_acc.lock()
+        && acc.len() != gate.1
+    {
+        gate.1 = acc.len();
         let mut partial = acc.clone();
         sort_findings(&mut partial);
         guard.findings = partial;
@@ -439,22 +570,21 @@ fn publish_progress(
 }
 
 fn sort_findings(findings: &mut [Finding]) {
-    findings.sort_by(|a, b| {
-        let a_info = a.severity == Severity::Info;
-        let b_info = b.severity == Severity::Info;
-        a_info
-            .cmp(&b_info)
-            .then_with(|| {
-                if a_info && b_info {
-                    b.modified_epoch.cmp(&a.modified_epoch)
-                } else {
-                    document_priority_tier(Path::new(&b.path), b.category)
-                        .cmp(&document_priority_tier(Path::new(&a.path), a.category))
-                        .then_with(|| b.severity.rank().cmp(&a.severity.rank()))
-                        .then_with(|| b.modified_epoch.cmp(&a.modified_epoch))
-                }
-            })
-            .then_with(|| a.path.cmp(&b.path))
-            .then_with(|| a.id.cmp(&b.id))
+    findings.sort_by_cached_key(|f| {
+        let is_info = f.severity == Severity::Info;
+        let tier = if is_info {
+            0u8
+        } else {
+            document_priority_tier(Path::new(&f.path), f.category)
+        };
+        let sev = if is_info { 0u8 } else { f.severity.rank() };
+        (
+            is_info,
+            std::cmp::Reverse(tier),
+            std::cmp::Reverse(sev),
+            std::cmp::Reverse(f.modified_epoch),
+            f.path.clone(),
+            f.id.clone(),
+        )
     });
 }

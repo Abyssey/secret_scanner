@@ -9,11 +9,30 @@ use crate::filters::{
     is_sequential_string, is_templated_secret,
 };
 use crate::model::{FindingCategory, RawFinding, Severity};
-use crate::security::{mask_context_line, mask_secret};
+use crate::security::{mask_context_line, mask_context_line_with_spans, mask_secret};
 use crate::targets::is_manual_memo_priority_dir;
+
+const B_AWS: u32 = 1 << 0;
+const B_GITHUB: u32 = 1 << 1;
+const B_VENDOR: u32 = 1 << 2;
+const B_STRUCT: u32 = 1 << 3;
+const B_EN: u32 = 1 << 4;
+const B_KO: u32 = 1 << 5;
+
+struct LineHit {
+    severity: Severity,
+    category: FindingCategory,
+    rule_id: &'static str,
+    rule_name: &'static str,
+    location_kind: &'static str,
+    remediation_hint: &'static str,
+    val_start: usize,
+    val_end: usize,
+}
 
 pub struct RuleEngine {
     prefilter: AhoCorasick,
+    prefilter_masks: Vec<u32>,
     aws_access_key: Regex,
     aws_secret_key: Regex,
     github_classic: Regex,
@@ -23,6 +42,7 @@ pub struct RuleEngine {
     openai_key: Regex,
     anthropic_key: Regex,
     google_api_key: Regex,
+    google_oauth_secret: Regex,
     hf_token: Regex,
     npm_token: Regex,
     stripe_live_key: Regex,
@@ -41,6 +61,7 @@ pub struct RuleEngine {
     vault_token: Regex,
     linear_api_key: Regex,
     notion_token: Regex,
+    notion_legacy_token: Regex,
     groq_api_key: Regex,
     perplexity_api_key: Regex,
     xai_api_key: Regex,
@@ -58,6 +79,7 @@ pub struct RuleEngine {
     memo_ipv4: Regex,
     memo_email: Regex,
     memo_account: Regex,
+    memo_id_assign: Regex,
     memo_service_en: Regex,
     memo_service_ko: AhoCorasick,
     uuid_re: Regex,
@@ -72,70 +94,92 @@ impl Default for RuleEngine {
 
 impl RuleEngine {
     pub fn new() -> Self {
-        let keywords = [
-            "akia",
-            "asia",
-            "agpa",
-            "aida",
-            "aroa",
-            "aipa",
-            "anpa",
-            "anva",
-            "aws_secret",
-            "aws-secret",
-            "ghp_",
-            "gho_",
-            "ghu_",
-            "ghs_",
-            "ghr_",
-            "github_pat_",
-            "glpat-",
-            "xox",
-            "sk-",
-            "_live_",
-            "sg.",
-            ":aa",
-            "webhooks/",
-            "pypi-",
-            "dckr_pat_",
-            "sbp_",
-            "dapi",
-            "live_sk_",
-            "aiza",
-            "hf_",
-            "npm_",
-            "_authtoken",
-            "hvs.",
-            "lin_api_",
-            "ntn_",
-            "gsk_",
-            "pplx-",
-            "xai-",
-            "privatekey",
-            "-----begin",
-            "putty-user-key-file",
-            "service_account",
-            "accountkey=",
-            "://",
-            "eyj",
-            "password",
-            "passwd",
-            "pwd",
-            "db_pass",
-            "secret_key",
-            "client_secret",
-            "api_key",
-            "access_key",
-            "auth_token",
-            "private_token",
-            "<pass",
-            "비밀번호",
-            "패스워드",
-            "비번",
-            "암호",
-            "pw",
-            "p/w",
+        let keyword_specs: &[(&str, u32)] = &[
+            ("akia", B_AWS),
+            ("asia", B_AWS),
+            ("agpa", B_AWS),
+            ("aida", B_AWS),
+            ("aroa", B_AWS),
+            ("aipa", B_AWS),
+            ("anpa", B_AWS),
+            ("anva", B_AWS),
+            ("aws_secret", B_AWS | B_EN),
+            ("aws-secret", B_AWS | B_EN),
+            ("awssecret", B_AWS | B_EN),
+            ("ghp_", B_GITHUB),
+            ("gho_", B_GITHUB),
+            ("ghu_", B_GITHUB),
+            ("ghs_", B_GITHUB),
+            ("ghr_", B_GITHUB),
+            ("github_pat_", B_GITHUB),
+            ("glpat-", B_VENDOR),
+            ("xox", B_VENDOR),
+            ("sk-", B_VENDOR),
+            ("sk_live_", B_VENDOR),
+            ("rk_live_", B_VENDOR),
+            ("sg.", B_VENDOR),
+            (":aa", B_VENDOR),
+            ("pypi-", B_VENDOR),
+            ("dckr_pat_", B_VENDOR),
+            ("sbp_", B_VENDOR),
+            ("dapi", B_VENDOR),
+            ("live_sk_", B_VENDOR),
+            ("aiza", B_VENDOR),
+            ("hf_", B_VENDOR),
+            ("npm_", B_VENDOR),
+            ("hvs.", B_VENDOR),
+            ("lin_api_", B_VENDOR),
+            ("ntn_", B_VENDOR),
+            ("secret_", B_VENDOR | B_EN),
+            ("gocspx-", B_VENDOR),
+            ("gsk_", B_VENDOR),
+            ("pplx-", B_VENDOR),
+            ("xai-", B_VENDOR),
+            ("webhooks/", B_STRUCT),
+            ("_authtoken", B_STRUCT | B_EN),
+            ("-----begin", B_STRUCT),
+            ("putty-user-key-file", B_STRUCT),
+            ("accountkey=", B_STRUCT | B_EN),
+            ("://", B_STRUCT),
+            ("<pass", B_STRUCT),
+            ("eyj", B_STRUCT),
+            ("password", B_EN | B_STRUCT),
+            ("passwd", B_EN),
+            ("pwd", B_EN),
+            ("_pass", B_EN),
+            ("-pass", B_EN),
+            ("dbpass", B_EN),
+            ("passphrase", B_EN),
+            ("secret", B_EN),
+            ("token", B_EN),
+            ("api_key", B_EN),
+            ("apikey", B_EN),
+            ("access_key", B_EN),
+            ("accesskey", B_EN),
+            ("private_key", B_EN),
+            ("privatekey", B_EN | B_STRUCT),
+            ("master_key", B_EN),
+            ("masterkey", B_EN),
+            ("encryption_key", B_EN),
+            ("encryptionkey", B_EN),
+            ("signing_key", B_EN),
+            ("signingkey", B_EN),
+            ("service_role_key", B_EN),
+            ("service_key", B_EN),
+            ("auth_key", B_EN),
+            ("비밀번호", B_KO),
+            ("패스워드", B_KO),
+            ("비번", B_KO),
+            ("암호", B_KO),
+            ("패스", B_KO),
+            ("인증키", B_KO),
+            ("접속키", B_KO),
+            ("시크릿", B_KO),
+            ("pw", B_KO),
+            ("p/w", B_KO),
         ];
+        let keywords: Vec<&str> = keyword_specs.iter().map(|(k, _)| *k).collect();
+        let prefilter_masks: Vec<u32> = keyword_specs.iter().map(|(_, m)| *m).collect();
         let prefilter = AhoCorasick::builder()
             .ascii_case_insensitive(true)
             .build(keywords)
@@ -143,12 +187,13 @@ impl RuleEngine {
 
         Self {
             prefilter,
+            prefilter_masks,
             aws_access_key: Regex::new(
                 r"\b((?:AKIA|ASIA|AGPA|AIDA|AROA|AIPA|ANPA|ANVA)[0-9A-Z]{16})\b",
             )
             .unwrap(),
             aws_secret_key: Regex::new(
-                r#"(?i)(?:aws[_-]?secret[_-]?(?:access[_-]?)?key)\s*[:=]\s*["']?([A-Za-z0-9/+=]{40})["']?"#,
+                r#"(?i)(?:aws[_-]?secret[_-]?(?:access[_-]?)?key)["']?\s*[:=]\s*["']?([A-Za-z0-9/+=]{40})(?:["'\s,;]|$)"#,
             )
             .unwrap(),
             github_classic: Regex::new(r"\b(gh[pousr]_[A-Za-z0-9]{36})\b").unwrap(),
@@ -162,8 +207,12 @@ impl RuleEngine {
                 r"\b(sk-(?:proj|svcacct|admin)-[A-Za-z0-9_\-]{32,}|sk-[A-Za-z0-9]{20}T3BlbkFJ[A-Za-z0-9]{20}|sk-[A-Za-z0-9]{48})\b",
             )
             .unwrap(),
-            anthropic_key: Regex::new(r"\b(sk-ant-api[0-9]{2}-[A-Za-z0-9_\-]{40,})\b").unwrap(),
+            anthropic_key: Regex::new(
+                r"\b(sk-ant-(?:api|admin|oat|ort)[0-9]{2}-[A-Za-z0-9_\-]{40,})\b",
+            )
+            .unwrap(),
             google_api_key: Regex::new(r"\b(AIza[0-9A-Za-z_\-]{35})\b").unwrap(),
+            google_oauth_secret: Regex::new(r"\b(GOCSPX-[A-Za-z0-9_\-]{28})\b").unwrap(),
             hf_token: Regex::new(r"\b(hf_[A-Za-z0-9]{30,})\b").unwrap(),
             npm_token: Regex::new(r"\b(npm_[A-Za-z0-9]{36})\b").unwrap(),
             stripe_live_key: Regex::new(r"\b((?:sk|rk)_live_[0-9A-Za-z]{24,})\b").unwrap(),
@@ -195,12 +244,13 @@ impl RuleEngine {
             vault_token: Regex::new(r"\b(hvs\.[A-Za-z0-9_\-]{24,})\b").unwrap(),
             linear_api_key: Regex::new(r"\b(lin_api_[A-Za-z0-9]{40})\b").unwrap(),
             notion_token: Regex::new(r"\b(ntn_[A-Za-z0-9]{40,})\b").unwrap(),
+            notion_legacy_token: Regex::new(r"\b(secret_[A-Za-z0-9]{43})\b").unwrap(),
             groq_api_key: Regex::new(r"\b(gsk_[A-Za-z0-9]{48,})\b").unwrap(),
             perplexity_api_key: Regex::new(r"\b(pplx-[A-Za-z0-9]{48})\b").unwrap(),
             xai_api_key: Regex::new(r"\b(xai-[A-Za-z0-9]{60,})\b").unwrap(),
             azure_account_key: Regex::new(r"(?i)AccountKey=([A-Za-z0-9+/=]{40,})").unwrap(),
             db_uri: Regex::new(
-                r#"(?i)\b(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|redis|rediss|amqps?|mssql|oracle|jdbc:[a-z0-9]+)://([^\s:/@'"]+):([^\s/@'"]{3,})@([^\s/'"]+)"#,
+                r#"(?i)\b(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|redis|rediss|amqps?|mssql|oracle|jdbc:[a-z0-9]+)://([^\s:/@'"]*):([^\s/@'"]{3,})@([^\s/'"]+)"#,
             )
             .unwrap(),
             http_basic_auth_url: Regex::new(
@@ -212,11 +262,11 @@ impl RuleEngine {
             )
             .unwrap(),
             generic_en_assign: Regex::new(
-                r#"(?i)(?:^|[\s"'(\[{,;])(?:password|passwd|pwd|db_pass(?:word)?|secret_key|client_secret|api_key|access_key|auth_token|private_token)\s*[:=]\s*(["']?)([^\s"'#,;]{6,})["']?"#,
+                r#"(?i)(?:^|[\s"'(\[{,;])((?:(?:[A-Za-z0-9.\-]*[_.\-])?(?:password|passwd|pwd|passphrase)|[A-Za-z0-9.\-]+[_.\-]pass|(?:[A-Za-z0-9.\-]*[_.\-])?(?:secret|secret_?key|client_?secret|app_?secret|jwt_?secret|session_?secret|auth_?secret|webhook_?secret|signing_?secret|cookie_?secret|api_?key|access_?key|private_?key|master_?key|encryption_?key|signing_?key|service_?role_?key|service_?key|auth_?key|(?:auth|oauth|access|refresh|api|bot|bearer|private|session|webhook|signing|vault|pat|npm|github|gitlab|slack|vercel|cloudflare|supabase|sentry)_?token|token)|(?-i:[a-z][A-Za-z0-9]{0,32}(?:Password|Passwd|Pwd|Passphrase|SecretKey|ClientSecret|ApiKey|AccessKey|PrivateKey|EncryptionKey|MasterKey|SigningKey|AuthKey|AuthToken|AccessToken|RefreshToken|ApiToken|PrivateToken|BotToken|BearerToken|Secret))))(?:\\?["'])?\s*[:=]\s*(?:\\?(["']))?([^\s"'#,;}\]]{6,})["']?"#,
             )
             .unwrap(),
             generic_ko_assign: Regex::new(
-                r#"(?:(?:비밀번호|패스워드|비번|초기비번|관리자비번|접속암호|접속비번|암호)(?:\s*[:=\-|]\s*|(?:은|는)?\s+)|(?:^|[^A-Za-z0-9])[Pp]/?[Ww](?:\s*[:=|]\s*|\s+-\s+|\s+))["']?([^\s"',;|`·()\[\]{}]{4,})["']?"#,
+                r#"(?:(?:비밀번호|패스워드|비번|초기비번|관리자비번|접속암호|접속비번|암호|(?:^|[\s,/|(\[-])(?:패스|인증키|접속키|시크릿키?))(?:\([^)\r\n]{1,16}\))?(?:\s*[:=\-|]\s*|(?:은|는)?\s+)|(?:^|[^A-Za-z0-9])[Pp]/?[Ww](?:\([^)\r\n]{1,16}\))?(?:\s*[:=|]\s*|\s+-\s+|\s+))["'(\[]?([^\s"',;|`·()\[\]{}]{4,})["')\]]?"#,
             )
             .unwrap(),
             xshell_pass: Regex::new(r"(?i)^Password=([^\r\n]{4,})").unwrap(),
@@ -230,7 +280,7 @@ impl RuleEngine {
             )
             .unwrap(),
             table_password_hdr: Regex::new(
-                r"(?i)(?:비밀번호|패스워드|비번|\b(?:p/w|pw|password)\b)",
+                r"(?i)(?:비밀번호|패스워드|비번|초기비번|접속암호|접속비번|접속키|인증키|(?:\A|[\s|/])암호(?:\z|[\s|/])|\b(?:p/w|pw|password|passwd|pwd)\b)",
             )
             .unwrap(),
             memo_ipv4: Regex::new(
@@ -245,6 +295,7 @@ impl RuleEngine {
                 r"(?i)(?:^|[\s,/|])(?:root|admin|administrator|sa|sys|oracle|postgres|mysql|ubuntu|ec2-user|관리자|계정|어드민)(?:$|[\s:/|,=])",
             )
             .unwrap(),
+            memo_id_assign: Regex::new(r"(?i)\b(?:id|user(?:name)?|login)\s*[:=]").unwrap(),
             memo_service_en: Regex::new(
                 r"(?i)\b(?:erp|vpn|gw|jira|confluence|notion|slack|gitlab|github|jenkins|wiki|nas|rdp|ssh|ftp|sftp|wifi|wi-fi|was|aws|gcp|azure|portal|intranet|webmail|login)\b",
             )
@@ -284,6 +335,10 @@ impl RuleEngine {
                     "구글",
                     "아이디",
                     "로그인",
+                    "비밀번호",
+                    "패스워드",
+                    "비번",
+                    "암호",
                 ])
                 .expect("valid Korean workplace service keywords"),
             uuid_re: Regex::new(
@@ -306,15 +361,16 @@ impl RuleEngine {
             .and_then(|e| e.to_str())
             .map(|e| e.to_ascii_lowercase())
             .unwrap_or_default();
-        let norm_path = path.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
 
         // 1. .env* files (skip safe example templates)
-        if (lower == ".env" || lower.starts_with(".env."))
-            && !matches!(
-                lower.as_str(),
-                ".env.example" | ".env.sample" | ".env.template" | ".env.dist" | ".env.schema"
-            )
-        {
+        let is_env_name = (lower == ".env"
+            || lower == ".envrc"
+            || lower.starts_with(".env.")
+            || lower.starts_with(".env_")
+            || lower.starts_with(".env-")
+            || ext == "env")
+            && !is_safe_env_template(&lower);
+        if is_env_name {
             return Some(RawFinding {
                 severity: Severity::High,
                 category: FindingCategory::CredentialFile,
@@ -326,52 +382,60 @@ impl RuleEngine {
             });
         }
 
-        // 2. Credential config files
-        let is_extension_or_dep =
-            norm_path.contains("/extensions/") || norm_path.contains("/node_modules/");
-        if !is_extension_or_dep
-            && (matches!(
-                lower.as_str(),
-                ".npmrc"
-                    | ".pypirc"
-                    | ".netrc"
-                    | "_netrc"
-                    | ".pgpass"
-                    | "pgpass.conf"
-                    | ".my.cnf"
-                    | ".vault-token"
-                    | ".git-credentials"
-                    | "settings-security.xml"
-                    | "terraform.tfvars"
-                    | "credentials.tfrc.json"
-                    | "rclone.conf"
-                    | ".s3cfg"
-                    | ".boto"
-                    | ".dockercfg"
-                    | "ngrok.yml"
-                    | "application_default_credentials.json"
-                    | "secrets.yml"
-                    | "secrets.yaml"
-                    | "secrets.json"
-                    | "kubeconfig"
-            ) || norm_path.ends_with("/.aws/credentials")
+        // 2. Credential config files (avoid allocating norm_path unless filename is a candidate)
+        let is_exact_cred_file = matches!(
+            lower.as_str(),
+            ".npmrc"
+                | ".pypirc"
+                | ".netrc"
+                | "_netrc"
+                | ".pgpass"
+                | "pgpass.conf"
+                | ".my.cnf"
+                | ".vault-token"
+                | ".git-credentials"
+                | "settings-security.xml"
+                | "terraform.tfvars"
+                | "credentials.tfrc.json"
+                | "rclone.conf"
+                | ".s3cfg"
+                | ".boto"
+                | ".dockercfg"
+                | "ngrok.yml"
+                | "application_default_credentials.json"
+                | "secrets.yml"
+                | "secrets.yaml"
+                | "secrets.json"
+                | "kubeconfig"
+        );
+        let is_path_cred_candidate = matches!(
+            lower.as_str(),
+            "credentials" | "credentials.toml" | "config" | "hosts.yml" | "auth.json" | ".credentials.json"
+        );
+        if is_exact_cred_file || is_path_cred_candidate {
+            let norm_path = path.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
+            let is_extension_or_dep =
+                norm_path.contains("/extensions/") || norm_path.contains("/node_modules/");
+            let path_matched = norm_path.ends_with("/.aws/credentials")
                 || norm_path.ends_with("/.kube/config")
                 || norm_path.ends_with("/gh/hosts.yml")
                 || norm_path.ends_with("/github cli/hosts.yml")
                 || norm_path.ends_with("/.cargo/credentials")
                 || norm_path.ends_with("/.cargo/credentials.toml")
                 || norm_path.ends_with("/.composer/auth.json")
-                || norm_path.ends_with("/.gem/credentials"))
-        {
-            return Some(RawFinding {
-                severity: Severity::High,
-                category: FindingCategory::CredentialFile,
-                rule_id: "file.credential_config",
-                rule_name: "CLI·클라우드·DB 자격증명 설정 파일",
-                location: "파일명".to_string(),
-                masked_match: name.into_owned(),
-                remediation_hint: "저장된 액세스 키/토큰/DB 비밀번호를 재발급하고 불필요한 평문 자격증명 파일을 정리하세요.".to_string(),
-            });
+                || norm_path.ends_with("/.gem/credentials")
+                || norm_path.ends_with("/.claude/.credentials.json");
+            if !is_extension_or_dep && (is_exact_cred_file || path_matched) {
+                return Some(RawFinding {
+                    severity: Severity::High,
+                    category: FindingCategory::CredentialFile,
+                    rule_id: "file.credential_config",
+                    rule_name: "CLI·클라우드·DB 자격증명 설정 파일",
+                    location: "파일명".to_string(),
+                    masked_match: name.into_owned(),
+                    remediation_hint: "저장된 액세스 키/토큰/DB 비밀번호를 재발급하고 불필요한 평문 자격증명 파일을 정리하세요.".to_string(),
+                });
+            }
         }
 
         // 3. Private keys & certificates (skip .pub public keys and CA bundles)
@@ -456,12 +520,7 @@ impl RuleEngine {
                     | "ods"
                     | "rtf"
             );
-        let is_hidden_app_config_dir = norm_path.contains("/.config/")
-            || norm_path.contains("/.local/")
-            || norm_path.contains("/.cache/")
-            || norm_path.contains("/appdata/")
-            || norm_path.contains("/library/application support/");
-        if is_doc_or_archive && !is_hidden_app_config_dir {
+        if is_doc_or_archive {
             let suspicious_name_tokens = [
                 "비밀번호",
                 "패스워드",
@@ -479,15 +538,23 @@ impl RuleEngine {
                 "account_list",
             ];
             if suspicious_name_tokens.iter().any(|tok| lower.contains(tok)) {
-                return Some(RawFinding {
-                    severity: Severity::High,
-                    category: FindingCategory::PasswordDocument,
-                    rule_id: "file.password_filename",
-                    rule_name: "비밀번호·계정 정보 의심 파일명",
-                    location: "파일명".to_string(),
-                    masked_match: name.into_owned(),
-                    remediation_hint: "파일 내 기록된 비밀번호를 변경한 뒤 보안 공지에 따라 PC에서 영구 삭제하세요.".to_string(),
-                });
+                let norm_path = path.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
+                let is_hidden_app_config_dir = norm_path.contains("/.config/")
+                    || norm_path.contains("/.local/")
+                    || norm_path.contains("/.cache/")
+                    || norm_path.contains("/appdata/")
+                    || norm_path.contains("/library/application support/");
+                if !is_hidden_app_config_dir {
+                    return Some(RawFinding {
+                        severity: Severity::High,
+                        category: FindingCategory::PasswordDocument,
+                        rule_id: "file.password_filename",
+                        rule_name: "비밀번호·계정 정보 의심 파일명",
+                        location: "파일명".to_string(),
+                        masked_match: name.into_owned(),
+                        remediation_hint: "파일 내 기록된 비밀번호를 변경한 뒤 보안 공지에 따라 PC에서 영구 삭제하세요.".to_string(),
+                    });
+                }
             }
         }
 
@@ -542,61 +609,19 @@ impl RuleEngine {
             });
         }
 
-        let lines: Vec<&str> = text.lines().collect();
-        let mut matched_lines: Vec<bool> = vec![false; lines.len()];
-
-        for (idx, line) in lines.iter().enumerate() {
-            if findings.len() >= 64 {
-                break;
-            }
-            let line_no = idx + 1;
-            let trimmed = line.trim();
-            if trimmed.is_empty() || trimmed.len() > 8192 {
-                continue;
-            }
-
-            if self.prefilter.is_match(line) {
-                let before = findings.len();
-                self.match_high_confidence_line(
-                    path,
-                    &lines,
-                    idx,
-                    line,
-                    line_no,
-                    section_label,
-                    is_shell_history,
-                    is_remote_tool,
-                    &ext,
-                    &mut findings,
-                );
-                if findings.len() > before {
-                    matched_lines[idx] = true;
-                }
-            }
-        }
-
-        // Stage 3A: Tabular / multi-line header context ("아이디 / 비밀번호" table in docs/sheets/memos)
-        if findings.len() < 64 && is_tabular_document_ext(&ext, section_label) {
-            self.scan_tabular_headers(
-                &lines,
-                section_label,
-                &file_name_lower,
-                &matched_lines,
-                &mut findings,
-            );
-        }
-
-        // Stage 3B (Layers A–D): Contextless / unlabeled small memo & compact document detection
+        let is_tabular = is_tabular_document_ext(&ext, section_label);
         let path_lower = path.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
         let is_dotfile = file_name_lower.starts_with('.');
+        let is_in_priority_memo_dir = is_manual_memo_priority_dir(path);
         let is_doc_path_md = ext == "md"
-            && (path_lower.contains("/docs/")
-                || path_lower.contains("/.agents/")
+            && (path_lower.contains("/.agents/")
                 || path_lower.contains("/skills/")
-                || path_lower.contains("/archive/")
-                || path_lower.contains("/templates/"));
+                || path_lower.contains("/templates/")
+                || path_lower.contains("/docs/archive/")
+                || (!is_in_priority_memo_dir
+                    && (path_lower.contains("/docs/") || path_lower.contains("/archive/"))));
         let allow_heuristic_layers = !is_dotfile
-            && ext != "log"
+            && !matches!(ext.as_str(), "log" | "xml" | "html" | "htm" | "json" | "jsonl")
             && !is_excluded_doc_filename(&file_name_lower)
             && !is_doc_path_md
             && (ext != "md" || file_size <= 8_192)
@@ -608,14 +633,106 @@ impl RuleEngine {
             || (section_label.is_some() && text.len() <= 32_768))
             && (allow_heuristic_layers || !custom_keywords.is_empty());
 
+        let text_has_prefilter = self.prefilter.is_match(text);
+        if !text_has_prefilter && !is_tabular && !is_compact_memo_surface {
+            return findings;
+        }
+
+        let lines: Vec<&str> = text.lines().collect();
+        let mut matched_lines: Vec<bool> = vec![false; lines.len()];
+
+        if text_has_prefilter {
+            for (idx, line) in lines.iter().enumerate() {
+                if findings.len() >= 64 {
+                    break;
+                }
+                let line_no = idx + 1;
+                let trimmed = line.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+
+                if trimmed.len() > 8192 {
+                    if self.prefilter.is_match(line) {
+                        for (ws, we) in self.extract_long_line_windows(line) {
+                            if findings.len() >= 64 {
+                                break;
+                            }
+                            let window = &line[ws..we];
+                            let mask = self.compute_prefilter_mask(window);
+                            if mask != 0 {
+                                let before = findings.len();
+                                let ctx_slice = [window];
+                                self.match_high_confidence_line(
+                                    path,
+                                    &ctx_slice,
+                                    0,
+                                    window,
+                                    line_no,
+                                    section_label,
+                                    is_shell_history,
+                                    is_remote_tool,
+                                    &ext,
+                                    mask,
+                                    &mut findings,
+                                );
+                                if findings.len() > before {
+                                    matched_lines[idx] = true;
+                                }
+                            }
+                        }
+                    }
+                    continue;
+                }
+
+                let mask = self.compute_prefilter_mask(line);
+                if mask != 0 {
+                    let before = findings.len();
+                    self.match_high_confidence_line(
+                        path,
+                        &lines,
+                        idx,
+                        line,
+                        line_no,
+                        section_label,
+                        is_shell_history,
+                        is_remote_tool,
+                        &ext,
+                        mask,
+                        &mut findings,
+                    );
+                    if findings.len() > before {
+                        matched_lines[idx] = true;
+                    }
+                }
+            }
+        }
+
+        // Stage 3A: Tabular / multi-line header context ("아이디 / 비밀번호" table in docs/sheets/memos)
+        if findings.len() < 64 && is_tabular {
+            self.scan_tabular_headers(
+                &lines,
+                section_label,
+                &file_name_lower,
+                &matched_lines,
+                &mut findings,
+            );
+        }
+
+        // Stage 3B (Layers A–D): Contextless / unlabeled small memo & compact document detection
         if is_compact_memo_surface && findings.len() < 64 {
             let non_empty_count = lines.iter().filter(|l| !l.trim().is_empty()).count();
             let allow_standalone = allow_heuristic_layers
-                && allow_small_memo_heuristic
-                && section_label.is_none()
-                && file_size <= 8_192
                 && non_empty_count <= 40
-                && is_standalone_memo_ext(&ext);
+                && ((allow_small_memo_heuristic
+                    && section_label.is_none()
+                    && file_size <= 8_192
+                    && is_standalone_memo_ext(&ext))
+                    || (section_label.is_some()
+                        && file_size <= 65_536
+                        && text.len() <= 2_048
+                        && non_empty_count <= 20
+                        && is_in_priority_memo_dir));
             self.scan_unlabeled_memo_layers(
                 &lines,
                 section_label,
@@ -630,6 +747,34 @@ impl RuleEngine {
         findings
     }
 
+    fn compute_prefilter_mask(&self, line: &str) -> u32 {
+        let mut mask = 0u32;
+        for mat in self.prefilter.find_overlapping_iter(line) {
+            mask |= self.prefilter_masks[mat.pattern().as_usize()];
+        }
+        mask
+    }
+
+    fn extract_long_line_windows(&self, line: &str) -> Vec<(usize, usize)> {
+        let mut windows: Vec<(usize, usize)> = Vec::new();
+        for mat in self.prefilter.find_iter(line) {
+            let ws = snap_floor_char(line, mat.start().saturating_sub(128));
+            let we = snap_ceil_char(line, mat.end().saturating_add(384).min(line.len()));
+            if let Some(&mut (prev_s, ref mut prev_e)) = windows.last_mut()
+                && ws <= *prev_e
+                && we.saturating_sub(prev_s) <= 4096
+            {
+                *prev_e = (*prev_e).max(we);
+            } else {
+                windows.push((ws, we));
+                if windows.len() >= 64 {
+                    break;
+                }
+            }
+        }
+        windows
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn match_high_confidence_line(
         &self,
@@ -642,6 +787,7 @@ impl RuleEngine {
         is_shell_history: bool,
         is_remote_tool: bool,
         ext: &str,
+        mask: u32,
         out: &mut Vec<RawFinding>,
     ) {
         let base_cat = if is_shell_history {
@@ -651,420 +797,541 @@ impl RuleEngine {
         } else {
             FindingCategory::SecretPattern
         };
+        let mut hits: Vec<LineHit> = Vec::new();
 
-        // AWS Access Key ID
-        if let Some(m) = self.aws_access_key.find(line) {
-            let val = m.as_str();
-            if val != "AKIAIOSFODNN7EXAMPLE"
-                && val != "AKIAI44QH8DHBEXAMPLE"
-                && !has_gitleaks_stopword(val)
-            {
-                out.push(RawFinding {
-                    severity: Severity::Critical,
-                    category: base_cat,
-                    rule_id: "secret.aws_access_key",
-                    rule_name: "AWS Access Key ID",
-                    location: format_location(section_label, Some(line_no), "텍스트"),
-                    masked_match: mask_context_line(line, m.start(), m.end()),
-                    remediation_hint: "AWS IAM에서 해당 Access Key를 즉시 비활성화/폐기하고 신규 발급하세요.".to_string(),
-                });
-                return;
+        // AWS Access Key ID & Secret Access Key
+        if (mask & B_AWS) != 0 {
+            for m in self.aws_access_key.find_iter(line) {
+                let val = m.as_str();
+                if val != "AKIAIOSFODNN7EXAMPLE"
+                    && val != "AKIAI44QH8DHBEXAMPLE"
+                    && !has_gitleaks_stopword(val)
+                    && !overlaps_any(&hits, m.start(), m.end())
+                {
+                    hits.push(LineHit {
+                        severity: Severity::Critical,
+                        category: base_cat,
+                        rule_id: "secret.aws_access_key",
+                        rule_name: "AWS Access Key ID",
+                        location_kind: "텍스트",
+                        remediation_hint: "AWS IAM에서 해당 Access Key를 즉시 비활성화/폐기하고 신규 발급하세요.",
+                        val_start: m.start(),
+                        val_end: m.end(),
+                    });
+                }
             }
-        }
 
-        // AWS Secret Access Key
-        if let Some(cap) = self.aws_secret_key.captures(line)
-            && let Some(m) = cap.get(1)
-        {
-            let s = m.as_str();
-            if !is_placeholder(s)
-                && !has_gitleaks_stopword(s)
-                && !is_templated_secret(s)
-                && !is_sequential_string(s)
-                && shannon_entropy(s) >= 3.0
-            {
-                out.push(RawFinding {
-                    severity: Severity::Critical,
-                    category: base_cat,
-                    rule_id: "secret.aws_secret_key",
-                    rule_name: "AWS Secret Access Key",
-                    location: format_location(section_label, Some(line_no), "텍스트"),
-                    masked_match: mask_context_line(line, m.start(), m.end()),
-                    remediation_hint: "AWS IAM Secret Access Key를 즉시 폐기하고 파일에서 제거하세요.".to_string(),
-                });
-                return;
+            for cap in self.aws_secret_key.captures_iter(line) {
+                if let Some(m) = cap.get(1) {
+                    let s = m.as_str();
+                    if !overlaps_any(&hits, m.start(), m.end())
+                        && !is_placeholder(s)
+                        && !has_gitleaks_stopword(s)
+                        && !is_templated_secret(s)
+                        && !is_sequential_string(s)
+                        && shannon_entropy(s) >= 3.0
+                    {
+                        hits.push(LineHit {
+                            severity: Severity::Critical,
+                            category: base_cat,
+                            rule_id: "secret.aws_secret_key",
+                            rule_name: "AWS Secret Access Key",
+                            location_kind: "텍스트",
+                            remediation_hint: "AWS IAM Secret Access Key를 즉시 폐기하고 파일에서 제거하세요.",
+                            val_start: m.start(),
+                            val_end: m.end(),
+                        });
+                    }
+                }
             }
         }
 
         // GitHub Classic Token (CRC32 offline checksum verified!)
-        if let Some(m) = self.github_classic.find(line)
-            && is_valid_github_token_crc32(m.as_str())
-        {
-            out.push(RawFinding {
-                severity: Severity::Critical,
-                category: base_cat,
-                rule_id: "secret.github_token",
-                rule_name: "GitHub Access Token (CRC32 검증됨)",
-                location: format_location(section_label, Some(line_no), "텍스트"),
-                masked_match: mask_context_line(line, m.start(), m.end()),
-                remediation_hint: "GitHub Developer Settings에서 해당 토큰을 즉시 Revoke하고 재발급하세요.".to_string(),
-            });
-            return;
+        if (mask & B_GITHUB) != 0 {
+            for m in self.github_classic.find_iter(line) {
+                if is_valid_github_token_crc32(m.as_str())
+                    && !overlaps_any(&hits, m.start(), m.end())
+                {
+                    hits.push(LineHit {
+                        severity: Severity::Critical,
+                        category: base_cat,
+                        rule_id: "secret.github_token",
+                        rule_name: "GitHub Access Token (CRC32 검증됨)",
+                        location_kind: "텍스트",
+                        remediation_hint: "GitHub Developer Settings에서 해당 토큰을 즉시 Revoke하고 재발급하세요.",
+                        val_start: m.start(),
+                        val_end: m.end(),
+                    });
+                }
+            }
+        }
+
+        // NPM registry _authToken in .npmrc (check before generic npm_ token rule)
+        if (mask & B_STRUCT) != 0 {
+            for cap in self.npm_auth_token.captures_iter(line) {
+                if let Some(m) = cap.get(1)
+                    && !overlaps_any(&hits, m.start(), m.end())
+                    && !is_placeholder(m.as_str())
+                    && !is_templated_secret(m.as_str())
+                {
+                    hits.push(LineHit {
+                        severity: Severity::Critical,
+                        category: FindingCategory::CredentialFile,
+                        rule_id: "secret.npm_auth_token",
+                        rule_name: "NPM 레지스트리 인증 토큰 (.npmrc)",
+                        location_kind: "설정",
+                        remediation_hint: "npm 계정에서 해당 Access Token을 즉시 폐기하고 .npmrc의 평문 토큰을 제거하세요.",
+                        val_start: m.start(),
+                        val_end: m.end(),
+                    });
+                }
+            }
         }
 
         // Vendor API keys & cloud/SaaS tokens (Gitleaks / TruffleHog / Nosey Parker thresholds + stopwords)
-        let vendor_checks: &[(&Regex, &'static str, &'static str, f64)] = &[
-            (&self.github_fine, "secret.github_pat", "GitHub Fine-Grained PAT", 3.0),
-            (&self.gitlab_pat, "secret.gitlab_pat", "GitLab Personal Access Token", 2.8),
-            (&self.slack_token, "secret.slack_token", "Slack API Token", 3.2),
-            (&self.anthropic_key, "secret.anthropic_key", "Anthropic API Key", 3.5),
-            (&self.openai_key, "secret.openai_key", "OpenAI API Key", 3.5),
-            (&self.google_api_key, "secret.google_api_key", "Google / Gemini API Key", 3.0),
-            (&self.hf_token, "secret.huggingface_token", "HuggingFace Token", 2.8),
-            (&self.npm_token, "secret.npm_token", "npm Access Token", 3.0),
-            (&self.stripe_live_key, "secret.stripe_live", "Stripe Live API Key", 3.0),
-            (&self.sendgrid_key, "secret.sendgrid_key", "SendGrid API Key", 3.0),
-            (&self.telegram_bot_token, "secret.telegram_bot", "Telegram Bot Token", 2.8),
-            (&self.pypi_token, "secret.pypi_token", "PyPI 배포 API Token", 3.0),
-            (&self.docker_pat, "secret.docker_pat", "Docker Hub Access Token", 2.8),
-            (&self.supabase_token, "secret.supabase_token", "Supabase Access Token", 2.8),
-            (&self.databricks_pat, "secret.databricks_pat", "Databricks Access Token", 2.8),
-            (&self.payment_live_sk, "secret.payment_live_sk", "결제 PG Live Secret Key", 2.8),
-            (&self.vault_token, "secret.vault_token", "HashiCorp Vault Token", 2.8),
-            (&self.linear_api_key, "secret.linear_api_key", "Linear API Key", 3.2),
-            (&self.notion_token, "secret.notion_token", "Notion Integration Token", 3.2),
-            (&self.groq_api_key, "secret.groq_api_key", "Groq API Key", 3.2),
-            (&self.perplexity_api_key, "secret.perplexity_api_key", "Perplexity API Key", 3.2),
-            (&self.xai_api_key, "secret.xai_api_key", "xAI API Key", 3.2),
-        ];
-        for &(re, rule_id, rule_name, min_ent) in vendor_checks {
-            if let Some(m) = re.find(line) {
-                let s = m.as_str();
-                if rule_id == "secret.google_api_key" && is_firebase_public_web_config(lines, idx) {
+        if (mask & (B_GITHUB | B_VENDOR)) != 0 {
+            let vendor_checks: &[(&Regex, &'static str, &'static str, f64)] = &[
+                (&self.github_fine, "secret.github_pat", "GitHub Fine-Grained PAT", 3.0),
+                (&self.gitlab_pat, "secret.gitlab_pat", "GitLab Personal Access Token", 2.8),
+                (&self.slack_token, "secret.slack_token", "Slack API Token", 3.2),
+                (&self.anthropic_key, "secret.anthropic_key", "Anthropic API Key", 3.5),
+                (&self.openai_key, "secret.openai_key", "OpenAI API Key", 3.5),
+                (&self.google_api_key, "secret.google_api_key", "Google / Gemini API Key", 3.0),
+                (&self.google_oauth_secret, "secret.google_oauth_secret", "Google OAuth Client Secret", 3.2),
+                (&self.hf_token, "secret.huggingface_token", "HuggingFace Token", 2.8),
+                (&self.npm_token, "secret.npm_token", "npm Access Token", 3.0),
+                (&self.stripe_live_key, "secret.stripe_live", "Stripe Live API Key", 3.0),
+                (&self.sendgrid_key, "secret.sendgrid_key", "SendGrid API Key", 3.0),
+                (&self.telegram_bot_token, "secret.telegram_bot", "Telegram Bot Token", 2.8),
+                (&self.pypi_token, "secret.pypi_token", "PyPI 배포 API Token", 3.0),
+                (&self.docker_pat, "secret.docker_pat", "Docker Hub Access Token", 2.8),
+                (&self.supabase_token, "secret.supabase_token", "Supabase Access Token", 2.8),
+                (&self.databricks_pat, "secret.databricks_pat", "Databricks Access Token", 2.8),
+                (&self.payment_live_sk, "secret.payment_live_sk", "결제 PG Live Secret Key", 2.8),
+                (&self.vault_token, "secret.vault_token", "HashiCorp Vault Token", 2.8),
+                (&self.linear_api_key, "secret.linear_api_key", "Linear API Key", 3.2),
+                (&self.notion_token, "secret.notion_token", "Notion Integration Token", 3.2),
+                (&self.notion_legacy_token, "secret.notion_token", "Notion Integration Token", 3.5),
+                (&self.groq_api_key, "secret.groq_api_key", "Groq API Key", 3.2),
+                (&self.perplexity_api_key, "secret.perplexity_api_key", "Perplexity API Key", 3.2),
+                (&self.xai_api_key, "secret.xai_api_key", "xAI API Key", 3.2),
+            ];
+            for &(re, rule_id, rule_name, min_ent) in vendor_checks {
+                for m in re.find_iter(line) {
+                    let s = m.as_str();
+                    if overlaps_any(&hits, m.start(), m.end()) {
+                        continue;
+                    }
+                    if rule_id == "secret.google_api_key"
+                        && is_firebase_public_web_config(lines, idx)
+                    {
+                        continue;
+                    }
+                    if std::ptr::eq(re, &self.notion_legacy_token) && !has_three_alnum_classes(s) {
+                        continue;
+                    }
+                    if !is_placeholder(s)
+                        && !has_gitleaks_stopword(s)
+                        && !is_sequential_string(s)
+                        && !is_templated_secret(s)
+                        && shannon_entropy(s) >= min_ent
+                    {
+                        hits.push(LineHit {
+                            severity: Severity::Critical,
+                            category: base_cat,
+                            rule_id,
+                            rule_name,
+                            location_kind: "텍스트",
+                            remediation_hint: "해당 API 키·토큰을 공급자 콘솔에서 즉시 폐기(Revoke)하고 신규 발급한 뒤 파일에서 삭제하세요.",
+                            val_start: m.start(),
+                            val_end: m.end(),
+                        });
+                    }
+                }
+            }
+        }
+
+        if (mask & B_STRUCT) != 0 {
+            // Discord Webhook Secret URL
+            for cap in self.discord_webhook.captures_iter(line) {
+                if let Some(m) = cap.get(1)
+                    && !overlaps_any(&hits, m.start(), m.end())
+                    && !is_placeholder(m.as_str())
+                {
+                    hits.push(LineHit {
+                        severity: Severity::High,
+                        category: base_cat,
+                        rule_id: "secret.discord_webhook",
+                        rule_name: "Discord Webhook 시크릿 URL",
+                        location_kind: "텍스트",
+                        remediation_hint: "노출된 웹훅 URL을 재생성하거나 폐기하고 파일에서 제거하세요.",
+                        val_start: m.start(),
+                        val_end: m.end(),
+                    });
+                }
+            }
+
+            // WireGuard private key
+            if let Some(cap) = self.wireguard_private_key.captures(line)
+                && let Some(m) = cap.get(1)
+                && !overlaps_any(&hits, m.start(), m.end())
+            {
+                hits.push(LineHit {
+                    severity: Severity::Critical,
+                    category: FindingCategory::PrivateKeyCert,
+                    rule_id: "secret.wireguard_private_key",
+                    rule_name: "WireGuard VPN 개인키",
+                    location_kind: "설정",
+                    remediation_hint: "노출된 WireGuard 개인키를 폐기하고 새 키 쌍으로 재발급하세요.",
+                    val_start: m.start(),
+                    val_end: m.end(),
+                });
+            }
+
+            // Private key PEM / PuTTY header (skip single-line escaped test literals)
+            if !line.contains(r"PRIVATE KEY-----\n")
+                && let Some(m) = self
+                    .private_key_header
+                    .find(line)
+                    .or_else(|| self.putty_header.find(line))
+                && !overlaps_any(&hits, m.start(), m.end())
+            {
+                hits.push(LineHit {
+                    severity: Severity::Critical,
+                    category: FindingCategory::PrivateKeyCert,
+                    rule_id: "secret.private_key_block",
+                    rule_name: "개인키 블록 (PEM/PuTTY)",
+                    location_kind: "텍스트",
+                    remediation_hint: "해당 개인키를 교체하고 평문으로 노출된 키 파일을 정리하세요.",
+                    val_start: m.start(),
+                    val_end: m.end(),
+                });
+            }
+
+            // Azure Storage AccountKey
+            for cap in self.azure_account_key.captures_iter(line) {
+                if let Some(m) = cap.get(1) {
+                    let s = m.as_str();
+                    if !overlaps_any(&hits, m.start(), m.end())
+                        && !is_placeholder(s)
+                        && !has_gitleaks_stopword(s)
+                        && !is_templated_secret(s)
+                        && !is_sequential_string(s)
+                        && shannon_entropy(s) >= 3.0
+                    {
+                        hits.push(LineHit {
+                            severity: Severity::Critical,
+                            category: base_cat,
+                            rule_id: "secret.azure_account_key",
+                            rule_name: "Azure Storage AccountKey",
+                            location_kind: "텍스트",
+                            remediation_hint: "Azure Portal에서 스토리지 액세스 키를 재발급(Rotate)하고 파일에서 삭제하세요.",
+                            val_start: m.start(),
+                            val_end: m.end(),
+                        });
+                    }
+                }
+            }
+
+            // DB / WAS / Git URIs with embedded credentials (fast '@' gate)
+            if line.contains('@') {
+                for cap in self.db_uri.captures_iter(line) {
+                    if let (Some(u), Some(m), Some(h)) = (cap.get(1), cap.get(2), cap.get(3)) {
+                        let user = u.as_str();
+                        let (pw, pw_start, pw_end) = trim_match_with_offsets(line, m.start(), m.end());
+                        let host = h.as_str();
+                        let is_local = is_local_dummy_db_uri(user, pw, host);
+                        let is_remote = !is_local_or_example_host(host);
+                        let reject_pw = if is_remote {
+                            is_hard_db_placeholder(pw)
+                        } else {
+                            is_placeholder(pw) || is_sequential_string(pw)
+                        };
+                        if !overlaps_any(&hits, pw_start, pw_end)
+                            && !reject_pw
+                            && !is_templated_secret(pw)
+                            && !has_gitleaks_stopword(pw)
+                            && !is_local
+                        {
+                            hits.push(LineHit {
+                                severity: Severity::Critical,
+                                category: base_cat,
+                                rule_id: "secret.db_connection_uri",
+                                rule_name: "DB/서비스 접속 문자열 내 비밀번호",
+                                location_kind: "텍스트",
+                                remediation_hint: "연결 문자열에 포함된 계정 비밀번호를 즉시 변경하고 설정 파일을 정리하세요.",
+                                val_start: pw_start,
+                                val_end: pw_end,
+                            });
+                        }
+                    }
+                }
+
+                for cap in self.http_basic_auth_url.captures_iter(line) {
+                    if let Some(m) = cap.get(1) {
+                        let (pw, pw_start, pw_end) = trim_match_with_offsets(line, m.start(), m.end());
+                        if !overlaps_any(&hits, pw_start, pw_end)
+                            && !is_placeholder(pw)
+                            && !is_templated_secret(pw)
+                            && !has_gitleaks_stopword(pw)
+                            && !is_sequential_string(pw)
+                        {
+                            hits.push(LineHit {
+                                severity: Severity::Critical,
+                                category: base_cat,
+                                rule_id: "secret.http_basic_auth_url",
+                                rule_name: "Git/HTTP URL 내 포함된 토큰·비밀번호",
+                                location_kind: "URL",
+                                remediation_hint: ".git/config 또는 스크립트 URL에 박힌 토큰·비밀번호를 폐기하고 Credential Manager 방식으로 전환하세요.",
+                                val_start: pw_start,
+                                val_end: pw_end,
+                            });
+                        }
+                    }
+                }
+            }
+
+            // Remote tool internal credentials (Xshell / FileZilla / WinSCP)
+            for cap in self.filezilla_pass.captures_iter(line) {
+                if let Some(m) = cap.get(1)
+                    && !overlaps_any(&hits, m.start(), m.end())
+                {
+                    hits.push(LineHit {
+                        severity: Severity::Critical,
+                        category: FindingCategory::RemoteDbTool,
+                        rule_id: "tool.filezilla_pass",
+                        rule_name: "FileZilla 저장 비밀번호",
+                        location_kind: "XML",
+                        remediation_hint: "FileZilla 사이트 관리자 저장 비밀번호를 제거하고 원격 FTP/SFTP 계정을 변경하세요.",
+                        val_start: m.start(),
+                        val_end: m.end(),
+                    });
+                }
+            }
+
+            if (is_remote_tool || ext == "ini")
+                && let Some(cap) = self
+                    .winscp_pass
+                    .captures(line)
+                    .or_else(|| self.xshell_pass.captures(line))
+                && let Some(m) = cap.get(1)
+                && !overlaps_any(&hits, m.start(), m.end())
+                && !is_placeholder(m.as_str())
+            {
+                hits.push(LineHit {
+                    severity: Severity::Critical,
+                    category: FindingCategory::RemoteDbTool,
+                    rule_id: "tool.remote_saved_password",
+                    rule_name: "원격 접속 툴 저장 비밀번호",
+                    location_kind: "설정",
+                    remediation_hint: "Xshell/WinSCP 세션에 저장된 비밀번호를 지우고 원격 서버 계정 비밀번호를 변경하세요.",
+                    val_start: m.start(),
+                    val_end: m.end(),
+                });
+            }
+
+            // JWT Token (decode JSON header to confirm, ignore public share tokens, classify AI CLI stores)
+            for m in self.jwt_token.find_iter(line) {
+                if !overlaps_any(&hits, m.start(), m.end())
+                    && is_valid_jwt_header(m.as_str())
+                    && !is_public_non_auth_jwt(line, m.start(), m.as_str())
+                {
+                    if is_ai_cli_auth_file(path) {
+                        hits.push(LineHit {
+                            severity: Severity::High,
+                            category: FindingCategory::CredentialFile,
+                            rule_id: "secret.ai_cli_session_token",
+                            rule_name: "AI CLI 로컬 로그인 세션 토큰 (실제 평문 자격증명)",
+                            location_kind: "인증 파일",
+                            remediation_hint: "실제 로그인된 AI CLI 세션 토큰(JWT/OAuth)이 평문으로 저장된 파일입니다. 해당 도구 사용 중이라면 정상 생성 파일이나, 유출 우려 시 로그아웃·재로그인(토큰 갱신) 후 불필요한 PC에서는 삭제하세요.",
+                            val_start: m.start(),
+                            val_end: m.end(),
+                        });
+                    } else {
+                        hits.push(LineHit {
+                            severity: Severity::High,
+                            category: base_cat,
+                            rule_id: "secret.jwt_token",
+                            rule_name: "JWT 인증 토큰",
+                            location_kind: "텍스트",
+                            remediation_hint: "장기 유효 JWT 토큰이거나 서명키 노출 우려가 있다면 세션을 만료하고 파일에서 제거하세요.",
+                            val_start: m.start(),
+                            val_end: m.end(),
+                        });
+                    }
+                }
+            }
+        }
+
+        // Generic English assignment (env vars, JSON keys, configs, quoted code literals)
+        if (mask & B_EN) != 0 {
+            let is_code = is_source_code_ext(ext);
+            for cap in self.generic_en_assign.captures_iter(line) {
+                let Some(key_m) = cap.get(1) else {
+                    continue;
+                };
+                let Some(m) = cap.get(3) else {
+                    continue;
+                };
+                let key_lower = key_m.as_str().to_ascii_lowercase();
+                if key_lower.ends_with("bypass") || key_lower.ends_with("by_pass") {
                     continue;
                 }
-                if !is_placeholder(s)
-                    && !has_gitleaks_stopword(s)
-                    && !is_sequential_string(s)
-                    && !is_templated_secret(s)
-                    && shannon_entropy(s) >= min_ent
-                {
-                    out.push(RawFinding {
-                        severity: Severity::Critical,
-                        category: base_cat,
-                        rule_id,
-                        rule_name,
-                        location: format_location(section_label, Some(line_no), "텍스트"),
-                        masked_match: mask_context_line(line, m.start(), m.end()),
-                        remediation_hint: "해당 API 키·토큰을 공급자 콘솔에서 즉시 폐기(Revoke)하고 신규 발급한 뒤 파일에서 삭제하세요.".to_string(),
-                    });
-                    return;
+                let was_quoted = cap.get(2).is_some_and(|q| !q.as_str().is_empty());
+                let raw_end = if m.as_str().ends_with('\\') && line[m.end()..].starts_with('"') {
+                    m.end() - 1
+                } else {
+                    m.end()
+                };
+                let (val, val_start, val_end) = trim_match_with_offsets(line, m.start(), raw_end);
+                if overlaps_any(&hits, val_start, val_end) {
+                    continue;
                 }
-            }
-        }
-
-        // Discord Webhook Secret URL
-        if let Some(cap) = self.discord_webhook.captures(line)
-            && let Some(m) = cap.get(1)
-            && !is_placeholder(m.as_str())
-        {
-            out.push(RawFinding {
-                severity: Severity::High,
-                category: base_cat,
-                rule_id: "secret.discord_webhook",
-                rule_name: "Discord Webhook 시크릿 URL",
-                location: format_location(section_label, Some(line_no), "텍스트"),
-                masked_match: mask_context_line(line, m.start(), m.end()),
-                remediation_hint: "노출된 웹훅 URL을 재생성하거나 폐기하고 파일에서 제거하세요.".to_string(),
-            });
-            return;
-        }
-
-        // WireGuard private key
-        if let Some(cap) = self.wireguard_private_key.captures(line)
-            && let Some(m) = cap.get(1)
-        {
-            out.push(RawFinding {
-                severity: Severity::Critical,
-                category: FindingCategory::PrivateKeyCert,
-                rule_id: "secret.wireguard_private_key",
-                rule_name: "WireGuard VPN 개인키",
-                location: format_location(section_label, Some(line_no), "설정"),
-                masked_match: mask_context_line(line, m.start(), m.end()),
-                remediation_hint: "노출된 WireGuard 개인키를 폐기하고 새 키 쌍으로 재발급하세요.".to_string(),
-            });
-            return;
-        }
-
-        // NPM registry _authToken in .npmrc
-        if let Some(cap) = self.npm_auth_token.captures(line)
-            && let Some(m) = cap.get(1)
-            && !is_placeholder(m.as_str())
-            && !is_templated_secret(m.as_str())
-        {
-            out.push(RawFinding {
-                severity: Severity::Critical,
-                category: FindingCategory::CredentialFile,
-                rule_id: "secret.npm_auth_token",
-                rule_name: "NPM 레지스트리 인증 토큰 (.npmrc)",
-                location: format_location(section_label, Some(line_no), "설정"),
-                masked_match: mask_context_line(line, m.start(), m.end()),
-                remediation_hint: "npm 계정에서 해당 Access Token을 즉시 폐기하고 .npmrc의 평문 토큰을 제거하세요.".to_string(),
-            });
-            return;
-        }
-
-        // Private key PEM / PuTTY header (skip single-line escaped test literals)
-        if !line.contains(r"PRIVATE KEY-----\n")
-            && let Some(m) = self
-                .private_key_header
-                .find(line)
-                .or_else(|| self.putty_header.find(line))
-        {
-            out.push(RawFinding {
-                severity: Severity::Critical,
-                category: FindingCategory::PrivateKeyCert,
-                rule_id: "secret.private_key_block",
-                rule_name: "개인키 블록 (PEM/PuTTY)",
-                location: format_location(section_label, Some(line_no), "텍스트"),
-                masked_match: mask_context_line(line, m.start(), m.end()),
-                remediation_hint: "해당 개인키를 교체하고 평문으로 노출된 키 파일을 정리하세요.".to_string(),
-            });
-            return;
-        }
-
-        // Azure Storage AccountKey
-        if let Some(cap) = self.azure_account_key.captures(line)
-            && let Some(m) = cap.get(1)
-        {
-            let s = m.as_str();
-            if !is_placeholder(s)
-                && !has_gitleaks_stopword(s)
-                && !is_templated_secret(s)
-                && !is_sequential_string(s)
-                && shannon_entropy(s) >= 3.0
-            {
-                out.push(RawFinding {
-                    severity: Severity::Critical,
-                    category: base_cat,
-                    rule_id: "secret.azure_account_key",
-                    rule_name: "Azure Storage AccountKey",
-                    location: format_location(section_label, Some(line_no), "텍스트"),
-                    masked_match: mask_context_line(line, m.start(), m.end()),
-                    remediation_hint: "Azure Portal에서 스토리지 액세스 키를 재발급(Rotate)하고 파일에서 삭제하세요.".to_string(),
-                });
-                return;
-            }
-        }
-
-        // DB / WAS connection URI with embedded password
-        if let Some(cap) = self.db_uri.captures(line)
-            && let (Some(u), Some(m), Some(h)) = (cap.get(1), cap.get(2), cap.get(3))
-        {
-            let user = u.as_str();
-            let pw = clean_escaped_suffix(m.as_str());
-            let host = h.as_str();
-            if !is_placeholder(pw)
-                && !is_templated_secret(pw)
-                && !has_gitleaks_stopword(pw)
-                && !is_sequential_string(pw)
-                && !is_local_dummy_db_uri(user, pw, host)
-            {
-                out.push(RawFinding {
-                    severity: Severity::Critical,
-                    category: base_cat,
-                    rule_id: "secret.db_connection_uri",
-                    rule_name: "DB/서비스 접속 문자열 내 비밀번호",
-                    location: format_location(section_label, Some(line_no), "텍스트"),
-                    masked_match: mask_context_line(line, m.start(), m.end()),
-                    remediation_hint: "연결 문자열에 포함된 계정 비밀번호를 즉시 변경하고 설정 파일을 정리하세요.".to_string(),
-                });
-                return;
-            }
-        }
-
-        // Git / HTTP Basic Auth URL (e.g. https://user:token@github.com/org/repo.git in .git/config)
-        if let Some(cap) = self.http_basic_auth_url.captures(line)
-            && let Some(m) = cap.get(1)
-        {
-            let pw = clean_escaped_suffix(m.as_str());
-            if !is_placeholder(pw)
-                && !is_templated_secret(pw)
-                && !has_gitleaks_stopword(pw)
-                && !is_sequential_string(pw)
-            {
-                out.push(RawFinding {
-                    severity: Severity::Critical,
-                    category: base_cat,
-                    rule_id: "secret.http_basic_auth_url",
-                    rule_name: "Git/HTTP URL 내 포함된 토큰·비밀번호",
-                    location: format_location(section_label, Some(line_no), "URL"),
-                    masked_match: mask_context_line(line, m.start(), m.end()),
-                    remediation_hint: ".git/config 또는 스크립트 URL에 박힌 토큰·비밀번호를 폐기하고 Credential Manager 방식으로 전환하세요.".to_string(),
-                });
-                return;
-            }
-        }
-
-        // Remote tool internal credentials (Xshell / FileZilla / WinSCP)
-        if let Some(cap) = self.filezilla_pass.captures(line)
-            && let Some(m) = cap.get(1)
-        {
-            out.push(RawFinding {
-                severity: Severity::Critical,
-                category: FindingCategory::RemoteDbTool,
-                rule_id: "tool.filezilla_pass",
-                rule_name: "FileZilla 저장 비밀번호",
-                location: format_location(section_label, Some(line_no), "XML"),
-                masked_match: mask_context_line(line, m.start(), m.end()),
-                remediation_hint: "FileZilla 사이트 관리자 저장 비밀번호를 제거하고 원격 FTP/SFTP 계정을 변경하세요.".to_string(),
-            });
-            return;
-        }
-
-        if (is_remote_tool || ext == "ini")
-            && let Some(cap) = self
-                .winscp_pass
-                .captures(line)
-                .or_else(|| self.xshell_pass.captures(line))
-            && let Some(m) = cap.get(1)
-            && !is_placeholder(m.as_str())
-        {
-            out.push(RawFinding {
-                severity: Severity::Critical,
-                category: FindingCategory::RemoteDbTool,
-                rule_id: "tool.remote_saved_password",
-                rule_name: "원격 접속 툴 저장 비밀번호",
-                location: format_location(section_label, Some(line_no), "설정"),
-                masked_match: mask_context_line(line, m.start(), m.end()),
-                remediation_hint: "Xshell/WinSCP 세션에 저장된 비밀번호를 지우고 원격 서버 계정 비밀번호를 변경하세요.".to_string(),
-            });
-            return;
-        }
-
-        // JWT Token (decode JSON header to confirm, ignore public share tokens, classify AI CLI stores)
-        if let Some(m) = self.jwt_token.find(line)
-            && is_valid_jwt_header(m.as_str())
-            && !is_public_non_auth_jwt(line, m.start(), m.as_str())
-        {
-            if is_ai_cli_auth_file(path) {
-                out.push(RawFinding {
-                    severity: Severity::High,
-                    category: FindingCategory::CredentialFile,
-                    rule_id: "secret.ai_cli_session_token",
-                    rule_name: "AI CLI 로컬 로그인 세션 토큰 (실제 평문 자격증명)",
-                    location: format_location(section_label, Some(line_no), "인증 파일"),
-                    masked_match: mask_context_line(line, m.start(), m.end()),
-                    remediation_hint: "실제 로그인된 AI CLI 세션 토큰(JWT/OAuth)이 평문으로 저장된 파일입니다. 해당 도구 사용 중이라면 정상 생성 파일이나, 유출 우려 시 로그아웃·재로그인(토큰 갱신) 후 불필요한 PC에서는 삭제하세요.".to_string(),
-                });
-            } else {
-                out.push(RawFinding {
-                    severity: Severity::High,
-                    category: base_cat,
-                    rule_id: "secret.jwt_token",
-                    rule_name: "JWT 인증 토큰",
-                    location: format_location(section_label, Some(line_no), "텍스트"),
-                    masked_match: mask_context_line(line, m.start(), m.end()),
-                    remediation_hint: "장기 유효 JWT 토큰이거나 서명키 노출 우려가 있다면 세션을 만료하고 파일에서 제거하세요.".to_string(),
-                });
-            }
-            return;
-        }
-
-        // Generic English assignment
-        if let Some(cap) = self.generic_en_assign.captures(line)
-            && let Some(m) = cap.get(2)
-        {
-            let was_quoted = cap.get(1).is_some_and(|q| !q.as_str().is_empty());
-            let val = clean_escaped_suffix(trim_trailing_punct(m.as_str()));
-            let is_code = is_source_code_ext(ext);
-            let ent_ok = if is_code {
-                shannon_entropy(val) >= 3.5
-            } else {
-                shannon_entropy(val) >= 2.3 || has_mixed_secret_classes(val)
-            };
-            if !val.starts_with('=')
-                && val.chars().count() >= 6
-                && !is_placeholder(val)
-                && !is_indirect_reference(val, was_quoted, is_code)
-                && !is_templated_secret(val)
-                && !is_likely_id_string(val)
-                && !is_sequential_string(val)
-                && !has_gitleaks_stopword(val)
-                && ent_ok
-            {
-                let end_adjusted = m.start() + val.len();
-                out.push(RawFinding {
-                    severity: Severity::High,
-                    category: if is_shell_history {
-                        FindingCategory::ShellHistory
-                    } else {
-                        FindingCategory::SecretPattern
-                    },
-                    rule_id: "secret.generic_en_password",
-                    rule_name: "비밀번호·API 키 할당 패턴 (영문)",
-                    location: format_location(section_label, Some(line_no), "텍스트"),
-                    masked_match: mask_context_line(line, m.start(), end_adjusted),
-                    remediation_hint: "실제 비밀번호·키가 맞다면 즉시 새 비밀번호로 변경한 뒤 파일을 삭제하세요.".to_string(),
-                });
-                return;
+                if val.starts_with("AIza") && is_firebase_public_web_config(lines, idx) {
+                    continue;
+                }
+                let is_pw_key = key_lower.ends_with("password")
+                    || key_lower.ends_with("passwd")
+                    || key_lower.ends_with("pwd")
+                    || key_lower.ends_with("pass")
+                    || key_lower.ends_with("passphrase");
+                if !is_pw_key && val.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
+                    continue;
+                }
+                let val_lower = val.to_ascii_lowercase();
+                if matches!(
+                    val_lower.as_str(),
+                    "bearer" | "basic" | "oauth" | "oauth2" | "oidc" | "undefined" | "localhost"
+                ) {
+                    continue;
+                }
+                let is_bare_generic = key_lower == "token" || key_lower == "secret";
+                let ent_ok = if is_bare_generic {
+                    shannon_entropy(val) >= 3.2 && has_mixed_secret_classes(val)
+                } else if is_code {
+                    (was_quoted && shannon_entropy(val) >= 2.8 && has_mixed_secret_classes(val))
+                        || shannon_entropy(val) >= 3.5
+                } else {
+                    shannon_entropy(val) >= 2.3 || has_mixed_secret_classes(val)
+                };
+                if !val.starts_with('=')
+                    && val.chars().count() >= 6
+                    && !is_placeholder(val)
+                    && !is_indirect_reference(val, was_quoted, is_code)
+                    && !is_templated_secret(val)
+                    && !is_likely_id_string(val)
+                    && !is_sequential_string(val)
+                    && !has_gitleaks_stopword(val)
+                    && ent_ok
+                {
+                    hits.push(LineHit {
+                        severity: Severity::High,
+                        category: if is_shell_history {
+                            FindingCategory::ShellHistory
+                        } else {
+                            FindingCategory::SecretPattern
+                        },
+                        rule_id: "secret.generic_en_password",
+                        rule_name: "비밀번호·API 키 할당 패턴 (영문)",
+                        location_kind: "텍스트",
+                        remediation_hint: "실제 비밀번호·키가 맞다면 즉시 새 비밀번호로 변경한 뒤 파일을 삭제하세요.",
+                        val_start,
+                        val_end,
+                    });
+                }
             }
         }
 
         // Korean password assignment
-        if let Some(cap) = self.generic_ko_assign.captures(line)
-            && let Some(m) = cap.get(1)
-        {
-            let cap0_has_hangul = cap
-                .get(0)
-                .is_some_and(|full| full.as_str().chars().any(|c| ('\u{AC00}'..='\u{D7A3}').contains(&c)));
-            if !cap0_has_hangul && is_source_code_ext(ext) {
-                return;
-            }
-            let val = clean_escaped_suffix(trim_trailing_punct(m.as_str()));
-            let val_lower = val.to_ascii_lowercase();
-            let has_hangul = val.chars().any(|c| ('\u{AC00}'..='\u{D7A3}').contains(&c));
-            let has_ascii_digit = val.chars().any(|c| c.is_ascii_digit());
-            let has_digit_or_pw_sym = has_ascii_digit
-                || val.chars().any(|c| {
-                    matches!(
-                        c,
-                        '!' | '@' | '#' | '$' | '%' | '^' | '&' | '*' | '_' | '-' | '+' | '=' | '?' | '~'
-                    )
+        if (mask & B_KO) != 0 {
+            let is_code = is_source_code_ext(ext);
+            for cap in self.generic_ko_assign.captures_iter(line) {
+                let Some(m) = cap.get(1) else {
+                    continue;
+                };
+                let cap0_has_hangul = cap.get(0).is_some_and(|full| {
+                    full.as_str().chars().any(|c| ('\u{AC00}'..='\u{D7A3}').contains(&c))
                 });
-            if !val.starts_with('=')
-                && !val.starts_with('.')
-                && val.chars().count() >= 4
-                && !is_placeholder(val)
-                && !is_templated_secret(val)
-                && !is_indirect_reference(val, false, is_source_code_ext(ext))
-                && !is_likely_id_string(val)
-                && !has_ignored_filename_or_domain_suffix(&val_lower)
-                && !val.contains("://")
-                && !val_lower.starts_with("youtu.be/")
-                && !(has_hangul && !has_ascii_digit)
-                && (has_digit_or_pw_sym || val.chars().count() >= 8)
-                && has_ascii_credential_char(val)
-            {
-                let end_adjusted = m.start() + val.len();
+                if !cap0_has_hangul && is_code {
+                    continue;
+                }
+                let (val, val_start, val_end) = trim_match_with_offsets(line, m.start(), m.end());
+                if overlaps_any(&hits, val_start, val_end) {
+                    continue;
+                }
+                let val_lower = val.to_ascii_lowercase();
+                let has_hangul = val.chars().any(|c| ('\u{AC00}'..='\u{D7A3}').contains(&c));
+                let has_lower = val.chars().any(|c| c.is_ascii_lowercase());
+                let has_upper = val.chars().any(|c| c.is_ascii_uppercase());
+                let has_ascii_digit = val.chars().any(|c| c.is_ascii_digit());
+                let has_digit_or_pw_sym = has_ascii_digit
+                    || val.chars().any(|c| {
+                        matches!(
+                            c,
+                            '!' | '@' | '#' | '$' | '%' | '^' | '&' | '*' | '_' | '-' | '+' | '=' | '?' | '~'
+                        )
+                    });
+                if !val.starts_with('=')
+                    && !val.starts_with('.')
+                    && !val.starts_with('?')
+                    && !val.contains("\\A")
+                    && !val.contains("\\z")
+                    && !val.contains("(?:")
+                    && val.chars().count() >= 4
+                    && !is_placeholder(val)
+                    && !has_gitleaks_stopword(val)
+                    && !is_templated_secret(val)
+                    && !is_indirect_reference(val, false, is_code)
+                    && !is_likely_id_string(val)
+                    && !has_ignored_filename_or_domain_suffix(&val_lower)
+                    && !val.contains("://")
+                    && !val_lower.starts_with("youtu.be/")
+                    && !(has_hangul && !has_ascii_digit)
+                    && (has_digit_or_pw_sym || (has_lower && has_upper && val.chars().count() >= 10))
+                    && has_ascii_credential_char(val)
+                {
+                    hits.push(LineHit {
+                        severity: Severity::High,
+                        category: if is_shell_history {
+                            FindingCategory::ShellHistory
+                        } else {
+                            FindingCategory::PasswordDocument
+                        },
+                        rule_id: "secret.generic_ko_password",
+                        rule_name: "비밀번호 기재 패턴 (한글 키워드)",
+                        location_kind: "텍스트",
+                        remediation_hint: "문서에 기록된 비밀번호를 즉시 신규 비밀번호로 교체하고 PC에서 파일을 삭제하세요.",
+                        val_start,
+                        val_end,
+                    });
+                }
+            }
+        }
+
+        if !hits.is_empty() {
+            let all_spans: Vec<(usize, usize)> =
+                hits.iter().map(|h| (h.val_start, h.val_end)).collect();
+            for h in hits {
                 out.push(RawFinding {
-                    severity: Severity::High,
-                    category: if is_shell_history {
-                        FindingCategory::ShellHistory
-                    } else {
-                        FindingCategory::PasswordDocument
-                    },
-                    rule_id: "secret.generic_ko_password",
-                    rule_name: "비밀번호 기재 패턴 (한글 키워드)",
-                    location: format_location(section_label, Some(line_no), "텍스트"),
-                    masked_match: mask_context_line(line, m.start(), end_adjusted),
-                    remediation_hint: "문서에 기록된 비밀번호를 즉시 신규 비밀번호로 교체하고 PC에서 파일을 삭제하세요.".to_string(),
+                    severity: h.severity,
+                    category: h.category,
+                    rule_id: h.rule_id,
+                    rule_name: h.rule_name,
+                    location: format_location(section_label, Some(line_no), h.location_kind),
+                    masked_match: mask_context_line_with_spans(
+                        line,
+                        h.val_start,
+                        h.val_end,
+                        &all_spans,
+                    ),
+                    remediation_hint: h.remediation_hint.to_string(),
                 });
             }
         }
     }
 
-    /// Stage 3A: Detects tabular headers like `시스템 | 아이디 | 비밀번호` followed by data rows.
+    /// Stage 3A: Detects tabular headers like `시스템 | 아이디 | 비밀번호` (or vertical HWP table cells)
+    /// followed by data rows.
     fn scan_tabular_headers(
         &self,
         lines: &[&str],
@@ -1073,9 +1340,7 @@ impl RuleEngine {
         matched_lines: &[bool],
         out: &mut Vec<RawFinding>,
     ) {
-        if is_excluded_doc_filename(file_name_lower) {
-            return;
-        }
+        let excluded_doc = is_excluded_doc_filename(file_name_lower);
         for (idx, line) in lines.iter().enumerate() {
             if out.len() >= 64 {
                 break;
@@ -1083,89 +1348,151 @@ impl RuleEngine {
             if matched_lines[idx] || line.len() > 1024 {
                 continue;
             }
-            if !(self.table_account_hdr.is_match(line) && self.table_password_hdr.is_match(line)) {
-                continue;
-            }
 
             let trimmed_hdr = line.trim();
-            let header_delim = if line.contains('\t') {
-                Some('\t')
-            } else if line.contains('|') {
-                Some('|')
-            } else if line.contains(',') {
-                Some(',')
-            } else {
-                None
-            };
-            let looks_tabular_hdr = if header_delim.is_some() {
-                split_table_cells(line).len() >= 2
-            } else {
-                trimmed_hdr.chars().count() <= 80
-                    && !trimmed_hdr.starts_with(['#', '-', '*', '>'])
-                    && !trimmed_hdr.ends_with(['.', '다', '요', '?'])
-            };
-            if !looks_tabular_hdr {
+            if trimmed_hdr.is_empty() || trimmed_hdr.starts_with(['{', '[']) {
                 continue;
             }
-
-            let mut checked_non_empty = 0usize;
-            for offset in 1..=4 {
-                let row_idx = idx + offset;
-                if row_idx >= lines.len() {
-                    break;
-                }
-                let row = lines[row_idx].trim();
-                if row.is_empty()
-                    || is_markdown_separator(row)
-                    || row.starts_with('#')
-                    || row.starts_with("---")
-                {
+            if self.table_account_hdr.is_match(line) && self.table_password_hdr.is_match(line) {
+                let header_delim = if line.contains('\t') {
+                    Some('\t')
+                } else if line.contains('|') {
+                    Some('|')
+                } else if line.contains(',') {
+                    Some(',')
+                } else {
+                    None
+                };
+                if excluded_doc && !matches!(header_delim, Some('\t' | '|')) {
                     continue;
                 }
-                checked_non_empty += 1;
-                if let Some(delim) = header_delim
-                    && !row.contains(delim)
+                let looks_tabular_hdr = if header_delim.is_some() {
+                    let hcells = split_table_cells(line);
+                    let acc_cell = hcells
+                        .iter()
+                        .position(|c| c.chars().count() <= 24 && self.table_account_hdr.is_match(c));
+                    let pw_cell = hcells
+                        .iter()
+                        .position(|c| c.chars().count() <= 24 && self.table_password_hdr.is_match(c));
+                    hcells.len() >= 2
+                        && matches!((acc_cell, pw_cell), (Some(a), Some(p)) if a != p || hcells.len() >= 2)
+                        && (!excluded_doc
+                            || hcells.iter().any(|c| {
+                                let cl = c.to_ascii_lowercase();
+                                cl.contains("비밀번호")
+                                    || cl.contains("패스워드")
+                                    || cl == "password"
+                                    || cl == "비번"
+                            }))
+                } else {
+                    trimmed_hdr.chars().count() <= 80
+                        && !trimmed_hdr.contains(": ")
+                        && !trimmed_hdr.starts_with(['#', '-', '*', '>'])
+                        && !trimmed_hdr.ends_with(['.', '다', '요', '?'])
+                };
+                if looks_tabular_hdr {
+                    let mut checked_non_empty = 0usize;
+                    for offset in 1..=4 {
+                        let row_idx = idx + offset;
+                        if row_idx >= lines.len() {
+                            break;
+                        }
+                        let row = lines[row_idx].trim();
+                        if row.is_empty()
+                            || is_markdown_separator(row)
+                            || row.starts_with('#')
+                            || row.starts_with("---")
+                        {
+                            continue;
+                        }
+                        checked_non_empty += 1;
+                        if let Some(delim) = header_delim
+                            && !row.contains(delim)
+                        {
+                            if checked_non_empty >= 2 {
+                                break;
+                            }
+                            continue;
+                        }
+                        let cells = split_table_cells(row);
+                        if cells.len() >= 2 {
+                            let has_credential_cell = if header_delim.is_some() {
+                                cells
+                                    .iter()
+                                    .any(|c| !is_placeholder(c) && has_ascii_credential_char(c))
+                            } else {
+                                cells.iter().any(|c| {
+                                    !is_placeholder(c)
+                                        && (has_mixed_secret_classes(c)
+                                            || (c.chars().count() >= 6
+                                                && c.chars().any(|ch| ch.is_ascii_digit())))
+                                })
+                            };
+                            if has_credential_cell {
+                                let first_cell = cells.first().copied().unwrap_or("항목");
+                                let masked_row = format!("{first_cell} | **** (총 {}개 열)", cells.len());
+                                out.push(RawFinding {
+                                    severity: Severity::High,
+                                    category: FindingCategory::PasswordDocument,
+                                    rule_id: "doc.tabular_password_header",
+                                    rule_name: "표 형식 계정·비밀번호 목록 감지",
+                                    location: format_location(
+                                        section_label,
+                                        Some(idx + 1),
+                                        "표 헤더·데이터 행",
+                                    ),
+                                    masked_match: masked_row,
+                                    remediation_hint: "계정/비밀번호 표 문서는 전 계정을 새 비밀번호로 변경한 뒤 PC에서 삭제해야 합니다.".to_string(),
+                                });
+                                return;
+                            }
+                        }
+                        if checked_non_empty >= 2 {
+                            break;
+                        }
+                    }
+                }
+            } else if !excluded_doc && idx + 1 < lines.len() && !matched_lines[idx + 1] {
+                // Consecutive vertical table header cells (e.g. HWP 5.0 paragraph-per-cell:
+                // `아이디\n비밀번호\n...\nhong_gd\nKorP@ss2026!`)
+                let l1 = lines[idx + 1].trim();
+                if !trimmed_hdr.is_empty()
+                    && !l1.is_empty()
+                    && trimmed_hdr.chars().count() <= 24
+                    && l1.chars().count() <= 24
+                    && !trimmed_hdr.contains(['.', '?', '!', ':'])
+                    && !l1.contains(['.', '?', '!', ':'])
+                    && self.table_account_hdr.is_match(trimmed_hdr)
+                    && !self.table_password_hdr.is_match(trimmed_hdr)
+                    && self.table_password_hdr.is_match(l1)
                 {
-                    if checked_non_empty >= 2 {
-                        break;
+                    let end_row = (idx + 7).min(lines.len() - 1);
+                    for row in lines.iter().take(end_row + 1).skip(idx + 2) {
+                        let rtrim = row.trim();
+                        if rtrim.is_empty() || rtrim.len() > 256 {
+                            continue;
+                        }
+                        let hit = self.score_memo_password_candidate(rtrim, true).is_some()
+                            || split_table_cells(rtrim)
+                                .iter()
+                                .any(|c| self.score_memo_password_candidate(c, true).is_some());
+                        if hit {
+                            out.push(RawFinding {
+                                severity: Severity::High,
+                                category: FindingCategory::PasswordDocument,
+                                rule_id: "doc.tabular_password_header",
+                                rule_name: "표 형식 계정·비밀번호 목록 감지",
+                                location: format_location(
+                                    section_label,
+                                    Some(idx + 1),
+                                    "세로 표 헤더·데이터",
+                                ),
+                                masked_match: format!("{trimmed_hdr} / {l1} | ****"),
+                                remediation_hint: "계정/비밀번호 표 문서는 전 계정을 새 비밀번호로 변경한 뒤 PC에서 삭제해야 합니다.".to_string(),
+                            });
+                            return;
+                        }
                     }
-                    continue;
-                }
-                let cells = split_table_cells(row);
-                if cells.len() >= 2 {
-                    let has_credential_cell = if header_delim.is_some() {
-                        cells
-                            .iter()
-                            .any(|c| !is_placeholder(c) && has_ascii_credential_char(c))
-                    } else {
-                        cells.iter().any(|c| {
-                            !is_placeholder(c)
-                                && (has_mixed_secret_classes(c)
-                                    || (c.chars().count() >= 6
-                                        && c.chars().any(|ch| ch.is_ascii_digit())))
-                        })
-                    };
-                    if has_credential_cell {
-                        let first_cell = cells.first().copied().unwrap_or("항목");
-                        let masked_row = format!("{first_cell} | **** (총 {}개 열)", cells.len());
-                        out.push(RawFinding {
-                            severity: Severity::High,
-                            category: FindingCategory::PasswordDocument,
-                            rule_id: "doc.tabular_password_header",
-                            rule_name: "표 형식 계정·비밀번호 목록 감지",
-                            location: format_location(
-                                section_label,
-                                Some(idx + 1),
-                                "표 헤더·데이터 행",
-                            ),
-                            masked_match: masked_row,
-                            remediation_hint: "계정/비밀번호 표 문서는 전 계정을 새 비밀번호로 변경한 뒤 PC에서 삭제해야 합니다.".to_string(),
-                        });
-                        return;
-                    }
-                }
-                if checked_non_empty >= 2 {
-                    break;
                 }
             }
         }
@@ -1216,7 +1543,7 @@ impl RuleEngine {
                     .iter()
                     .find(|kw| !kw.is_empty() && line_lower.contains(kw.as_str()))
                     && let Some((ci, start, end)) =
-                        self.find_best_anchored_password(lines, idx, Some(matched_kw))
+                        self.find_best_anchored_password(lines, idx, Some(matched_kw), false)
                 {
                     consumed[idx] = true;
                     consumed[ci] = true;
@@ -1237,15 +1564,18 @@ impl RuleEngine {
                 continue;
             }
 
-            // Layer A: Built-in IPv4 / Email / Account / Workplace Service anchor
+            // Layer A: Built-in IPv4 / Email / Account / ID= / Workplace Service / URL anchor
             let has_builtin_anchor = self.memo_ipv4.is_match(line)
                 || self.memo_email.is_match(line)
                 || self.memo_account.is_match(line)
+                || self.memo_id_assign.is_match(line)
                 || self.memo_service_en.is_match(line)
                 || self.memo_service_ko.is_match(line);
-            if has_builtin_anchor
+            let is_url_anchor = !has_builtin_anchor
+                && (line.contains("https://") || line.contains("http://"));
+            if (has_builtin_anchor || is_url_anchor)
                 && let Some((ci, start, end)) =
-                    self.find_best_anchored_password(lines, idx, None)
+                    self.find_best_anchored_password(lines, idx, None, is_url_anchor)
             {
                 consumed[idx] = true;
                 consumed[ci] = true;
@@ -1261,7 +1591,7 @@ impl RuleEngine {
                 continue;
             }
 
-            // Layer B: Delimited `<id> / <password>` or `<id> | <password>` pair without keyword
+            // Layer B: Delimited `<id> / <password>`, `<id>, <password>`, or multi-column tab pair
             if let Some((start, end)) = self.find_delimited_id_pw_pair(lines[idx]) {
                 consumed[idx] = true;
                 out.push(RawFinding {
@@ -1299,6 +1629,7 @@ impl RuleEngine {
         lines: &[&str],
         anchor_idx: usize,
         exclude_keyword: Option<&str>,
+        require_strong: bool,
     ) -> Option<(usize, usize, usize)> {
         let mut candidate_indices = vec![anchor_idx];
         if let Some(n1) = next_non_empty_idx(lines, anchor_idx) {
@@ -1320,7 +1651,7 @@ impl RuleEngine {
                 continue;
             }
             if let Some((score, start, end)) =
-                self.find_best_memo_token_in_line(line, false, exclude_keyword)
+                self.find_best_memo_token_in_line(line, require_strong, exclude_keyword)
             {
                 let replace = match best {
                     None => true,
@@ -1348,36 +1679,104 @@ impl RuleEngine {
             while i < bytes.len() && is_token_delimiter(bytes[i]) {
                 i += 1;
             }
-            let start = i;
+            let raw_start = i;
             while i < bytes.len() && !is_token_delimiter(bytes[i]) {
                 i += 1;
             }
-            if start < i {
-                let raw_tok = &line[start..i];
-                let tok = trim_trailing_punct(raw_tok);
-                let end = start + tok.len();
-                if let Some(kw) = exclude_keyword
-                    && tok.to_lowercase() == kw
+            if raw_start < i {
+                let raw_tok = &line[raw_start..i];
+                self.consider_memo_token_slice(
+                    line,
+                    raw_start,
+                    i,
+                    require_strong,
+                    exclude_keyword,
+                    &mut best,
+                );
+
+                // Also inspect sub-tokens inside `root/Tricky#2026!` or `PASS:KorP@ss2026!`,
+                // while skipping filesystem paths (`/usr/bin/...`, `./a/b`, `foo/bar/baz`, `C:\...`).
+                let is_fs_path = raw_tok.starts_with('/')
+                    || raw_tok.starts_with('.')
+                    || raw_tok.contains('\\')
+                    || raw_tok.matches('/').count() > 1;
+                if !raw_tok.contains("://")
+                    && !is_fs_path
+                    && (raw_tok.contains(':') || raw_tok.contains('/'))
                 {
-                    continue;
-                }
-                if let Some(score) = self.score_memo_password_candidate(tok, require_strong)
-                    && best.is_none_or(|(bs, _, _)| score > bs)
-                {
-                    best = Some((score, start, end));
+                    let mut sub_start = 0usize;
+                    for (rel_idx, ch) in raw_tok.char_indices() {
+                        if ch == ':' || ch == '/' {
+                            if sub_start < rel_idx {
+                                self.consider_memo_token_slice(
+                                    line,
+                                    raw_start + sub_start,
+                                    raw_start + rel_idx,
+                                    require_strong,
+                                    exclude_keyword,
+                                    &mut best,
+                                );
+                            }
+                            sub_start = rel_idx + 1;
+                        }
+                    }
+                    if sub_start < raw_tok.len() {
+                        self.consider_memo_token_slice(
+                            line,
+                            raw_start + sub_start,
+                            i,
+                            require_strong,
+                            exclude_keyword,
+                            &mut best,
+                        );
+                    }
                 }
             }
         }
         best
     }
 
+    fn consider_memo_token_slice(
+        &self,
+        line: &str,
+        raw_start: usize,
+        raw_end: usize,
+        require_strong: bool,
+        exclude_keyword: Option<&str>,
+        best: &mut Option<(u8, usize, usize)>,
+    ) {
+        let raw_slice = &line[raw_start..raw_end];
+        let unwrapped = unwrap_matching_enclosure(raw_slice);
+        let unwrap_offset = raw_slice.len().saturating_sub(unwrapped.len()) / 2;
+        let base_start = if unwrapped.len() < raw_slice.len()
+            && raw_slice.get(unwrap_offset..unwrap_offset + unwrapped.len()) == Some(unwrapped)
+        {
+            raw_start + unwrap_offset
+        } else {
+            raw_start
+        };
+        let (tok, start, end) =
+            trim_match_with_offsets(line, base_start, base_start + unwrapped.len());
+        if let Some(kw) = exclude_keyword
+            && tok.to_lowercase() == kw
+        {
+            return;
+        }
+        if let Some(score) = self.score_memo_password_candidate(tok, require_strong)
+            && best.is_none_or(|(bs, _, _)| score > bs)
+        {
+            *best = Some((score, start, end));
+        }
+    }
+
     fn find_delimited_id_pw_pair(&self, raw_line: &str) -> Option<(usize, usize)> {
         let trimmed = raw_line.trim();
+        let tab_count = trimmed.matches('\t').count();
         if trimmed.is_empty()
             || trimmed.len() > 256
             || trimmed.starts_with('|')
             || trimmed.matches('|').count() >= 2
-            || trimmed.matches('\t').count() >= 2
+            || tab_count >= 5
             || trimmed.contains("://")
             || trimmed.contains('=')
             || trimmed.contains('{')
@@ -1407,13 +1806,44 @@ impl RuleEngine {
             return None;
         }
 
+        // Multi-column headerless tab rows (e.g. Excel 3-col: `사내망\thong.gd\tKorP@ss2026!`)
+        if tab_count >= 2 {
+            let mut cols: Vec<(usize, &str)> = Vec::new();
+            let mut offset = 0usize;
+            for part in raw_line.split('\t') {
+                cols.push((offset, part));
+                offset += part.len() + 1;
+            }
+            for win in cols.windows(2) {
+                let left = win[0].1.trim();
+                let (right_col_start, right_col_raw) = win[1];
+                let right_trimmed_ws = right_col_raw.len() - right_col_raw.trim_start().len();
+                let right_part = right_col_raw.trim_start();
+                let Some(pw_tok_raw) = right_part.split_whitespace().next() else {
+                    continue;
+                };
+                if !is_valid_id_column_cell(left) {
+                    continue;
+                }
+                let raw_s = right_col_start + right_trimmed_ws;
+                let (pw_tok, start, end) =
+                    trim_match_with_offsets(raw_line, raw_s, raw_s + pw_tok_raw.len());
+                if !left.eq_ignore_ascii_case(pw_tok)
+                    && self.score_memo_password_candidate(pw_tok, true).is_some()
+                {
+                    return Some((start, end));
+                }
+            }
+            return None;
+        }
+
         let leading_ws = raw_line.len() - raw_line.trim_start().len();
         let sep_match = [" / ", " | ", "\t", " : "]
             .iter()
             .filter_map(|sep| trimmed.find(sep).map(|pos| (pos, sep.len())))
             .min_by_key(|(pos, _)| *pos)
             .or_else(|| {
-                // Single '/' or '|' only when neither side looks like a filesystem path, image:tag, or date
+                // Single '|', '/', or 2-col CSV ',' when neither side looks like path/image:tag/prose
                 if let Some(pos) = trimmed.find('|') {
                     Some((pos, 1))
                 } else if let Some(pos) = trimmed.find('/') {
@@ -1432,6 +1862,16 @@ impl RuleEngine {
                     } else {
                         None
                     }
+                } else if trimmed.matches(',').count() == 1
+                    && let Some(pos) = trimmed.find(',')
+                {
+                    let left = trimmed[..pos].trim();
+                    let right = trimmed[pos + 1..].trim();
+                    if !left.contains(char::is_whitespace) && !right.contains(char::is_whitespace) {
+                        Some((pos, 1))
+                    } else {
+                        None
+                    }
                 } else {
                     None
                 }
@@ -1443,44 +1883,17 @@ impl RuleEngine {
         let right_trimmed_start = right_full.len() - right_full.trim_start().len();
         let right_part = right_full.trim_start();
 
-        let left_chars = left.chars().count();
-        let left_lower = left.to_ascii_lowercase();
-        let is_metadata_label = matches!(
-            left_lower.as_str(),
-            "path"
-                | "file"
-                | "line"
-                | "url"
-                | "date"
-                | "time"
-                | "viewport"
-                | "title"
-                | "status"
-                | "error"
-                | "warning"
-                | "note"
-                | "step"
-                | "feature"
-                | "version"
-                | "host"
-        );
-        if !(2..=32).contains(&left_chars)
-            || left.split_whitespace().count() > 2
-            || left.contains('/')
-            || left.contains('\\')
-            || left.contains(':')
-            || is_metadata_label
-            || left.chars().any(|c| matches!(c, '(' | ')' | '[' | ']' | ';' | '<' | '>'))
-            || has_ignored_filename_or_domain_suffix(&left_lower)
-        {
+        if !is_valid_id_column_cell(left) {
             return None;
         }
 
         let pw_tok_raw = right_part.split_whitespace().next()?;
-        let pw_tok = trim_trailing_punct(pw_tok_raw);
-        if self.score_memo_password_candidate(pw_tok, true).is_some() {
-            let start = leading_ws + sep_pos + sep_len + right_trimmed_start;
-            let end = start + pw_tok.len();
+        let raw_start = leading_ws + sep_pos + sep_len + right_trimmed_start;
+        let (pw_tok, start, end) =
+            trim_match_with_offsets(raw_line, raw_start, raw_start + pw_tok_raw.len());
+        if !left.eq_ignore_ascii_case(pw_tok)
+            && self.score_memo_password_candidate(pw_tok, true).is_some()
+        {
             return Some((start, end));
         }
         None
@@ -1534,8 +1947,10 @@ impl RuleEngine {
 
         let has_alpha = tok.chars().any(|c| c.is_ascii_alphabetic());
         let has_lower = tok.chars().any(|c| c.is_ascii_lowercase());
-        let has_upper = tok.chars().any(|c| c.is_ascii_uppercase());
-        let has_digit = tok.chars().any(|c| c.is_ascii_digit());
+        let upper_count = tok.chars().filter(|c| c.is_ascii_uppercase()).count();
+        let has_upper = upper_count > 0;
+        let digit_count = tok.chars().filter(|c| c.is_ascii_digit()).count();
+        let has_digit = digit_count > 0;
         let has_pw_special = tok.chars().any(|c| {
             matches!(
                 c,
@@ -1551,7 +1966,10 @@ impl RuleEngine {
 
         if require_strong {
             let ok = (has_alpha && has_digit && has_pw_special && entropy >= 2.4)
-                || (has_lower && has_upper && has_digit && entropy >= 2.8)
+                || (has_lower
+                    && has_upper
+                    && (digit_count >= 2 || (upper_count >= 2 && has_digit))
+                    && entropy >= 2.8)
                 || (has_lower && has_upper && has_strong_pw_special && entropy >= 2.8);
             if !ok {
                 return None;
@@ -1668,6 +2086,15 @@ impl RuleEngine {
             && tok
                 .bytes()
                 .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+        {
+            return true;
+        }
+
+        if let Some((num_pfx, word)) = tok.split_once('-')
+            && (1..=3).contains(&num_pfx.len())
+            && num_pfx.bytes().all(|b| b.is_ascii_digit())
+            && word.len() >= 2
+            && word.bytes().all(|b| b.is_ascii_alphabetic())
         {
             return true;
         }
@@ -1988,6 +2415,170 @@ fn is_markdown_separator(row: &str) -> bool {
         .all(|c| matches!(c, '-' | '=' | '|' | '+' | ':' | ' ' | '\t'))
 }
 
+fn overlaps_any(accepted: &[LineHit], start: usize, end: usize) -> bool {
+    accepted
+        .iter()
+        .any(|h| start < h.val_end && h.val_start < end)
+}
+
+fn snap_floor_char(s: &str, mut idx: usize) -> usize {
+    idx = idx.min(s.len());
+    while idx > 0 && !s.is_char_boundary(idx) {
+        idx -= 1;
+    }
+    idx
+}
+
+fn snap_ceil_char(s: &str, mut idx: usize) -> usize {
+    idx = idx.min(s.len());
+    while idx < s.len() && !s.is_char_boundary(idx) {
+        idx += 1;
+    }
+    idx
+}
+
+fn is_safe_env_template(lower: &str) -> bool {
+    matches!(
+        lower,
+        ".env.example"
+            | ".env.sample"
+            | ".env.template"
+            | ".env.dist"
+            | ".env.schema"
+            | "example.env"
+            | "sample.env"
+            | "template.env"
+    ) || lower.ends_with(".env.example")
+        || lower.ends_with(".env.sample")
+        || lower.ends_with(".env.template")
+        || lower.ends_with(".example.env")
+        || lower.ends_with(".sample.env")
+        || lower.ends_with(".template.env")
+}
+
+fn has_three_alnum_classes(s: &str) -> bool {
+    let has_lower = s.chars().any(|c| c.is_ascii_lowercase());
+    let has_upper = s.chars().any(|c| c.is_ascii_uppercase());
+    let has_digit = s.chars().any(|c| c.is_ascii_digit());
+    has_lower && has_upper && has_digit
+}
+
+fn is_local_or_example_host(host: &str) -> bool {
+    let bare = if let Some(rest) = host.strip_prefix('[') {
+        rest.split(']').next().unwrap_or(host)
+    } else {
+        host.split(':').next().unwrap_or(host)
+    };
+    let lower = bare.to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "localhost" | "127.0.0.1" | "::1" | "0.0.0.0" | "example.com" | "host.docker.internal"
+    ) || lower.ends_with(".example.com")
+}
+
+fn is_hard_db_placeholder(val: &str) -> bool {
+    let lower = clean_escaped_suffix(val.trim()).to_ascii_lowercase();
+    if lower.is_empty() {
+        return true;
+    }
+    matches!(
+        lower.as_str(),
+        "password"
+            | "passwd"
+            | "pass"
+            | "pwd"
+            | "changeme"
+            | "change_me"
+            | "example"
+            | "sample"
+            | "dummy"
+            | "placeholder"
+            | "your_password"
+            | "your_pass"
+            | "insert_here"
+            | "required"
+            | "optional"
+            | "none"
+            | "null"
+            | "empty"
+    ) || lower.starts_with("your_")
+        || lower.starts_with("example_")
+        || lower.starts_with("dummy_")
+        || val
+            .chars()
+            .all(|c| c == '*' || c == 'x' || c == 'X' || c == '#')
+}
+
+fn unwrap_matching_enclosure(s: &str) -> &str {
+    if s.len() >= 6
+        && ((s.starts_with('(') && s.ends_with(')'))
+            || (s.starts_with('[') && s.ends_with(']')))
+    {
+        return &s[1..s.len() - 1];
+    }
+    s
+}
+
+fn is_valid_id_column_cell(left: &str) -> bool {
+    let left_chars = left.chars().count();
+    let left_lower = left.to_ascii_lowercase();
+    let is_metadata_label = matches!(
+        left_lower.as_str(),
+        "path"
+            | "file"
+            | "line"
+            | "url"
+            | "date"
+            | "time"
+            | "viewport"
+            | "title"
+            | "status"
+            | "error"
+            | "warning"
+            | "note"
+            | "step"
+            | "feature"
+            | "version"
+            | "host"
+    );
+    (2..=32).contains(&left_chars)
+        && left.split_whitespace().count() <= 2
+        && !is_metadata_label
+        && left.chars().any(char::is_alphanumeric)
+        && left
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '.' | '_' | '-' | '@' | ' '))
+        && !has_ignored_filename_or_domain_suffix(&left_lower)
+}
+
+fn strip_escaped_suffix_tail(mut s: &str) -> &str {
+    if let Some(idx) = [r"\r", r"\n"]
+        .iter()
+        .filter_map(|esc| s.find(esc))
+        .min()
+    {
+        s = &s[..idx];
+    }
+    while let Some(stripped) = s
+        .strip_suffix(r"\n")
+        .or_else(|| s.strip_suffix(r"\r"))
+        .or_else(|| s.strip_suffix(r"\t"))
+    {
+        s = stripped;
+    }
+    s
+}
+
+fn trim_match_with_offsets(line: &str, raw_start: usize, raw_end: usize) -> (&str, usize, usize) {
+    let raw = &line[raw_start..raw_end];
+    let no_esc = strip_escaped_suffix_tail(raw);
+    let lead = no_esc.len() - no_esc.trim_start_matches(['"', '\'']).len();
+    let cleaned = trim_trailing_punct(&no_esc[lead..]);
+    let start = raw_start + lead;
+    let end = start + cleaned.len();
+    (cleaned, start, end)
+}
+
 fn trim_trailing_punct(s: &str) -> &str {
     let mut out = s.trim_start_matches(['"', '\'']);
     while let Some(last) = out.chars().next_back() {
@@ -2016,22 +2607,8 @@ fn trim_trailing_punct(s: &str) -> &str {
     out
 }
 
-fn clean_escaped_suffix(mut s: &str) -> &str {
-    if let Some(idx) = [r"\r", r"\n"]
-        .iter()
-        .filter_map(|esc| s.find(esc))
-        .min()
-    {
-        s = &s[..idx];
-    }
-    while let Some(stripped) = s
-        .strip_suffix(r"\n")
-        .or_else(|| s.strip_suffix(r"\r"))
-        .or_else(|| s.strip_suffix(r"\t"))
-    {
-        s = stripped;
-    }
-    trim_trailing_punct(s)
+fn clean_escaped_suffix(s: &str) -> &str {
+    trim_trailing_punct(strip_escaped_suffix_tail(s))
 }
 
 fn has_ascii_credential_char(s: &str) -> bool {
@@ -2112,6 +2689,9 @@ pub fn is_placeholder(val: &str) -> bool {
     ) || lower.starts_with("your_")
         || lower.starts_with("example_")
         || lower.starts_with("dummy_")
+        || lower.starts_with("123456789")
+        || lower.ends_with("...")
+        || lower.ends_with("..")
     {
         return true;
     }
@@ -2525,5 +3105,245 @@ font_hash = "sha512-pPWXpBv123456AA=="
         assert_eq!(f.category, FindingCategory::ManualReviewMemo);
         assert!(!f.masked_match.contains("사과나무"));
         assert!(!f.masked_match.contains("1234"));
+    }
+
+    #[test]
+    fn red_team_prefixed_env_json_multisecret_and_korean_memos() {
+        let engine = RuleEngine::new();
+
+        // 1. Filenames: .envrc, .env_prod, prod.env, .claude/.credentials.json vs *.example.env
+        assert!(engine.scan_filename(Path::new("/app/.envrc")).is_some());
+        assert!(engine.scan_filename(Path::new("/app/prod.env")).is_some());
+        assert!(engine.scan_filename(Path::new("/app/.env_prod")).is_some());
+        assert!(
+            engine
+                .scan_filename(Path::new("/home/u/.claude/.credentials.json"))
+                .is_some()
+        );
+        assert!(engine.scan_filename(Path::new("/app/sample.env")).is_none());
+        assert!(engine.scan_filename(Path::new("/app/prod.env.example")).is_none());
+
+        // 2. Prefixed .env keys, camelCase JSON keys, Redis empty-user URI, Claude OAuth, Notion legacy, Google OAuth
+        let claude_oat = format!(
+            "{}{}",
+            "sk-ant-oat01-",
+            "AbCdEf0123456789GhIjKlMnOpQrStUvWxYz0123456789"
+        );
+        let notion_leg = format!(
+            "{}{}",
+            "secret_",
+            "AbCdEf0123456789GhIjKlMnOpQrStUvWxYz1234567"
+        );
+        let g_oauth = format!("{}{}", "GOCSPX-", "AbCdEf0123456789GhIjKlMnOpQr");
+        let env_payload = format!(
+            "POSTGRES_PASSWORD=PgProd!2026\n\
+             JWT_SECRET=JwtSigningProdSecret_9988\n\
+             ENCRYPTION_KEY=EncKeyAlphaBetaGamma_2026\n\
+             ACCESS_TOKEN=Tok998877665544aaBB\n\
+             REDIS_URL=redis://:RedisProd99!@10.0.1.25:6379/0\n\
+             DB_REMOTE=postgres://admin:test1234@10.10.20.30:5432/prod\n\
+             CLAUDE={claude_oat}\n\
+             NOTION={notion_leg}\n\
+             OAUTH={g_oauth}\n"
+        );
+        let env_hits =
+            engine.scan_text(Path::new("/app/prod.env"), None, &env_payload, 512, false, &[]);
+        assert_eq!(env_hits.len(), 9, "expected all 9 secrets in env, got {env_hits:#?}");
+
+        // JSON with quoted keys, multiple secrets on one line, and >9KB minified line
+        let aws_k = format!("{}{}", "AKIA", "8888JSONTESTKEY1");
+        let gsk_k = format!(
+            "{}{}",
+            "gsk_",
+            "AbCdEf0123456789GhIjKlMnOpQrStUvWxYz0123456789AbCdEf"
+        );
+        let single_line_json = format!(
+            "{{\"padding\":\"{}\",\"password\":\"JsonPass!2026\",\"clientSecret\":\"CsProd_99887766\",\"aws\":\"{aws_k}\",\"groq\":\"{gsk_k}\",\"max_tokens\":8192,\"public_key\":\"ssh-ed25519\"}}",
+            "a".repeat(9000)
+        );
+        let json_hits = engine.scan_text(
+            Path::new("/app/mcp.json"),
+            None,
+            &single_line_json,
+            single_line_json.len() as u64,
+            false,
+            &[],
+        );
+        assert!(json_hits.len() >= 4, "expected 4 secrets from >9KB line, got {json_hits:#?}");
+        for h in &json_hits {
+            assert!(!h.masked_match.contains("JsonPass!2026"));
+            assert!(!h.masked_match.contains("CsProd_99887766"));
+            assert!(!h.masked_match.contains(&aws_k));
+            assert!(!h.masked_match.contains(&gsk_k));
+            assert!(!h.rule_name.is_empty());
+        }
+
+        // Code literal quoted password & FP suppression for PUBLIC_KEY / max_tokens / auth_bypass
+        let code_sample = "const DB_PASS = \"Company2026!\";\nconst PUBLIC_KEY = \"ssh-rsa\";\nlet auth_bypass = \"enabled123\";\n";
+        let code_hits = engine.scan_text(Path::new("/app/cfg.ts"), None, code_sample, 128, false, &[]);
+        assert_eq!(code_hits.len(), 1, "expected only DB_PASS in cfg.ts, got {code_hits:#?}");
+
+        // 3. Casual Korean memos, wrapped parens, quoted delimited pair off-by-one check, 2-col CSV, 3-col Excel, vertical HWP cells
+        let memo = concat!(
+            "ID: hong_gd / PASS: KorP@ss2026!\n",
+            "10.20.30.40 root/Tricky#2026!\n",
+            "비밀번호(초기): (ChangeMe2026!)\n",
+            "비밀번호: SEOUL_2026\n",
+            "csv_user,CsvPass!2026\n",
+            "quoted.user / \"Pass2026!\"\n",
+            "사내망\thong.gd\tExcel3Col!2026\n",
+        );
+        let memo_hits = engine.scan_text(
+            Path::new("/home/u/Desktop/memo.txt"),
+            None,
+            memo,
+            memo.len() as u64,
+            true,
+            &[],
+        );
+        assert_eq!(memo_hits.len(), 7, "expected all 7 memo lines matched, got {memo_hits:#?}");
+        for secret in [
+            "KorP@ss2026!",
+            "Tricky#2026!",
+            "ChangeMe2026!",
+            "SEOUL_2026",
+            "CsvPass!2026",
+            "Pass2026!",
+            "Excel3Col!2026",
+        ] {
+            for h in &memo_hits {
+                assert!(
+                    !h.masked_match.contains(secret),
+                    "secret `{secret}` leaked in `{}`",
+                    h.masked_match
+                );
+            }
+        }
+
+        // HWP vertical cell headers (`아이디\n비밀번호\n...\nKorP@ss2026!`)
+        let hwp_vertical = "구분\n아이디\n비밀번호\n사내시스템\nhong_gd\nKorP@ss2026!\n";
+        let hwp_hits = engine.scan_text(
+            Path::new("/home/u/Desktop/accounts.hwp"),
+            Some("HWP 본문(Section0)"),
+            hwp_vertical,
+            128,
+            false,
+            &[],
+        );
+        assert!(
+            hwp_hits.iter().any(|f| f.rule_id == "doc.tabular_password_header"),
+            "expected vertical HWP table detected, got {hwp_hits:#?}"
+        );
+
+        // Live-PC FP guards: Rust namespaced call, your-*-here templates, doc prose table, git helper path,
+        // XML Product ID, case-duplicate Excel SKU columns, garbled PDF stream noise, and `.env.example` parenthetical.
+        assert!(
+            engine
+                .scan_text(
+                    Path::new("/repo/src/security.rs"),
+                    None,
+                    "let secret = Zeroizing::new(raw.trim().to_string());\n",
+                    64,
+                    false,
+                    &[]
+                )
+                .is_empty()
+        );
+        assert!(
+            engine
+                .scan_text(
+                    Path::new("/repo/.env.example"),
+                    None,
+                    "OPENAI_API_KEY=your-openai-key-here\n# 일반 인증키 (Decoding 키 권장)\nTELEGRAM=123456:ABC-DEF1234\n",
+                    128,
+                    false,
+                    &[]
+                )
+                .is_empty()
+        );
+        assert!(
+            engine
+                .scan_text(
+                    Path::new("/repo/SAFETY_PROOF_SUMMARY.md"),
+                    None,
+                    "| 구성요소 | 사용자 우려 | 차단 | 검증 |\n| 파일 시스템 | 암호화 파일 지우나? | 읽기전용 | 0건 |\n",
+                    128,
+                    true,
+                    &[]
+                )
+                .is_empty()
+        );
+        assert!(
+            engine
+                .scan_text(
+                    Path::new("/repo/.git/config"),
+                    None,
+                    "[credential]\n\thelper = /mnt/c/Program Files/Git/mingw64/bin/git-credential-manager.exe\n",
+                    128,
+                    true,
+                    &[]
+                )
+                .is_empty()
+        );
+        assert!(
+            engine
+                .scan_text(
+                    Path::new("/tmp/configuration.xml"),
+                    Some("ZIP(configuration.xml)"),
+                    "<Configuration><Add><Product ID=\"ProPlus2019Volume\"/></Add></Configuration>\n",
+                    96,
+                    true,
+                    &[]
+                )
+                .is_empty()
+        );
+        assert!(
+            engine
+                .scan_text(
+                    Path::new("/home/u/Desktop/kw.xlsx"),
+                    Some("Excel(sheet2)"),
+                    "Spain\toled65c16la\tOled65c16la\t20\n",
+                    64,
+                    false,
+                    &[]
+                )
+                .is_empty()
+        );
+        assert!(
+            engine
+                .scan_text(
+                    Path::new("/home/u/Downloads/raw.pdf"),
+                    Some("PDF 본문"),
+                    "+! $N$ : %J28#01a!\n",
+                    64,
+                    false,
+                    &[]
+                )
+                .is_empty()
+        );
+        assert!(
+            engine
+                .scan_text(
+                    Path::new("/home/u/Desktop/notes.txt"),
+                    None,
+                    "- 상호 연결된 위키 노드와 3-Pane 시각화 대시보드\nTELEGRAM_BOT_TOKEN=123456789:AA...\n",
+                    128,
+                    true,
+                    &[]
+                )
+                .is_empty()
+        );
+        assert!(
+            engine
+                .scan_text(
+                    Path::new("/home/u/project/src/rules.rs"),
+                    None,
+                    r#"Regex::new(r"(?i)(?:접속키|인증키|(?:\A|[\s|/])암호)").unwrap();"#,
+                    128,
+                    false,
+                    &[]
+                )
+                .is_empty()
+        );
     }
 }

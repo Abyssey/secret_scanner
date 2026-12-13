@@ -85,17 +85,10 @@ pub fn resolve_targets(preset: ScanPreset, custom_paths: &[String]) -> Vec<PathB
                 }
                 push_app_config_roots(&mut raw);
             } else {
-                #[cfg(target_os = "windows")]
-                {
-                    push_windows_wsl_distro_homes(&mut raw);
+                if let Some(home) = dirs::home_dir() {
+                    push_config_only_root(&home, &mut raw);
                 }
-                #[cfg(not(target_os = "windows"))]
-                {
-                    if let Some(home) = dirs::home_dir() {
-                        push_config_only_root(&home, &mut raw);
-                    }
-                    push_app_config_roots(&mut raw);
-                }
+                push_app_config_roots(&mut raw);
             }
         }
         ScanPreset::QuickAttackerTargets => {
@@ -180,6 +173,7 @@ fn push_app_config_roots(raw: &mut Vec<PathBuf>) {
     if let Some(data_local) = dirs::data_local_dir() {
         raw.push(data_local.join("DBeaverData"));
         raw.push(data_local.join("Packages/Microsoft.WindowsTerminal_8wekyb3d8bbwe/LocalState"));
+        raw.push(data_local.join("Packages/Microsoft.WindowsNotepad_8wekyb3d8bbwe/LocalState/TabState"));
     }
     if let Some(data_dir) = dirs::data_dir() {
         raw.push(data_dir.join("DBeaverData"));
@@ -190,6 +184,7 @@ fn push_windows_roaming_configs(user_dir: &Path, raw: &mut Vec<PathBuf>) {
     for sub in [
         "AppData/Roaming/FileZilla",
         "AppData/Roaming/DBeaverData",
+        "AppData/Local/DBeaverData",
         "AppData/Roaming/HeidiSQL",
         "AppData/Roaming/MobaXterm",
         "AppData/Roaming/mRemoteNG",
@@ -200,6 +195,7 @@ fn push_windows_roaming_configs(user_dir: &Path, raw: &mut Vec<PathBuf>) {
         "AppData/Roaming/Cursor/User",
         "AppData/Roaming/Code/User",
         "AppData/Roaming/Windsurf/User",
+        "AppData/Roaming/gcloud",
         "AppData/Roaming/GitHub CLI",
         "AppData/Roaming/rclone",
         "AppData/Roaming/postgresql",
@@ -210,33 +206,10 @@ fn push_windows_roaming_configs(user_dir: &Path, raw: &mut Vec<PathBuf>) {
         "AppData/Roaming/Notepad++/backup",
         "AppData/Roaming/Microsoft/Windows/PowerShell/PSReadLine",
         "AppData/Roaming/WinSCP.ini",
+        "AppData/Local/Packages/Microsoft.WindowsNotepad_8wekyb3d8bbwe/LocalState/TabState",
         "OpenVPN/config",
     ] {
         raw.push(user_dir.join(sub));
-    }
-}
-
-#[cfg(target_os = "windows")]
-fn push_windows_wsl_distro_homes(raw: &mut Vec<PathBuf>) {
-    const DISTROS: &[&str] = &[
-        "Ubuntu",
-        "Ubuntu-24.04",
-        "Ubuntu-22.04",
-        "Ubuntu-20.04",
-        "Debian",
-        "kali-linux",
-        "Arch",
-        "Alpine",
-        "openSUSE-Tumbleweed",
-        "FedoraLinux-42",
-    ];
-    for prefix in [r"\\wsl.localhost", r"\\wsl$"] {
-        for distro in DISTROS {
-            let candidate = PathBuf::from(format!(r"{prefix}\{distro}\home"));
-            if candidate.exists() {
-                raw.push(candidate);
-            }
-        }
     }
 }
 
@@ -327,12 +300,31 @@ fn push_quick_user_root(user_root: &Path, include_onedrive: bool, out: &mut Vec<
         "repos",
         "git",
         "work",
+        "source/repos",
+        "IdeaProjects",
+        "PycharmProjects",
     ] {
         out.push(user_root.join(rel));
     }
     push_config_only_root(user_root, out);
-    if include_onedrive {
-        out.push(user_root.join("OneDrive"));
+    // Catch files saved directly inside the user root (e.g. C:\Users\<user>\비밀번호.txt or .env.prod)
+    if let Ok(entries) = std::fs::read_dir(user_root) {
+        for entry in entries.flatten() {
+            let Ok(ft) = entry.file_type() else {
+                continue;
+            };
+            let is_top_file = ft.is_file();
+            let is_onedrive_dir = include_onedrive
+                && ft.is_dir()
+                && entry
+                    .file_name()
+                    .to_string_lossy()
+                    .to_ascii_lowercase()
+                    .starts_with("onedrive");
+            if is_top_file || is_onedrive_dir {
+                out.push(entry.path());
+            }
+        }
     }
 }
 
@@ -425,9 +417,21 @@ pub fn should_skip_dir(path: &Path) -> bool {
             | "dawnwebgpucache"
             | "dawngraphitecache"
             | "crashpad"
-            | "temp"
-            | "tmp"
-            | ".cargo"
+            | "workspacestorage"
+            | "globalstorage"
+            | "indexeddb"
+            | "service worker"
+            | "local storage"
+            | "session storage"
+            | "blob_storage"
+            | "partitions"
+            | ".terraform"
+            | ".svn"
+            | ".hg"
+            | ".zig-cache"
+            | "zig-out"
+            | "coverage"
+            | "htmlcov"
             | ".rustup"
             | ".npm"
             | ".pnpm-store"
@@ -482,11 +486,24 @@ pub fn should_skip_dir(path: &Path) -> bool {
         || path_lower.ends_with("/.git/hooks")
         || path_lower.ends_with("/.git/refs")
         || path_lower.ends_with("/.git/info")
+        || ((path_lower.contains("/.git/modules/") || path_lower.contains("/.git/worktrees/"))
+            && (path_lower.ends_with("/objects")
+                || path_lower.ends_with("/logs")
+                || path_lower.ends_with("/hooks")
+                || path_lower.ends_with("/refs")
+                || path_lower.ends_with("/info")))
+        || path_lower.ends_with("/.cargo/registry")
+        || path_lower.ends_with("/.cargo/git")
+        || path_lower.ends_with("/.cargo/bin")
         || path_lower.ends_with("/.m2/repository")
         || path_lower.ends_with("/.gradle/caches")
         || path_lower.ends_with("/.gradle/wrapper")
         || path_lower.ends_with("/.gradle/daemon")
         || path_lower.ends_with("/appdata/local/temp")
+        || path_lower.ends_with("/windows/temp")
+        || path_lower.ends_with("/code/user/history")
+        || path_lower.ends_with("/cursor/user/history")
+        || path_lower.ends_with("/windsurf/user/history")
         || path_lower.ends_with("/programdata/microsoft")
         || path_lower.ends_with("/library/caches")
         || path_lower.ends_with("/.gemini/antigravity")
@@ -526,6 +543,7 @@ pub fn should_skip_dir(path: &Path) -> bool {
         || path_lower.ends_with("/.cursor/extensions")
         || path_lower.ends_with("/.vscode/extensions")
         || path_lower.ends_with("/.agents/skills")
+        || path_lower.ends_with("/.abyss/session-handoff")
         || path_lower.ends_with("/warcraft iii/custommapdata")
         || path_lower.ends_with("/.local/opt")
         || path_lower.ends_with("/.local/lib")
@@ -563,7 +581,7 @@ pub fn should_skip_dir(path: &Path) -> bool {
 
     matches!(
         path_str.as_str(),
-        "/proc" | "/sys" | "/dev" | "/run" | "/usr" | "/snap"
+        "/proc" | "/sys" | "/dev" | "/run" | "/usr" | "/snap" | "/tmp" | "/var/tmp"
     )
 }
 
@@ -573,6 +591,8 @@ pub fn is_manual_memo_priority_dir(path: &Path) -> bool {
         || lower.contains("/documents/")
         || lower.contains("/downloads/")
         || lower.contains("/onedrive/")
+        || lower.contains("/onedrive - ")
+        || lower.contains("/tabstate/")
         || lower.contains("/notepad++/backup/")
         || lower.contains("/바탕 화면/")
         || lower.contains("/문서/")
@@ -703,7 +723,11 @@ pub fn document_priority_tier(path: &Path, category: FindingCategory) -> u8 {
         category,
         FindingCategory::RemoteDbTool | FindingCategory::PrivateKeyCert
     ) || file_name_lower == ".env"
+        || file_name_lower == ".envrc"
         || file_name_lower.starts_with(".env.")
+        || file_name_lower.starts_with(".env_")
+        || file_name_lower.starts_with(".env-")
+        || ext == "env"
         || matches!(
             file_name_lower.as_str(),
             "mcp.json" | ".mcp.json" | "rclone.conf" | "hosts.yml" | "credentials.tfrc.json"
@@ -774,6 +798,12 @@ mod tests {
         assert!(should_skip_dir(Path::new("/home/user/.local/opt")));
         assert!(should_skip_dir(Path::new("/home/user/.local/share/uv")));
         assert!(should_skip_dir(Path::new("/mnt/c/Users/User/AppData/Local/Programs")));
+        assert!(should_skip_dir(Path::new("/home/user/.cargo/registry")));
+        assert!(should_skip_dir(Path::new("/home/user/.config/Code/User/workspaceStorage")));
+        assert!(should_skip_dir(Path::new("/tmp")));
+        assert!(!should_skip_dir(Path::new("/home/user/Desktop/temp")));
+        assert!(!should_skip_dir(Path::new("/home/user/Downloads/tmp")));
+        assert!(!should_skip_dir(Path::new("/home/user/.cargo")));
     }
 
     #[test]

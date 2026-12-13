@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::io::{Cursor, Read};
 
 use zeroize::Zeroizing;
@@ -44,31 +45,41 @@ pub fn extract_ole_office_sections(bytes: &[u8]) -> Vec<(String, String)> {
     out
 }
 
+fn push_utf16_candidate(run: &str, seen: &mut HashSet<String>, lines: &mut String) {
+    let trimmed = run.trim();
+    let count = trimmed.chars().count();
+    let has_hangul = trimmed.chars().any(is_hangul_char);
+    let all_hangul = count > 0 && trimmed.chars().all(is_hangul_char);
+    let accept = count >= 5 || (has_hangul && count >= 3) || (all_hangul && count >= 2);
+    if accept && seen.insert(trimmed.to_string()) {
+        lines.push_str(trimmed);
+        lines.push('\n');
+    }
+}
+
 fn carve_printable_strings(data: &[u8]) -> String {
     let mut lines = String::new();
+    let mut seen: HashSet<String> = HashSet::new();
 
-    // 1. Carve UTF-16LE runs (common in Excel BIFF8 SST & Word Unicode runs)
-    let mut utf16_run = String::new();
-    let mut i = 0usize;
-    while i + 1 < data.len() && lines.len() < 1024 * 1024 {
-        let cu = u16::from_le_bytes([data[i], data[i + 1]]);
-        if let Some(ch) = char::from_u32(u32::from(cu))
-            && is_useful_doc_char(ch)
-        {
-            utf16_run.push(ch);
+    // 1. Carve UTF-16LE runs across both even (0) and odd (1) byte alignments, because
+    //    Excel BIFF8 SST records prefix each string with a 3-byte header, shifting offsets to odd.
+    for parity in [0usize, 1usize] {
+        let mut utf16_run = String::new();
+        let mut i = parity;
+        while i + 1 < data.len() && lines.len() < 1024 * 1024 {
+            let cu = u16::from_le_bytes([data[i], data[i + 1]]);
+            if let Some(ch) = char::from_u32(u32::from(cu))
+                && is_useful_doc_char(ch)
+            {
+                utf16_run.push(ch);
+                i += 2;
+                continue;
+            }
+            push_utf16_candidate(&utf16_run, &mut seen, &mut lines);
+            utf16_run.clear();
             i += 2;
-            continue;
         }
-        if utf16_run.chars().count() >= 5 {
-            lines.push_str(utf16_run.trim());
-            lines.push('\n');
-        }
-        utf16_run.clear();
-        i += 2;
-    }
-    if utf16_run.chars().count() >= 5 {
-        lines.push_str(utf16_run.trim());
-        lines.push('\n');
+        push_utf16_candidate(&utf16_run, &mut seen, &mut lines);
     }
 
     // 2. Carve ASCII printable runs (>= 6 chars)
@@ -83,7 +94,7 @@ fn carve_printable_strings(data: &[u8]) -> String {
             && let Ok(s) = std::str::from_utf8(&data[st..idx])
         {
             let trimmed = s.trim();
-            if trimmed.len() >= 6 {
+            if trimmed.len() >= 6 && seen.insert(trimmed.to_string()) {
                 lines.push_str(trimmed);
                 lines.push('\n');
             }
@@ -94,7 +105,7 @@ fn carve_printable_strings(data: &[u8]) -> String {
         && let Ok(s) = std::str::from_utf8(&data[st..])
     {
         let trimmed = s.trim();
-        if trimmed.len() >= 6 {
+        if trimmed.len() >= 6 && seen.insert(trimmed.to_string()) {
             lines.push_str(trimmed);
             lines.push('\n');
         }
@@ -103,10 +114,10 @@ fn carve_printable_strings(data: &[u8]) -> String {
     lines
 }
 
+fn is_hangul_char(ch: char) -> bool {
+    ('\u{AC00}'..='\u{D7A3}').contains(&ch) || ('\u{3131}'..='\u{318E}').contains(&ch)
+}
+
 fn is_useful_doc_char(ch: char) -> bool {
-    ch.is_ascii_graphic()
-        || ch == ' '
-        || ch == '\t'
-        || ('\u{AC00}'..='\u{D7A3}').contains(&ch)
-        || ('\u{3131}'..='\u{318E}').contains(&ch)
+    ch.is_ascii_graphic() || ch == ' ' || ch == '\t' || is_hangul_char(ch)
 }

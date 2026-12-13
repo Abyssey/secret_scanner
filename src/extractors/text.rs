@@ -1,21 +1,48 @@
+use std::ops::Deref;
+
+use zeroize::Zeroizing;
+
+pub enum DecodedText<'a> {
+    Borrowed(&'a str),
+    Owned(Zeroizing<String>),
+}
+
+impl Deref for DecodedText<'_> {
+    type Target = str;
+
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Borrowed(s) => s,
+            Self::Owned(s) => s.as_str(),
+        }
+    }
+}
+
+/// Fast pre-check on initial 4 KB header before reading remaining megabytes of an extensionless
+/// or non-container file: non-UTF16 binaries always contain NUL bytes early.
+pub fn is_likely_binary_header(header: &[u8]) -> bool {
+    !header.starts_with(&[0xFF, 0xFE]) && !header.starts_with(&[0xFE, 0xFF]) && header.contains(&0)
+}
+
 /// Decodes UTF-8, UTF-16LE/BE (with BOM), or Korean CP949/EUC-KR plain text bytes.
-/// Returns `None` for binary files.
-pub fn decode_text_bytes(bytes: &[u8]) -> Option<String> {
+/// Returns `None` for binary files. UTF-8 borrows zero-copy from the caller's `Zeroizing<Vec<u8>>`;
+/// transcoded UTF-16/CP949 strings remain wrapped in `Zeroizing<String>`.
+pub fn decode_text_bytes(bytes: &[u8]) -> Option<DecodedText<'_>> {
     if bytes.is_empty() {
-        return Some(String::new());
+        return Some(DecodedText::Borrowed(""));
     }
 
     if bytes.starts_with(&[0xFF, 0xFE]) {
         let (cow, _, had_errors) = encoding_rs::UTF_16LE.decode(&bytes[2..]);
         if !had_errors {
-            return Some(cow.into_owned());
+            return Some(DecodedText::Owned(Zeroizing::new(cow.into_owned())));
         }
         return None;
     }
     if bytes.starts_with(&[0xFE, 0xFF]) {
         let (cow, _, had_errors) = encoding_rs::UTF_16BE.decode(&bytes[2..]);
         if !had_errors {
-            return Some(cow.into_owned());
+            return Some(DecodedText::Owned(Zeroizing::new(cow.into_owned())));
         }
         return None;
     }
@@ -28,18 +55,71 @@ pub fn decode_text_bytes(bytes: &[u8]) -> Option<String> {
     }
 
     if let Ok(utf8) = std::str::from_utf8(payload) {
-        return Some(utf8.to_string());
+        return Some(DecodedText::Borrowed(utf8));
     }
 
     // Fallback to Windows Korean CP949 (WHATWG EUC-KR superset in encoding_rs)
     let (cow, _, _) = encoding_rs::EUC_KR.decode(payload);
-    let text = cow.into_owned();
+    let text = Zeroizing::new(cow.into_owned());
     let replacement_count = text.chars().filter(|&c| c == '\u{FFFD}').count();
     let char_count = text.chars().count().max(1);
     if payload.len() > 64 && replacement_count * 10 > char_count {
         return None;
     }
-    Some(text)
+    Some(DecodedText::Owned(text))
+}
+
+/// Carves UTF-16LE unsaved text runs from Windows 11 Notepad `TabState/*.bin` cache files.
+pub fn decode_notepad_tabstate_bytes(bytes: &[u8]) -> Option<Zeroizing<String>> {
+    if bytes.len() < 8 {
+        return None;
+    }
+    let mut out = Zeroizing::new(String::new());
+    for parity in [0usize, 1usize] {
+        let mut run = Zeroizing::new(String::new());
+        let mut i = parity;
+        while i + 1 < bytes.len() && out.len() < 256 * 1024 {
+            let cu = u16::from_le_bytes([bytes[i], bytes[i + 1]]);
+            if let Some(ch) = char::from_u32(u32::from(cu))
+                && is_notepad_char(ch)
+            {
+                run.push(ch);
+                i += 2;
+                continue;
+            }
+            push_notepad_run(&run, &mut out);
+            run.clear();
+            i += 2;
+        }
+        push_notepad_run(&run, &mut out);
+    }
+    if out.trim().is_empty() {
+        None
+    } else {
+        Some(out)
+    }
+}
+
+fn push_notepad_run(run: &str, out: &mut String) {
+    let trimmed = run.trim();
+    let useful = trimmed
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .count();
+    if useful >= 4 {
+        let normalized = trimmed.replace('\r', "\n");
+        if !out.contains(&normalized) {
+            out.push_str(&normalized);
+            out.push('\n');
+        }
+    }
+}
+
+fn is_notepad_char(ch: char) -> bool {
+    ch.is_ascii_graphic()
+        || matches!(ch, ' ' | '\t' | '\n' | '\r')
+        || ('\u{AC00}'..='\u{D7A3}').contains(&ch)
+        || ('\u{3131}'..='\u{318E}').contains(&ch)
 }
 
 #[cfg(test)]
@@ -47,7 +127,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn decodes_utf8_utf16_and_cp949() {
+    fn decodes_utf8_utf16_cp949_and_notepad_tabstate() {
         assert_eq!(decode_text_bytes("비밀번호: 1234".as_bytes()).as_deref(), Some("비밀번호: 1234"));
 
         // CP949 bytes for "비밀번호: Test1234!"
@@ -66,5 +146,15 @@ mod tests {
 
         // Binary NUL rejection
         assert!(decode_text_bytes(&[0x00, 0x01, 0x02, 0x03]).is_none());
+        assert!(is_likely_binary_header(&[0x7F, b'E', b'L', b'F', 0x00]));
+        assert!(!is_likely_binary_header(&[0xFF, 0xFE, b'P', 0x00]));
+
+        // Windows 11 Notepad TabState binary carving (odd-aligned header prefix)
+        let mut tab = b"NP\0\x01\x02\x00\x00".to_vec();
+        for cu in "메모장 비번: NoteP@ss2026!\r\n".encode_utf16() {
+            tab.extend_from_slice(&cu.to_le_bytes());
+        }
+        let carved = decode_notepad_tabstate_bytes(&tab).expect("tabstate");
+        assert!(carved.contains("NoteP@ss2026!"));
     }
 }

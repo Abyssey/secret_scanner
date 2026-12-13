@@ -54,11 +54,11 @@
 
 ## 5. 최신 검증 및 공식 바이너리 SHA-256 해시
 
-- **자동화 테스트 (`cargo test --all-targets`)**: 총 **34개 테스트 통과** (단위 19 + 통합 11 + 보안감사 4, 실패 0건) + **`npx astryx doctor --built .`** (`28 pass, 0 warn, 0 fail`)
+- **자동화 테스트 (`cargo test --all-targets`)**: 총 **38개 테스트 통과** (단위 22 + 통합 12 + 보안감사 4, 실패 0건) + **`npx astryx doctor --built .`** (`28 pass, 0 warn, 0 fail`)
 - **정적 린트 (`cargo clippy --all-targets -- -D warnings`)**: 경고 **0건**
 - **ELF / PE32+ 기계어 심볼 감사**: 아웃바운드 `connect`·DNS(`getaddrinfo`)·파일삭제(`DeleteFileW`/`unlink`)·DPAPI(`CryptUnprotectData`) 심볼 **0건**
 
 ```text
-169cfd1d4cceacedbda6d9714abdb6850d6661a8a2b797041e1fd92056e85df3  local-secret-audit
-834ffe2c07a001b1ba21759d39f935411cbbbb3ed1b04184e12e37dd4ab8a213  local-secret-audit.exe
+30ac717b2ce6e1e60524062cdcf8543c22f8efe3b29b57671b6a95651216aaaa  local-secret-audit
+d9b88c01576f7bb6586cdd949779b3785724b982801fd1baeb507c90bcb63085  local-secret-audit.exe
 ```

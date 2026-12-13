@@ -4,8 +4,8 @@ use std::path::Path;
 use zeroize::Zeroizing;
 use zip::ZipArchive;
 
-use crate::extractors::{ooxml, pdf, text};
-use crate::model::RawFinding;
+use crate::extractors::{encrypted, hwp, ole_strings, ooxml, pdf, text};
+use crate::model::{FindingCategory, RawFinding};
 use crate::rules::RuleEngine;
 
 const MAX_ZIP_INSPECT_ENTRIES: usize = 128;
@@ -17,6 +17,7 @@ const MAX_CUMULATIVE_ZIP_BYTES: usize = 4 * 1024 * 1024;
 pub fn scan_zip_in_memory(
     bytes: &[u8],
     rules: &RuleEngine,
+    include_encrypted: bool,
     custom_keywords: &[String],
 ) -> Vec<RawFinding> {
     let Ok(mut archive) = ZipArchive::new(Cursor::new(bytes)) else {
@@ -84,10 +85,53 @@ pub fn scan_zip_in_memory(
         }
         cumulative_bytes += entry_bytes.len();
 
+        if let Some(enc_hit) = encrypted::detect_encrypted(inner_path, &entry_bytes) {
+            if include_encrypted {
+                findings.push(RawFinding {
+                    severity: enc_hit.severity,
+                    category: FindingCategory::EncryptedFile,
+                    rule_id: enc_hit.rule_id,
+                    rule_name: enc_hit.rule_name,
+                    location: format!("ZIP 내부 암호화 파일: {entry_name}"),
+                    masked_match: enc_hit.detail,
+                    remediation_hint: "긴급 공지에 따라 압축 내부의 암호화된 파일 비밀번호를 교체하고 정리하세요.".to_string(),
+                });
+            }
+            continue;
+        }
+
         let prefix = format!("ZIP({entry_name})");
 
         if matches!(inner_ext.as_str(), "xlsx" | "docx" | "pptx" | "hwpx") {
             for (sec_label, sec_text) in ooxml::extract_ooxml_sections(&entry_bytes, &inner_ext) {
+                let sec_zero = Zeroizing::new(sec_text);
+                let combined_label = format!("{prefix} · {sec_label}");
+                let mut hits = rules.scan_text(
+                    inner_path,
+                    Some(&combined_label),
+                    &sec_zero,
+                    entry_bytes.len() as u64,
+                    false,
+                    custom_keywords,
+                );
+                findings.append(&mut hits);
+            }
+        } else if inner_ext == "hwp" {
+            for (sec_label, sec_text) in hwp::extract_hwp_sections(&entry_bytes) {
+                let sec_zero = Zeroizing::new(sec_text);
+                let combined_label = format!("{prefix} · {sec_label}");
+                let mut hits = rules.scan_text(
+                    inner_path,
+                    Some(&combined_label),
+                    &sec_zero,
+                    entry_bytes.len() as u64,
+                    false,
+                    custom_keywords,
+                );
+                findings.append(&mut hits);
+            }
+        } else if matches!(inner_ext.as_str(), "xls" | "doc" | "ppt") {
+            for (sec_label, sec_text) in ole_strings::extract_ole_office_sections(&entry_bytes) {
                 let sec_zero = Zeroizing::new(sec_text);
                 let combined_label = format!("{prefix} · {sec_label}");
                 let mut hits = rules.scan_text(
@@ -114,12 +158,15 @@ pub fn scan_zip_in_memory(
                 );
                 findings.append(&mut hits);
             }
-        } else if let Some(decoded) = text::decode_text_bytes(&entry_bytes) {
-            let decoded_zero = Zeroizing::new(decoded);
+        } else if !matches!(
+            inner_ext.as_str(),
+            "kdbx" | "gpg" | "pgp" | "age" | "p12" | "pfx" | "jks" | "keystore"
+        ) && let Some(decoded) = text::decode_text_bytes(&entry_bytes)
+        {
             let mut hits = rules.scan_text(
                 inner_path,
                 Some(&prefix),
-                &decoded_zero,
+                &decoded,
                 entry_bytes.len() as u64,
                 true,
                 custom_keywords,
@@ -139,7 +186,10 @@ fn should_inspect_zip_entry(path: &Path, ext: &str) -> bool {
         .unwrap_or_default();
 
     if name == ".env"
+        || name == ".envrc"
         || name.starts_with(".env.")
+        || name.starts_with(".env_")
+        || name.starts_with(".env-")
         || matches!(
             name.as_str(),
             "id_rsa"
@@ -188,6 +238,14 @@ fn should_inspect_zip_entry(path: &Path, ext: &str) -> bool {
             | "docx"
             | "pptx"
             | "hwpx"
+            | "hwp"
+            | "xls"
+            | "doc"
+            | "ppt"
             | "pdf"
+            | "kdbx"
+            | "gpg"
+            | "pgp"
+            | "age"
     )
 }

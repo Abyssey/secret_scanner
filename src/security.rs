@@ -58,9 +58,18 @@ fn snap_ceil_char(s: &str, mut idx: usize) -> usize {
     idx
 }
 
-/// Builds a bounded, UTF-8-safe context snippet around a matched secret, replacing the secret span
-/// with its masked value and keeping context tight so adjacent credentials are not leaked.
 pub fn mask_context_line(line: &str, match_start: usize, match_end: usize) -> String {
+    mask_context_line_with_spans(line, match_start, match_end, &[])
+}
+
+/// Builds a bounded, UTF-8-safe context snippet around a matched secret, replacing the secret span
+/// AND any other secret spans within the context window so multi-secret lines never leak plaintext.
+pub fn mask_context_line_with_spans(
+    line: &str,
+    match_start: usize,
+    match_end: usize,
+    all_spans: &[(usize, usize)],
+) -> String {
     let start = snap_floor_char(line, match_start);
     let end = snap_ceil_char(line, match_end.max(start));
     let masked = mask_secret(&line[start..end]);
@@ -71,10 +80,59 @@ pub fn mask_context_line(line: &str, match_start: usize, match_end: usize) -> St
     let prefix_dots = if ctx_start > 0 { "..." } else { "" };
     let suffix_dots = if ctx_end < line.len() { "..." } else { "" };
 
-    let before = line[ctx_start..start].replace(['\r', '\n', '\t'], " ");
-    let after = line[end..ctx_end].replace(['\r', '\n', '\t'], " ");
+    let before = render_masked_window(line, ctx_start, start, all_spans);
+    let after = render_masked_window(line, end, ctx_end, all_spans);
     let combined = format!("{prefix_dots}{before}{masked}{after}{suffix_dots}");
     combined.trim().to_string()
+}
+
+fn render_masked_window(
+    line: &str,
+    win_start: usize,
+    win_end: usize,
+    all_spans: &[(usize, usize)],
+) -> String {
+    if win_start >= win_end {
+        return String::new();
+    }
+    let mut clipped: Vec<(usize, usize, bool)> = all_spans
+        .iter()
+        .filter_map(|&(rs, re)| {
+            let s = snap_floor_char(line, rs);
+            let e = snap_ceil_char(line, re.max(s));
+            if e <= win_start || s >= win_end || s >= e {
+                return None;
+            }
+            let partial = s < win_start || e > win_end;
+            Some((s.max(win_start), e.min(win_end), partial))
+        })
+        .collect();
+    if clipped.is_empty() {
+        return line[win_start..win_end].replace(['\r', '\n', '\t'], " ");
+    }
+    clipped.sort_by_key(|&(s, e, _)| (s, e));
+
+    let mut out = String::new();
+    let mut cursor = win_start;
+    for (s, e, partial) in clipped {
+        if e <= cursor {
+            continue;
+        }
+        let seg_start = s.max(cursor);
+        if seg_start > cursor {
+            out.push_str(&line[cursor..seg_start].replace(['\r', '\n', '\t'], " "));
+        }
+        if partial {
+            out.push_str("****");
+        } else {
+            out.push_str(&mask_secret(&line[seg_start..e]));
+        }
+        cursor = e;
+    }
+    if cursor < win_end {
+        out.push_str(&line[cursor..win_end].replace(['\r', '\n', '\t'], " "));
+    }
+    out
 }
 
 /// Validates HTTP `Host` header strictly against loopback on the bound port (blocks DNS rebinding).
@@ -130,6 +188,22 @@ mod tests {
         let masked = mask_context_line(line, idx, idx + secret.len());
         assert!(!masked.contains(secret));
         assert!(masked.contains("MySu****026#"));
+    }
+
+    #[test]
+    fn mask_context_line_with_spans_redacts_adjacent_secrets() {
+        let s1 = "RealPass!99";
+        let s2 = format!("{}{}", "AKIA", "9999TESTKEY12345");
+        let line = format!("pw={s1} ak={s2}");
+        let start1 = line.find(s1).unwrap();
+        let end1 = start1 + s1.len();
+        let start2 = line.find(&s2).unwrap();
+        let end2 = start2 + s2.len();
+        let spans = [(start1, end1), (start2, end2)];
+
+        let m2 = mask_context_line_with_spans(&line, start2, end2, &spans);
+        assert!(!m2.contains(s1), "adjacent secret leaked in context: {m2}");
+        assert!(!m2.contains(&s2), "primary secret leaked in context: {m2}");
     }
 
     #[test]

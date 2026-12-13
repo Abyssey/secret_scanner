@@ -1124,3 +1124,205 @@ fn suppresses_firebase_public_key_indirect_jsonl_ref_and_long_prose_txt() {
     assert!(snap.findings.iter().any(|f| f.path.ends_with("plugin-secrets.json") && f.rule_id == "secret.ai_cli_session_token"));
     assert!(!snap.findings.iter().any(|f| f.path.ends_with("plugin-secrets.json") && f.rule_id == "file.password_filename"));
 }
+
+#[test]
+fn red_team_extractor_edge_cases_hwp_tab_biff8_odd_ooxml_pdf_kerning_zip_and_notepad() {
+    let dir = TempDir::new("red_team_extractors");
+
+    // 1. Odd-offset BIFF8 .xls UTF-16LE Korean table (`아이디` / `암호`)
+    {
+        let mut buf = Cursor::new(Vec::new());
+        {
+            let mut comp = cfb::CompoundFile::create(&mut buf).unwrap();
+            // 9-byte prefix => odd alignment before UTF-16LE!
+            let mut wb = vec![0x09, 0x08, 0x04, 0x00, 0x00, 0x06, 0x05, 0x00, 0x01];
+            for cu in "아이디\t암호\nhong_gd\tOddBiff!2026\n".encode_utf16() {
+                wb.extend_from_slice(&cu.to_le_bytes());
+            }
+            comp.create_stream("/Workbook").unwrap().write_all(&wb).unwrap();
+            comp.flush().unwrap();
+        }
+        fs::write(dir.path.join("odd_biff8.xls"), buf.into_inner()).unwrap();
+    }
+
+    // 2. HWP 5.0 with 16-byte HWP Tab (`cu == 9` + 14 extra bytes ending in `9`) + `/PrvText` `<셀1><셀2>`
+    let hwp_bytes = {
+        let mut buf = Cursor::new(Vec::new());
+        {
+            let mut comp = cfb::CompoundFile::create(&mut buf).unwrap();
+            let mut fh = vec![0u8; 256];
+            fh[..17].copy_from_slice(b"HWP Document File");
+            fh[36..40].copy_from_slice(&0u32.to_le_bytes());
+            comp.create_stream("/FileHeader").unwrap().write_all(&fh).unwrap();
+
+            let prv_utf16: Vec<u8> = "<시스템><아이디><비밀번호>\r\n"
+                .encode_utf16()
+                .flat_map(u16::to_le_bytes)
+                .collect();
+            comp.create_stream("/PrvText")
+                .unwrap()
+                .write_all(&prv_utf16)
+                .unwrap();
+
+            comp.create_storage("/BodyText").unwrap();
+            let mut text_utf16: Vec<u8> = Vec::new();
+            for cu in "비밀번호:".encode_utf16() {
+                text_utf16.extend_from_slice(&cu.to_le_bytes());
+            }
+            // HWP 5.0 16-byte inline Tab control: cu=9, 6 dummy u16, sentinel cu=9
+            for w in [9u16, 0, 0, 0, 0, 0, 0, 9] {
+                text_utf16.extend_from_slice(&w.to_le_bytes());
+            }
+            for cu in "HwpTabCtrl!2026\r".encode_utf16() {
+                text_utf16.extend_from_slice(&cu.to_le_bytes());
+            }
+            let header_word: u32 = 67 | ((text_utf16.len() as u32) << 20);
+            let mut sec = Vec::new();
+            sec.extend_from_slice(&header_word.to_le_bytes());
+            sec.extend_from_slice(&text_utf16);
+            comp.create_stream("/BodyText/Section0")
+                .unwrap()
+                .write_all(&sec)
+                .unwrap();
+            comp.flush().unwrap();
+        }
+        let data = buf.into_inner();
+        fs::write(dir.path.join("tab_control.hwp"), &data).unwrap();
+        data
+    };
+
+    // 3. OOXML .xlsx with self-closing `<si/>`, phonetic `<rPh>`, and .docx with `<w:br/>` + `<w:tab/>`
+    {
+        let mut buf = Vec::new();
+        {
+            let mut zw = ZipWriter::new(Cursor::new(&mut buf));
+            let opts = SimpleFileOptions::default();
+            zw.start_file("xl/sharedStrings.xml", opts).unwrap();
+            zw.write_all(
+                r#"<?xml version="1.0" encoding="UTF-8"?>
+                <sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+                  <si/>
+                  <si><t>관리자 비밀번호: </t><rPh sb="0" eb="1"><t>NOISE</t></rPh><t>OoxmlShift!26</t></si>
+                </sst>"#
+                    .as_bytes(),
+            )
+            .unwrap();
+            zw.start_file("xl/worksheets/sheet1.xml", opts).unwrap();
+            zw.write_all(
+                br#"<?xml version="1.0" encoding="UTF-8"?>
+                <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+                  <sheetData>
+                    <row r="1"><c r="A1" t="s"><v>1</v></c></row>
+                  </sheetData>
+                </worksheet>"#,
+            )
+            .unwrap();
+            zw.finish().unwrap();
+        }
+        fs::write(dir.path.join("shared_shift.xlsx"), buf).unwrap();
+    }
+
+    // 4. PDF with `[(AK)-15(IA...)] TJ` kerning split
+    let pdf_aws = format!("{}{}", "AKIA", "7777PDFKERNKEY12");
+    {
+        let stream_src = format!(
+            "BT [(API_KEY=)-10({})] TJ ET",
+            format!("-15({})", &pdf_aws[4..]).replacen("-15(", &format!("{}) -15 (", &pdf_aws[..4]), 1)
+        );
+        // Clean manual TJ array without awkward nesting: `[(API_KEY=) -15 (AK) -15 (IA...)] TJ`
+        let tj = format!(
+            "BT [(API_KEY=) -15 ({}) -15 ({})] TJ ET",
+            &pdf_aws[..4],
+            &pdf_aws[4..]
+        );
+        let _ = stream_src;
+        let mut enc = ZlibEncoder::new(Vec::new(), Compression::default());
+        enc.write_all(tj.as_bytes()).unwrap();
+        let compressed = enc.finish().unwrap();
+        let mut pdf = Vec::new();
+        pdf.extend_from_slice(b"%PDF-1.4\n1 0 obj << /Length ");
+        pdf.extend_from_slice(compressed.len().to_string().as_bytes());
+        pdf.extend_from_slice(b" /Filter /FlateDecode >>\nstream\n");
+        pdf.extend_from_slice(&compressed);
+        pdf.extend_from_slice(b"\nendstream\nendobj\n%%EOF\n");
+        fs::write(dir.path.join("kerning.pdf"), pdf).unwrap();
+    }
+
+    // 5. ZIP containing plaintext .hwp + encrypted inner .pdf
+    {
+        let mut buf = Vec::new();
+        {
+            let mut zw = ZipWriter::new(Cursor::new(&mut buf));
+            let opts = SimpleFileOptions::default();
+            zw.start_file("inner.hwp", opts).unwrap();
+            zw.write_all(&hwp_bytes).unwrap();
+            zw.start_file("secret.pdf", opts).unwrap();
+            zw.write_all(b"%PDF-1.7\ntrailer << /Encrypt 1 0 R >>\n%%EOF\n")
+                .unwrap();
+            zw.finish().unwrap();
+        }
+        fs::write(dir.path.join("nested_bundle.zip"), buf).unwrap();
+    }
+
+    // 6. Windows 11 Notepad TabState binary cache
+    let np_dir = dir
+        .path
+        .join("Packages/Microsoft.WindowsNotepad_8wekyb3d8bbwe/LocalState/TabState");
+    fs::create_dir_all(&np_dir).unwrap();
+    let mut tab = b"NP\0\x01\x02\x00\x00".to_vec();
+    for cu in "메모장 비번: NotepadTab!2026\r\n".encode_utf16() {
+        tab.extend_from_slice(&cu.to_le_bytes());
+    }
+    fs::write(np_dir.join("draft.bin"), tab).unwrap();
+
+    // 7. Rust production file with `#[cfg(test)] fn helper()` BEFORE a real hardcoded key
+    let rs_aws = format!("{}{}", "AKIA", "6666RUSTPRODKEY1");
+    fs::write(
+        dir.path.join("cfg_test_helper.rs"),
+        format!("#[cfg(test)]\nfn test_only() {{}}\n\nconst PROD_KEY: &str = \"{rs_aws}\";\n"),
+    )
+    .unwrap();
+
+    let scanner = ScannerEngine::new();
+    let snap = scanner.run_blocking_scan(ScanRequest {
+        preset: ScanPreset::CustomPaths,
+        custom_paths: vec![dir.path.to_string_lossy().into_owned()],
+        include_encrypted: true,
+        custom_keywords: vec![],
+        include_test_files: false,
+    });
+
+    for expected in [
+        "odd_biff8.xls",
+        "tab_control.hwp",
+        "shared_shift.xlsx",
+        "kerning.pdf",
+        "nested_bundle.zip",
+        "draft.bin",
+        "cfg_test_helper.rs",
+    ] {
+        assert!(
+            snap.findings.iter().any(|f| f.path.ends_with(expected)),
+            "expected finding in {expected}, got {:#?}",
+            snap.findings
+        );
+    }
+    assert!(
+        snap.findings.iter().any(|f| {
+            f.path.ends_with("nested_bundle.zip") && f.category == FindingCategory::EncryptedFile
+        }),
+        "expected encrypted inner pdf detected inside zip"
+    );
+    for secret in [
+        "OddBiff!2026",
+        "HwpTabCtrl!2026",
+        "OoxmlShift!26",
+        "NotepadTab!2026",
+        &pdf_aws,
+        &rs_aws,
+    ] {
+        for f in &snap.findings {
+            assert!(!f.masked_match.contains(secret));
+        }
+    }
+}

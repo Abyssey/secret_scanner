@@ -2,11 +2,12 @@ use std::collections::HashMap;
 use std::io::{ErrorKind, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddrV4, TcpListener, TcpStream};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
+use zeroize::Zeroizing;
 
 use crate::model::{AppInfo, PresetPreview, SafetyProofInfo, ScanPreset, ScanRequest};
 use crate::reveal::{open_file_safely, reveal_in_file_manager};
@@ -22,15 +23,38 @@ const UI_APP_CSS: &[u8] = include_bytes!("../../frontend/dist/assets/app.css");
 const UI_APP_JS: &[u8] = include_bytes!("../../frontend/dist/assets/app.js");
 const MAX_HEADER_BYTES: usize = 16 * 1024;
 const MAX_BODY_BYTES: usize = 64 * 1024;
+const MAX_CONCURRENT_HTTP_CONNS: usize = 32;
+const HTTP_REQUEST_DEADLINE: Duration = Duration::from_secs(10);
 const COOKIE_NAME: &str = "audit_sid";
 const REQUIRED_API_HEADER: &str = "x-lsa-client";
 const REQUIRED_API_HEADER_VAL: &str = "local-ui";
 
 pub struct LocalWebServer {
     port: u16,
-    token: String,
+    token: Zeroizing<String>,
     shutdown: Arc<AtomicBool>,
     handle: Option<JoinHandle<()>>,
+}
+
+struct ActiveConnGuard(Arc<AtomicUsize>);
+
+impl Drop for ActiveConnGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+fn try_acquire_conn(counter: &Arc<AtomicUsize>) -> Option<ActiveConnGuard> {
+    let mut cur = counter.load(Ordering::Acquire);
+    loop {
+        if cur >= MAX_CONCURRENT_HTTP_CONNS {
+            return None;
+        }
+        match counter.compare_exchange_weak(cur, cur + 1, Ordering::AcqRel, Ordering::Acquire) {
+            Ok(_) => return Some(ActiveConnGuard(Arc::clone(counter))),
+            Err(next) => cur = next,
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -52,7 +76,7 @@ struct ApiErr {
 
 impl LocalWebServer {
     pub fn start(scanner: Arc<ScannerEngine>) -> Result<Self, String> {
-        let token = generate_session_token()?;
+        let token = Zeroizing::new(generate_session_token()?);
         // Bind strictly via SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0) so no DNS resolver (getaddrinfo)
         // is even linked into the binary!
         let loopback_addr = SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0);
@@ -77,26 +101,43 @@ impl LocalWebServer {
             file_delete_write_compiled: false,
             os_vault_access_compiled: false,
             memory_zeroization: true,
-            direct_dependency_count: 24,
+            direct_dependency_count: 23,
         });
 
         let shutdown = Arc::new(AtomicBool::new(false));
         let shutdown_clone = Arc::clone(&shutdown);
-        let token_clone = token.clone();
+        let token_clone = Zeroizing::new(token.as_str().to_string());
+        let active_conns = Arc::new(AtomicUsize::new(0));
 
         let handle = std::thread::spawn(move || {
             while !shutdown_clone.load(Ordering::Relaxed) {
                 match listener.accept() {
-                    Ok((stream, peer_addr)) => {
+                    Ok((mut stream, peer_addr)) => {
                         if peer_addr.ip() != IpAddr::V4(Ipv4Addr::LOCALHOST) {
                             continue;
                         }
+                        let Some(conn_guard) = try_acquire_conn(&active_conns) else {
+                            let _ = stream.set_nonblocking(false);
+                            let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
+                            send_json(
+                                &mut stream,
+                                "503 Service Unavailable",
+                                &ApiErr {
+                                    ok: false,
+                                    error: "동시 연결 한도를 초과했습니다. 잠시 후 다시 시도해 주세요."
+                                        .to_string(),
+                                },
+                                None,
+                            );
+                            continue;
+                        };
                         let sc = Arc::clone(&scanner);
-                        let tok = token_clone.clone();
+                        let tok = Zeroizing::new(token_clone.as_str().to_string());
                         let sd = Arc::clone(&shutdown_clone);
                         let sp = Arc::clone(&safety_proof);
                         std::thread::spawn(move || {
-                            handle_connection(stream, port, &tok, &sc, &sd, &sp);
+                            let _guard = conn_guard;
+                            handle_connection(stream, port, tok.as_str(), &sc, &sd, &sp);
                         });
                     }
                     Err(e) if e.kind() == ErrorKind::WouldBlock => {
@@ -122,11 +163,15 @@ impl LocalWebServer {
     }
 
     pub fn entry_url(&self) -> String {
-        format!("http://127.0.0.1:{}/?token={}", self.port, self.token)
+        format!(
+            "http://127.0.0.1:{}/?token={}",
+            self.port,
+            self.token.as_str()
+        )
     }
 
     pub fn token(&self) -> &str {
-        &self.token
+        self.token.as_str()
     }
 
     pub fn is_shutdown(&self) -> bool {
@@ -147,11 +192,20 @@ impl LocalWebServer {
     }
 }
 
+impl Drop for LocalWebServer {
+    fn drop(&mut self) {
+        self.shutdown.store(true, Ordering::SeqCst);
+        if let Some(h) = self.handle.take() {
+            let _ = h.join();
+        }
+    }
+}
+
 struct ParsedRequest {
     method: String,
     target: String,
     headers: HashMap<String, String>,
-    body: Vec<u8>,
+    body: Zeroizing<Vec<u8>>,
 }
 
 fn handle_connection(
@@ -342,8 +396,8 @@ fn handle_connection(
             send_json(&mut stream, "200 OK", &info, None);
         }
         ("GET", "/api/scan/status") => {
-            let snap = scanner.snapshot();
-            send_json(&mut stream, "200 OK", &snap, None);
+            let snap = scanner.snapshot_arc();
+            send_json(&mut stream, "200 OK", &*snap, None);
         }
         ("POST", "/api/scan/start") => {
             let parsed: Result<ScanRequest, _> = serde_json::from_slice(&req.body);
@@ -489,7 +543,7 @@ fn handle_connection(
             send_json(&mut stream, "200 OK", &snap, None);
         }
         ("POST", "/api/shutdown") => {
-            scanner.clear_secrets();
+            scanner.shutdown_and_join();
             send_json(
                 &mut stream,
                 "200 OK",
@@ -516,12 +570,20 @@ fn handle_connection(
 }
 
 fn read_http_request(stream: &mut TcpStream) -> Result<ParsedRequest, (&'static str, String)> {
-    let mut raw = Vec::with_capacity(2048);
-    let mut chunk = [0u8; 2048];
+    let deadline = Instant::now() + HTTP_REQUEST_DEADLINE;
+    let mut raw = Zeroizing::new(Vec::with_capacity(2048));
+    let mut chunk = Zeroizing::new([0u8; 2048]);
     let header_end;
 
     loop {
-        match stream.read(&mut chunk) {
+        let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+            return Err((
+                "408 Request Timeout",
+                "요청 제한 시간(10초)을 초과했습니다.".to_string(),
+            ));
+        };
+        let _ = stream.set_read_timeout(Some(remaining.min(Duration::from_secs(5))));
+        match stream.read(chunk.as_mut_slice()) {
             Ok(0) => return Err(("400 Bad Request", "빈 요청입니다.".to_string())),
             Ok(n) => {
                 raw.extend_from_slice(&chunk[..n]);
@@ -535,6 +597,12 @@ fn read_http_request(stream: &mut TcpStream) -> Result<ParsedRequest, (&'static 
                         "요청 헤더가 너무 큽니다.".to_string(),
                     ));
                 }
+            }
+            Err(e) if matches!(e.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock) => {
+                return Err((
+                    "408 Request Timeout",
+                    "요청 제한 시간(10초)을 초과했습니다.".to_string(),
+                ));
             }
             Err(e) => return Err(("400 Bad Request", format!("요청 읽기 실패: {e}"))),
         }
@@ -575,17 +643,30 @@ fn read_http_request(stream: &mut TcpStream) -> Result<ParsedRequest, (&'static 
     }
 
     let body_start = header_end + 4;
-    let mut body = if raw.len() > body_start {
+    let mut body = Zeroizing::new(if raw.len() > body_start {
         raw[body_start..].to_vec()
     } else {
         Vec::new()
-    };
+    });
 
     while body.len() < content_len {
+        let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+            return Err((
+                "408 Request Timeout",
+                "본문 수신 제한 시간(10초)을 초과했습니다.".to_string(),
+            ));
+        };
+        let _ = stream.set_read_timeout(Some(remaining.min(Duration::from_secs(5))));
         let to_read = (content_len - body.len()).min(chunk.len());
         match stream.read(&mut chunk[..to_read]) {
             Ok(0) => break,
             Ok(n) => body.extend_from_slice(&chunk[..n]),
+            Err(e) if matches!(e.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock) => {
+                return Err((
+                    "408 Request Timeout",
+                    "본문 수신 제한 시간(10초)을 초과했습니다.".to_string(),
+                ));
+            }
             Err(e) => return Err(("400 Bad Request", format!("본문 읽기 실패: {e}"))),
         }
     }

@@ -31,8 +31,6 @@ struct TomlRuleDef {
     remediation: String,
     #[serde(default)]
     require_entropy: Option<f32>,
-    #[serde(default)]
-    bpe_max_efficiency: Option<f32>,
 }
 
 fn default_group() -> usize {
@@ -50,7 +48,6 @@ pub struct CompiledPackRule {
     pub group: usize,
     pub remediation: String,
     pub require_entropy: Option<f32>,
-    pub bpe_max_efficiency: Option<f32>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -86,7 +83,6 @@ impl RulePack {
                 group: def.group,
                 remediation: def.remediation,
                 require_entropy: def.require_entropy,
-                bpe_max_efficiency: def.bpe_max_efficiency,
             });
         }
         Ok(Self { rules: compiled })
@@ -99,8 +95,18 @@ impl RulePack {
     }
 
     pub fn merge(mut self, extra: Self) -> Self {
-        self.rules.extend(extra.rules);
+        for rule in extra.rules {
+            if let Some(existing) = self.rules.iter_mut().find(|r| r.id == rule.id) {
+                *existing = rule;
+            } else {
+                self.rules.push(rule);
+            }
+        }
         self
+    }
+
+    pub fn has_keywordless_rules(&self) -> bool {
+        self.rules.iter().any(|r| r.keywords.is_empty())
     }
 
     pub fn all_keywords(&self) -> Vec<String> {
@@ -125,6 +131,8 @@ mod tests {
         let pack = RulePack::builtin_default();
         assert!(pack.rules.len() >= 8);
         assert!(pack.rules.iter().any(|r| r.id == "pack.doppler_token"));
+        assert!(!pack.rules.iter().any(|r| r.id == "pack.linear_api_key"));
+        assert!(!pack.has_keywordless_rules());
 
         let custom = r#"
 [[rules]]
@@ -135,12 +143,32 @@ severity = "high"
 keywords = ["corpsso_"]
 regex = '\b(corpsso_[A-Za-z0-9]{16,})\b'
 group = 1
-bpe_max_efficiency = 3.2
 remediation = "사내 SSO 토큰을 즉시 재발급하세요."
 "#;
         let parsed = RulePack::from_toml_str(custom).unwrap();
         assert_eq!(parsed.rules.len(), 1);
         assert_eq!(parsed.rules[0].id, "custom.corp_token");
         assert!(parsed.rules[0].regex.is_match("KEY=corpsso_AbCdEfGh1234567890"));
+
+        let override_toml = r#"
+[[rules]]
+id = "pack.doppler_token"
+name = "Overridden Doppler Rule"
+category = "secret_pattern"
+severity = "medium"
+keywords = []
+regex = '\b(dp\.st\.[A-Za-z0-9]{30,})\b'
+group = 1
+remediation = "Override remediation"
+"#;
+        let overridden = pack.clone().merge(RulePack::from_toml_str(override_toml).unwrap());
+        let matches: Vec<_> = overridden
+            .rules
+            .iter()
+            .filter(|r| r.id == "pack.doppler_token")
+            .collect();
+        assert_eq!(matches.len(), 1);
+        assert_eq!(matches[0].name, "Overridden Doppler Rule");
+        assert!(overridden.has_keywordless_rules());
     }
 }

@@ -3,7 +3,7 @@
 
 use std::fs::File;
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub fn is_recycle_bin_path(path: &Path) -> bool {
     let lower = path.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
@@ -22,19 +22,76 @@ pub fn is_recycle_bin_index_file(path: &Path) -> bool {
     name.starts_with("$i")
 }
 
+/// Resolves a `$Recycle.Bin` file's original path — handling both top-level deleted `$R<id>`
+/// files and nested files inside deleted `$R<folder>/...` directories via their sibling `$I<id>` file.
+pub fn resolve_recycle_bin_original_path(path: &Path) -> Option<String> {
+    if !is_recycle_bin_path(path) {
+        return None;
+    }
+    let norm = path.to_string_lossy().replace('\\', "/");
+    let lower = norm.to_ascii_lowercase();
+    let rb_idx = if let Some(idx) = lower.find("/$recycle.bin/") {
+        idx + "/$recycle.bin/".len()
+    } else if lower.starts_with("$recycle.bin/") {
+        "$recycle.bin/".len()
+    } else {
+        return None;
+    };
+
+    let prefix = &norm[..rb_idx];
+    let after = &norm[rb_idx..];
+    let mut parts = after.split('/');
+    let first = parts.next()?;
+    let second = parts.next();
+
+    // Expect `<SID>/$R...[/sub/path]` or direct `$R...[/sub/path]`
+    let (r_dir_rel, r_seg, rest_subpath) =
+        if (first.starts_with("$R") || first.starts_with("$r")) && first.len() >= 2 {
+            ("", first, parts.collect::<Vec<_>>().join("/"))
+        } else if let Some(sec) = second
+            && (sec.starts_with("$R") || sec.starts_with("$r"))
+        {
+            (first, sec, parts.collect::<Vec<_>>().join("/"))
+        } else {
+            return None;
+        };
+
+    let code = r_seg.strip_prefix("$R").or_else(|| r_seg.strip_prefix("$r"))?;
+    let mut i_file_str = String::from(prefix);
+    if !r_dir_rel.is_empty() {
+        i_file_str.push_str(r_dir_rel);
+        i_file_str.push('/');
+    }
+    i_file_str.push_str("$I");
+    i_file_str.push_str(code);
+
+    let mut f = File::open(Path::new(&i_file_str)).ok()?;
+    let mut buf = Vec::new();
+    f.by_ref().take(4096).read_to_end(&mut buf).ok()?;
+    let base_orig = parse_recycle_bin_i_bytes(&buf)?;
+
+    if rest_subpath.is_empty() {
+        Some(base_orig)
+    } else if base_orig.contains('\\') {
+        let joined_sub = rest_subpath.replace('/', "\\");
+        let base_trimmed = base_orig.trim_end_matches('\\');
+        Some(format!("{base_trimmed}\\{joined_sub}"))
+    } else {
+        let base_trimmed = base_orig.trim_end_matches('/');
+        Some(format!("{base_trimmed}/{rest_subpath}"))
+    }
+}
+
+/// Converts a resolved original path (Windows backslash or POSIX) into a normalized `PathBuf`
+/// so `.file_name()` and `.extension()` work consistently on Linux/WSL hosts too.
+pub fn orig_path_for_matching(orig_path: &str) -> PathBuf {
+    PathBuf::from(orig_path.replace('\\', "/"))
+}
+
 /// If `r_file_path` is a deleted payload (`$R...`) inside `$Recycle.Bin`, looks up its
 /// sibling `$I...` metadata file (read-only) and decodes the original path.
 pub fn parse_recycle_bin_orig_path(r_file_path: &Path) -> Option<String> {
-    if !is_recycle_bin_path(r_file_path) {
-        return None;
-    }
-    let name = r_file_path.file_name()?.to_str()?;
-    let rest = name.strip_prefix("$R").or_else(|| name.strip_prefix("$r"))?;
-    let i_path = r_file_path.with_file_name(format!("$I{rest}"));
-    let mut f = File::open(i_path).ok()?;
-    let mut buf = Vec::new();
-    f.by_ref().take(4096).read_to_end(&mut buf).ok()?;
-    parse_recycle_bin_i_bytes(&buf)
+    resolve_recycle_bin_original_path(r_file_path)
 }
 
 pub fn parse_recycle_bin_i_bytes(bytes: &[u8]) -> Option<String> {

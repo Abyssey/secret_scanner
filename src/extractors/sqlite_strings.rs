@@ -5,12 +5,24 @@
 use std::collections::HashSet;
 use std::path::Path;
 
+use encoding_rs::{UTF_16BE, UTF_16LE};
+use zeroize::Zeroizing;
+
 const SQLITE_HEADER_MAGIC: &[u8; 16] = b"SQLite format 3\0";
 const WAL_MAGIC_LE: u32 = 0x377F_0682;
 const WAL_MAGIC_BE: u32 = 0x377F_0683;
 const LEAF_TABLE_PAGE_TYPE: u8 = 0x0D;
 const MAX_EXTRACTED_BYTES: usize = 2 * 1024 * 1024;
 const MAX_RECORD_COLUMNS: usize = 64;
+const MAX_OVERFLOW_HOPS: usize = 64;
+const MAX_OVERFLOW_PAYLOAD_BYTES: usize = 256 * 1024;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SqliteTextEncoding {
+    Utf8,
+    Utf16Le,
+    Utf16Be,
+}
 
 pub fn is_sqlite_header(bytes: &[u8]) -> bool {
     bytes.len() >= 100 && bytes.starts_with(SQLITE_HEADER_MAGIC)
@@ -61,7 +73,17 @@ pub fn extract_sqlite_bytes_only(bytes: &[u8]) -> Vec<String> {
     if is_sqlite_header(bytes) {
         let raw_ps = u16::from_be_bytes([bytes[16], bytes[17]]) as usize;
         let page_size = if raw_ps == 1 { 65_536 } else { raw_ps };
-        if (512..=65_536).contains(&page_size) && page_size.is_power_of_two() {
+        let reserved = bytes[20] as usize;
+        let usable_size = page_size.saturating_sub(reserved);
+        let enc = match u32::from_be_bytes([bytes[56], bytes[57], bytes[58], bytes[59]]) {
+            2 => SqliteTextEncoding::Utf16Le,
+            3 => SqliteTextEncoding::Utf16Be,
+            _ => SqliteTextEncoding::Utf8,
+        };
+        if (512..=65_536).contains(&page_size)
+            && page_size.is_power_of_two()
+            && usable_size >= 480
+        {
             let page_count = bytes.len() / page_size;
             for page_idx in 0..page_count {
                 if total_bytes >= MAX_EXTRACTED_BYTES {
@@ -70,21 +92,47 @@ pub fn extract_sqlite_bytes_only(bytes: &[u8]) -> Vec<String> {
                 let start = page_idx * page_size;
                 let page = &bytes[start..start + page_size];
                 let hdr_off = if page_idx == 0 { 100 } else { 0 };
-                parse_leaf_table_page(page, hdr_off, &mut seen, &mut out, &mut total_bytes);
+                parse_leaf_table_page(
+                    bytes,
+                    page,
+                    hdr_off,
+                    page_size,
+                    usable_size,
+                    enc,
+                    &mut seen,
+                    &mut out,
+                    &mut total_bytes,
+                );
             }
         }
     } else if is_wal_header(bytes) {
         let page_size = u32::from_be_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]) as usize;
         if (512..=65_536).contains(&page_size) && page_size.is_power_of_two() {
             let mut off = 32usize;
+            let mut wal_enc = SqliteTextEncoding::Utf8;
             while off + 24 + page_size <= bytes.len() && total_bytes < MAX_EXTRACTED_BYTES {
                 let page = &bytes[off + 24..off + 24 + page_size];
                 let hdr_off = if page.starts_with(SQLITE_HEADER_MAGIC) {
+                    wal_enc = match u32::from_be_bytes([page[56], page[57], page[58], page[59]]) {
+                        2 => SqliteTextEncoding::Utf16Le,
+                        3 => SqliteTextEncoding::Utf16Be,
+                        _ => SqliteTextEncoding::Utf8,
+                    };
                     100
                 } else {
                     0
                 };
-                parse_leaf_table_page(page, hdr_off, &mut seen, &mut out, &mut total_bytes);
+                parse_leaf_table_page(
+                    &[],
+                    page,
+                    hdr_off,
+                    page_size,
+                    page_size,
+                    wal_enc,
+                    &mut seen,
+                    &mut out,
+                    &mut total_bytes,
+                );
                 off += 24 + page_size;
             }
         }
@@ -93,9 +141,14 @@ pub fn extract_sqlite_bytes_only(bytes: &[u8]) -> Vec<String> {
     out
 }
 
+#[allow(clippy::too_many_arguments)]
 fn parse_leaf_table_page(
+    db_bytes: &[u8],
     page: &[u8],
     hdr_off: usize,
+    page_size: usize,
+    usable_size: usize,
+    enc: SqliteTextEncoding,
     seen: &mut HashSet<String>,
     out: &mut Vec<String>,
     total_bytes: &mut usize,
@@ -120,18 +173,32 @@ fn parse_leaf_table_page(
         if cell_off < hdr_off + 8 || cell_off >= page.len() {
             continue;
         }
-        extract_cell_text(&page[cell_off..], seen, out, total_bytes);
+        extract_cell_text(
+            db_bytes,
+            &page[cell_off..],
+            page_size,
+            usable_size,
+            enc,
+            seen,
+            out,
+            total_bytes,
+        );
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn extract_cell_text(
+    db_bytes: &[u8],
     cell: &[u8],
+    page_size: usize,
+    usable_size: usize,
+    enc: SqliteTextEncoding,
     seen: &mut HashSet<String>,
     out: &mut Vec<String>,
     total_bytes: &mut usize,
 ) {
     let mut pos = 0usize;
-    let Some((_payload_len, next)) = read_sqlite_varint(cell, pos) else {
+    let Some((payload_len_u64, next)) = read_sqlite_varint(cell, pos) else {
         return;
     };
     pos = next;
@@ -142,18 +209,77 @@ fn extract_cell_text(
         return;
     }
 
-    let Some((hdr_size_u64, mut hdr_pos)) = read_sqlite_varint(cell, rec_start) else {
+    let target_len = (payload_len_u64 as usize).min(MAX_OVERFLOW_PAYLOAD_BYTES);
+    let x_max_local = usable_size.saturating_sub(35) as u64;
+    let assembled_buf: Option<Zeroizing<Vec<u8>>> = if payload_len_u64 > x_max_local
+        && usable_size > 35
+        && !db_bytes.is_empty()
+    {
+        let u_sub_4 = usable_size.saturating_sub(4).max(1) as u64;
+        let m = (((usable_size.saturating_sub(12)) * 32 / 255).saturating_sub(23)) as u64;
+        let k = m + ((payload_len_u64.saturating_sub(m)) % u_sub_4);
+        let local_len = if k <= x_max_local { k as usize } else { m as usize };
+        if rec_start + local_len + 4 <= cell.len() {
+            let mut full = Zeroizing::new(Vec::with_capacity(target_len));
+            full.extend_from_slice(&cell[rec_start..rec_start + local_len]);
+            let mut next_pg = u32::from_be_bytes([
+                cell[rec_start + local_len],
+                cell[rec_start + local_len + 1],
+                cell[rec_start + local_len + 2],
+                cell[rec_start + local_len + 3],
+            ]);
+            let mut visited: HashSet<u32> = HashSet::new();
+            let mut hops = 0usize;
+            while next_pg > 0
+                && hops < MAX_OVERFLOW_HOPS
+                && full.len() < target_len
+                && visited.insert(next_pg)
+            {
+                let pg_off = (next_pg as usize).saturating_sub(1).saturating_mul(page_size);
+                if pg_off.saturating_add(4) > db_bytes.len() {
+                    break;
+                }
+                let pg_end = pg_off.saturating_add(usable_size).min(db_bytes.len());
+                if pg_off + 4 >= pg_end {
+                    break;
+                }
+                let next_chain = u32::from_be_bytes([
+                    db_bytes[pg_off],
+                    db_bytes[pg_off + 1],
+                    db_bytes[pg_off + 2],
+                    db_bytes[pg_off + 3],
+                ]);
+                let rem = target_len - full.len();
+                let chunk_end = (pg_off + 4 + rem).min(pg_end);
+                full.extend_from_slice(&db_bytes[pg_off + 4..chunk_end]);
+                next_pg = next_chain;
+                hops += 1;
+            }
+            Some(full)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    let record: &[u8] = match &assembled_buf {
+        Some(buf) => buf.as_slice(),
+        None => &cell[rec_start..],
+    };
+
+    let Some((hdr_size_u64, mut hdr_pos)) = read_sqlite_varint(record, 0) else {
         return;
     };
-    let hdr_size = (hdr_size_u64 as usize).min(cell.len().saturating_sub(rec_start));
-    if hdr_size == 0 || hdr_pos > rec_start + hdr_size {
+    let hdr_size = (hdr_size_u64 as usize).min(record.len());
+    if hdr_size == 0 || hdr_pos > hdr_size {
         return;
     }
 
-    let hdr_end = rec_start + hdr_size;
+    let hdr_end = hdr_size;
     let mut cols: Vec<u64> = Vec::new();
     while hdr_pos < hdr_end && cols.len() < MAX_RECORD_COLUMNS {
-        let Some((stype, next_pos)) = read_sqlite_varint(cell, hdr_pos) else {
+        let Some((stype, next_pos)) = read_sqlite_varint(record, hdr_pos) else {
             break;
         };
         cols.push(stype);
@@ -165,20 +291,55 @@ fn extract_cell_text(
 
     let mut data_pos = hdr_end;
     for stype in cols {
-        if data_pos >= cell.len() || *total_bytes >= MAX_EXTRACTED_BYTES {
+        if data_pos >= record.len() || *total_bytes >= MAX_EXTRACTED_BYTES {
             break;
         }
         let col_len = serial_type_len(stype);
         let is_text = stype >= 13 && (stype & 1) == 1;
-        let end = data_pos.saturating_add(col_len).min(cell.len());
-        if is_text
-            && col_len >= 2
-            && data_pos < end
-            && let Ok(raw_text) = std::str::from_utf8(&cell[data_pos..end])
-        {
-            push_cleaned_sqlite_text(raw_text, seen, out, total_bytes);
+        let end = data_pos.saturating_add(col_len).min(record.len());
+        if is_text && col_len >= 2 && data_pos < end {
+            let slice = &record[data_pos..end];
+            if let Some(decoded) = decode_sqlite_text_col(slice, enc) {
+                push_cleaned_sqlite_text(&decoded, seen, out, total_bytes);
+            }
         }
         data_pos = data_pos.saturating_add(col_len);
+    }
+}
+
+fn decode_sqlite_text_col(slice: &[u8], enc: SqliteTextEncoding) -> Option<String> {
+    if slice.len() >= 2 && slice.starts_with(&[0xFF, 0xFE]) {
+        let (cow, _, _) = UTF_16LE.decode(&slice[2..]);
+        return Some(cow.into_owned());
+    }
+    if slice.len() >= 2 && slice.starts_with(&[0xFE, 0xFF]) {
+        let (cow, _, _) = UTF_16BE.decode(&slice[2..]);
+        return Some(cow.into_owned());
+    }
+    match enc {
+        SqliteTextEncoding::Utf16Le => {
+            let (cow, _, _) = UTF_16LE.decode(slice);
+            Some(cow.into_owned())
+        }
+        SqliteTextEncoding::Utf16Be => {
+            let (cow, _, _) = UTF_16BE.decode(slice);
+            Some(cow.into_owned())
+        }
+        SqliteTextEncoding::Utf8 => {
+            let pairs = slice.as_chunks::<2>().0;
+            let non_empty_pairs = pairs.iter().filter(|c| c[0] != 0 || c[1] != 0).count();
+            let utf16le_pairs = pairs.iter().filter(|c| c[0] != 0 && c[1] == 0).count();
+            let ascii_pair_start =
+                slice.len() >= 2 && slice[0].is_ascii_graphic() && slice[1].is_ascii_graphic();
+            if !ascii_pair_start
+                && non_empty_pairs >= 4
+                && utf16le_pairs * 4 >= non_empty_pairs * 3
+            {
+                let (cow, _, _) = UTF_16LE.decode(slice);
+                return Some(cow.into_owned());
+            }
+            std::str::from_utf8(slice).ok().map(str::to_string)
+        }
     }
 }
 
@@ -188,10 +349,13 @@ fn push_cleaned_sqlite_text(
     out: &mut Vec<String>,
     total_bytes: &mut usize,
 ) {
-    let trimmed = raw.trim();
+    let trimmed = raw.trim().trim_end_matches('\0');
+    let lower = trimmed.to_ascii_lowercase();
     if trimmed.is_empty()
-        || trimmed.eq_ignore_ascii_case("note")
-        || trimmed.eq_ignore_ascii_case("yellow")
+        || matches!(
+            lower.as_str(),
+            "note" | "yellow" | "green" | "pink" | "purple" | "blue" | "gray" | "charcoal"
+        )
         || is_pure_uuid_like(trimmed)
     {
         return;
@@ -352,5 +516,62 @@ mod tests {
         assert_eq!(wal_sections.len(), 1);
         assert_eq!(wal_sections[0].0, "Sticky Notes(WAL)");
         assert!(wal_sections[0].1.contains("비번 : walLive4829"));
+    }
+
+    #[test]
+    fn filters_all_seven_sticky_colors_supports_utf16_and_stops_cyclic_overflow() {
+        let mut seen = HashSet::new();
+        let mut out = Vec::new();
+        let mut total = 0usize;
+        for color in ["Yellow", "Green", "Pink", "Purple", "Blue", "Gray", "Charcoal", "Note"] {
+            push_cleaned_sqlite_text(color, &mut seen, &mut out, &mut total);
+        }
+        assert!(out.is_empty());
+
+        // UTF-16LE cell decoding
+        let utf16_bytes: Vec<u8> = "pw : Utf16Sticky!99"
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        let decoded = decode_sqlite_text_col(&utf16_bytes, SqliteTextEncoding::Utf16Le).unwrap();
+        assert_eq!(decoded, "pw : Utf16Sticky!99");
+
+        // Multi-page DB with a cyclic overflow page pointing back to itself (page 2 -> page 2)
+        let page_size = 512usize;
+        let mut db = vec![0u8; page_size * 2];
+        db[..16].copy_from_slice(SQLITE_HEADER_MAGIC);
+        db[16..18].copy_from_slice(&(page_size as u16).to_be_bytes());
+        db[56..60].copy_from_slice(&1u32.to_be_bytes());
+
+        // Page 2 (index 1) overflow points to page 2 endlessly
+        db[page_size..page_size + 4].copy_from_slice(&2u32.to_be_bytes());
+        let tail = b"OverflowPass!2026";
+        db[page_size + 4..page_size + 4 + tail.len()].copy_from_slice(tail);
+
+        // Leaf table page 1 with 1 large overflowing cell pointing to overflow page 2
+        let hdr = 100usize;
+        db[hdr] = LEAF_TABLE_PAGE_TYPE;
+        db[hdr + 3..hdr + 5].copy_from_slice(&1u16.to_be_bytes());
+        let stype = 13u64 + 600u64 * 2;
+        let mut rec_hdr = encode_varint(stype);
+        let rec_hdr_len = 1 + rec_hdr.len();
+        let total_p = (rec_hdr_len + 600) as u64;
+        let x_max = (page_size - 35) as u64;
+        let m = (((page_size - 12) * 32 / 255) - 23) as u64;
+        let k = m + ((total_p - m) % ((page_size - 4) as u64));
+        let local_len = if k <= x_max { k as usize } else { m as usize };
+        let mut cell = encode_varint(total_p);
+        cell.push(1);
+        cell.push(rec_hdr_len as u8);
+        cell.append(&mut rec_hdr);
+        cell.extend(std::iter::repeat_n(b'x', local_len.saturating_sub(rec_hdr_len)));
+        cell.extend_from_slice(&2u32.to_be_bytes()); // overflow page 2 (cyclic!)
+
+        let cell_off = page_size - cell.len();
+        db[hdr + 8..hdr + 10].copy_from_slice(&(cell_off as u16).to_be_bytes());
+        db[cell_off..cell_off + cell.len()].copy_from_slice(&cell);
+
+        let extracted = extract_sqlite_bytes_only(&db);
+        assert!(extracted.iter().any(|s| s.contains("OverflowPass!2026")));
     }
 }

@@ -13,20 +13,19 @@
 
 2. **엄격한 읽기 전용 (Read-Only 100%)**
    - `src/` 전체에서 파일 삭제(`remove_file`, `remove_dir`, `remove_dir_all`) 및 디스크 쓰기(`fs::write`, `File::create`, `OpenOptions`) 호출이 0건입니다.
-   - 탐지된 파일의 삭제는 반드시 사용자가 `파일 위치 열기`로 OS 탐색기를 연 뒤 직접 판단하여 수행합니다.
+   - 탐지된 파일의 삭제는 반드시 사용자가 `파일 열기`(텍스트 편집기/기본 뷰어) 또는 `폴더 열기`(OS 탐색기)로 직접 확인한 뒤 수행하며, Unix 자식 프로세스 회수와 Win32 COM `CoUninitialize` RAII 정리를 통해 좀비 프로세스나 핸들 누수를 남기지 않습니다.
 
 3. **2차 유출 ("보물지도" 생성) 차단**
-   - 탐지된 시크릿 원문과 파일 읽기 버퍼는 메모리(`zeroize::Zeroizing`)에서 마스킹(`AKIA****2345`) 직후 즉시 `0`으로 소거합니다.
-   - 평문 시크릿을 디스크 파일, 로그, API 응답, 웹 캐시(`Cache-Control: no-store`) 어디에도 남기지 않습니다.
-   - `ManualReviewMemo` 항목은 파일 본문을 전혀 추출·노출하지 않고 메타데이터 구조 신호만 표시합니다.
-   - UI의 `증적 요약 CSV`와 `점검 완료 확인서`는 시크릿/마스킹 스니펫 컬럼을 전혀 포함하지 않습니다.
+   - 탐지된 시크릿 원문, 파일/스트림 추출기 스레드 로컬 버퍼, 로컬 HTTP 서버 세션 토큰·요청 본문은 모두 `zeroize::Zeroizing`으로 감싸 마스킹 직후 즉시 `0`으로 소거하며 `Finding`/`RawFinding`의 `Drop`에서도 일괄 덮어씁니다.
+   - 평문 시크릿을 디스크 파일, 로그, API 응답, 웹 캐시(`Cache-Control: no-store`) 어디에도 남기지 않습니다. 별도 디스크 리포트·CSV 내보내기를 두지 않고 UI의 `경로 복사`와 마스킹된 로컬 상태 응답(`스캔당 최대 10,000건 상한`, `Arc<ScanSnapshot>`)만 제공합니다.
+   - `ID/PW` 동시 노출 시 함께 표시되는 `paired_id`도 `sanitize_paired_id`를 거쳐 토큰형 문자열은 마스킹 처리됩니다. `ManualReviewMemo` 항목은 파일 본문을 전혀 추출·노출하지 않고 메타데이터 구조 신호만 표시합니다.
 
-4. **로컬 웹 UI 공격(DNS Rebinding / CSRF / 임의 경로 실행) 방어**
-   - `127.0.0.1:0` 루프백 전용 바인딩 (`peer_addr == 127.0.0.1` 검증).
-   - `getrandom` 기반 256-bit 일회용 세션 토큰 → `HttpOnly; SameSite=Strict` 쿠키 교환 후 `history.replaceState`로 주소창 토큰 즉시 제거.
+4. **로컬 웹 UI 공격(DNS Rebinding / CSRF / Slowloris / 임의 경로 실행) 방어**
+   - `127.0.0.1:0` 루프백 전용 바인딩 (`peer_addr == 127.0.0.1` 검증), 최대 `32`개 동시 연결 상한(`503 Service Unavailable`), `10초` 요청 전체 제한시간(`408 Request Timeout`)으로 Slowloris·소켓 고갈을 차단합니다.
+   - `getrandom` 기반 256-bit `Zeroizing` 일회용 세션 토큰 → `HttpOnly; SameSite=Strict` 쿠키 교환 후 `history.replaceState`로 주소창 토큰 즉시 제거.
    - 모든 요청의 `Host` 헤더 검증(DNS Rebinding 차단), 모든 `/api/*` 요청의 `X-LSA-Client` 커스텀 헤더 검증, POST 요청의 `Origin` / `Sec-Fetch-Site` 검증(CSRF 차단).
    - `Content-Security-Policy: default-src 'none'; ...`, `Cross-Origin-Opener-Policy: same-origin`, `Cross-Origin-Resource-Policy: same-origin`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`.
-   - `/api/reveal`은 현재 스캔 세션에 존재하는 불투명 `finding_id` 화이트리스트로만 파일 탐색기를 열며, 임의 경로 실행을 거부합니다.
+   - `/api/reveal`과 `/api/open`은 현재 스캔 세션에 존재하는 불투명 `finding_id` 화이트리스트로만 동작하며 임의 경로 실행을 거부합니다. `/api/shutdown`은 실행 중인 워커 스레드를 `shutdown_and_join()`으로 회수한 뒤 메모리를 초기화하고 종료합니다.
 
 5. **사내 백신 / EDR 오탐(인포스틸러 오인) 방지**
    - 브라우저 저장 비밀번호 DB나 Windows DPAPI(`CryptUnprotectData`) / macOS 키체인 복호화를 전혀 수행하지 않고, 순수 사용자 로컬 파일만 읽기 전용으로 스캔합니다.

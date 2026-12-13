@@ -1,4 +1,4 @@
-use std::io::{Cursor, Read, Seek};
+use std::io::{Cursor, Read, Seek, SeekFrom};
 use std::path::Path;
 
 use zeroize::Zeroizing;
@@ -9,8 +9,42 @@ use crate::model::{FindingCategory, RawFinding};
 use crate::rules::RuleEngine;
 
 const MAX_ZIP_INSPECT_ENTRIES: usize = 128;
+const MAX_ZIP_CD_ENTRIES: usize = 20_000;
 const MAX_SINGLE_ENTRY_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_CUMULATIVE_ZIP_BYTES: usize = 4 * 1024 * 1024;
+
+/// Verifies from the ZIP End-of-Central-Directory record at EOF that total central directory
+/// entry count stays within `MAX_ZIP_CD_ENTRIES` before `ZipArchive::new` allocates entry vectors.
+pub fn check_zip_central_directory_bounds<R: Read + Seek>(reader: &mut R, size_bytes: u64) -> bool {
+    if size_bytes < 22 {
+        return false;
+    }
+    let tail_len = size_bytes.min(65_557);
+    if reader.seek(SeekFrom::End(-(tail_len as i64))).is_err() {
+        return false;
+    }
+    let mut tail = Vec::with_capacity(tail_len as usize);
+    if reader.take(tail_len).read_to_end(&mut tail).is_err() || tail.len() < 22 {
+        return false;
+    }
+    let _ = reader.seek(SeekFrom::Start(0));
+
+    let max_start = tail.len() - 22;
+    for pos in (0..=max_start).rev() {
+        if tail[pos..pos + 4] == [0x50, 0x4b, 0x05, 0x06] {
+            let comment_len = u16::from_le_bytes([tail[pos + 20], tail[pos + 21]]) as usize;
+            if pos + 22 + comment_len == tail.len() {
+                let total_entries = u16::from_le_bytes([tail[pos + 10], tail[pos + 11]]) as usize;
+                if total_entries == 0xFFFF {
+                    // Zip64 or suspicious huge count: allow only if small Zip64 EOCD isn't blown up, reject huge
+                    return false;
+                }
+                return total_entries <= MAX_ZIP_CD_ENTRIES;
+            }
+        }
+    }
+    true
+}
 
 /// Inspects unencrypted `.zip` archives purely in memory (zero temporary files written to disk)
 /// with strict Zip-Bomb extraction budgets.
@@ -127,6 +161,7 @@ pub fn scan_zip_archive<R: Read + Seek>(
                     rule_name: enc_hit.rule_name.to_string(),
                     location: format!("ZIP 내부 암호화 파일: {entry_name}"),
                     masked_match: enc_hit.detail,
+                    paired_id: None,
                     remediation_hint: "긴급 공지에 따라 압축 내부의 암호화된 파일 비밀번호를 교체하고 정리하세요.".to_string(),
                 });
             }
@@ -136,8 +171,10 @@ pub fn scan_zip_archive<R: Read + Seek>(
         let prefix = format!("ZIP({entry_name})");
 
         if matches!(inner_ext.as_str(), "xlsx" | "docx" | "pptx" | "hwpx") {
-            for (sec_label, sec_text) in ooxml::extract_ooxml_sections(&entry_bytes, &inner_ext) {
-                let sec_zero = Zeroizing::new(sec_text);
+            ooxml::for_each_ooxml_section(&entry_bytes, &inner_ext, |sec_label, sec_zero| {
+                if findings.len() >= 64 {
+                    return false;
+                }
                 let combined_label = format!("{prefix} · {sec_label}");
                 let mut hits = rules.scan_text(
                     inner_path,
@@ -148,10 +185,13 @@ pub fn scan_zip_archive<R: Read + Seek>(
                     custom_keywords,
                 );
                 findings.append(&mut hits);
-            }
+                findings.len() < 64
+            });
         } else if inner_ext == "hwp" {
-            for (sec_label, sec_text) in hwp::extract_hwp_sections(&entry_bytes) {
-                let sec_zero = Zeroizing::new(sec_text);
+            hwp::for_each_hwp_section(&entry_bytes, |sec_label, sec_zero| {
+                if findings.len() >= 64 {
+                    return false;
+                }
                 let combined_label = format!("{prefix} · {sec_label}");
                 let mut hits = rules.scan_text(
                     inner_path,
@@ -162,10 +202,13 @@ pub fn scan_zip_archive<R: Read + Seek>(
                     custom_keywords,
                 );
                 findings.append(&mut hits);
-            }
+                findings.len() < 64
+            });
         } else if matches!(inner_ext.as_str(), "xls" | "doc" | "ppt") {
-            for (sec_label, sec_text) in ole_strings::extract_ole_office_sections(&entry_bytes) {
-                let sec_zero = Zeroizing::new(sec_text);
+            ole_strings::for_each_ole_office_section(&entry_bytes, |sec_label, sec_zero| {
+                if findings.len() >= 64 {
+                    return false;
+                }
                 let combined_label = format!("{prefix} · {sec_label}");
                 let mut hits = rules.scan_text(
                     inner_path,
@@ -176,7 +219,8 @@ pub fn scan_zip_archive<R: Read + Seek>(
                     custom_keywords,
                 );
                 findings.append(&mut hits);
-            }
+                findings.len() < 64
+            });
         } else if inner_ext == "pdf" {
             for (sec_label, sec_text) in pdf::extract_pdf_sections(&entry_bytes) {
                 let sec_zero = Zeroizing::new(sec_text);

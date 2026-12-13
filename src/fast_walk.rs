@@ -4,9 +4,9 @@
 
 use std::path::{Path, PathBuf};
 
-use rayon::prelude::*;
-
 use crate::targets::should_skip_dir;
+
+const FILE_CHUNK_SIZE: usize = 64;
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct FastFileMeta {
@@ -91,12 +91,44 @@ fn dispatch_dir_work<'scope, F>(
         }
     }
 
-    if files.len() >= 8 {
-        files.into_par_iter().for_each(|(path, meta)| {
-            if !cancel_check() {
-                on_file(&path, meta);
+    if files.len() > FILE_CHUNK_SIZE {
+        let mut iter = files.into_iter();
+        let mut pending: Vec<(PathBuf, FastFileMeta)> = Vec::with_capacity(FILE_CHUNK_SIZE);
+        while pending.len() < FILE_CHUNK_SIZE {
+            if let Some(item) = iter.next() {
+                pending.push(item);
+            } else {
+                break;
             }
-        });
+        }
+        let mut remainder: Vec<(PathBuf, FastFileMeta)> = iter.collect();
+        while remainder.len() > FILE_CHUNK_SIZE {
+            let chunk: Vec<(PathBuf, FastFileMeta)> = remainder.drain(..FILE_CHUNK_SIZE).collect();
+            scope.spawn(move |_| {
+                for (path, meta) in chunk {
+                    if cancel_check() {
+                        break;
+                    }
+                    on_file(&path, meta);
+                }
+            });
+        }
+        if !remainder.is_empty() {
+            scope.spawn(move |_| {
+                for (path, meta) in remainder {
+                    if cancel_check() {
+                        break;
+                    }
+                    on_file(&path, meta);
+                }
+            });
+        }
+        for (path, meta) in pending {
+            if cancel_check() {
+                return;
+            }
+            on_file(&path, meta);
+        }
     } else {
         for (path, meta) in files {
             if cancel_check() {
@@ -105,6 +137,27 @@ fn dispatch_dir_work<'scope, F>(
             on_file(&path, meta);
         }
     }
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(super) fn encode_win32_search_pattern_units(units: &[u16]) -> Vec<u16> {
+    let mut end = units.len();
+    while end > 0 && (units[end - 1] == b'\\' as u16 || units[end - 1] == b'/' as u16) {
+        end -= 1;
+    }
+    let trimmed = &units[..end];
+    let is_drive_root = trimmed.len() == 2 && trimmed[1] == b':' as u16;
+    let is_unc_or_verbatim =
+        trimmed.len() >= 2 && trimmed[0] == b'\\' as u16 && trimmed[1] == b'\\' as u16;
+    let mut out = Vec::with_capacity(trimmed.len() + 7);
+    if !is_drive_root && !is_unc_or_verbatim && trimmed.len() >= 240 {
+        out.extend_from_slice(&[b'\\' as u16, b'\\' as u16, b'?' as u16, b'\\' as u16]);
+    }
+    out.extend_from_slice(trimmed);
+    out.push(b'\\' as u16);
+    out.push(b'*' as u16);
+    out.push(0);
+    out
 }
 
 #[cfg(not(windows))]
@@ -242,19 +295,8 @@ mod win32_walk {
     }
 
     pub(super) fn encode_win32_search_pattern(dir: &Path) -> Vec<u16> {
-        let s = dir.to_string_lossy();
-        let trimmed = s.trim_end_matches(['\\', '/']);
-        let pattern = if trimmed.len() == 2 && trimmed.ends_with(':') {
-            format!(r"{trimmed}\*")
-        } else if !trimmed.starts_with(r"\\") && trimmed.len() >= 220 {
-            format!(r"\\?\{trimmed}\*")
-        } else {
-            format!(r"{trimmed}\*")
-        };
-        std::ffi::OsStr::new(&pattern)
-            .encode_wide()
-            .chain(std::iter::once(0))
-            .collect()
+        let units: Vec<u16> = dir.as_os_str().encode_wide().collect();
+        super::encode_win32_search_pattern_units(&units)
     }
 
     pub(super) fn enum_win32_dir(
@@ -356,5 +398,31 @@ mod tests {
             count.fetch_add(1, Ordering::Relaxed);
         });
         assert_eq!(count.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn encodes_win32_search_patterns_by_utf16_unit_length() {
+        let drive: Vec<u16> = r"C:\".encode_utf16().collect();
+        let drive_out = encode_win32_search_pattern_units(&drive);
+        assert_eq!(
+            String::from_utf16_lossy(&drive_out[..drive_out.len() - 1]),
+            r"C:\*"
+        );
+
+        let unc: Vec<u16> = format!(r"\\server\share\{}", "가".repeat(245))
+            .encode_utf16()
+            .collect();
+        let unc_out = encode_win32_search_pattern_units(&unc);
+        let unc_str = String::from_utf16_lossy(&unc_out[..unc_out.len() - 1]);
+        assert!(unc_str.starts_with(r"\\server\share\"));
+        assert!(!unc_str.starts_with(r"\\?\"));
+
+        let long_dir: Vec<u16> = format!(r"C:\Users\한글\{}", "폴더\\".repeat(85))
+            .encode_utf16()
+            .collect();
+        let long_out = encode_win32_search_pattern_units(&long_dir);
+        let long_str = String::from_utf16_lossy(&long_out[..long_out.len() - 1]);
+        assert!(long_str.starts_with(r"\\?\C:\Users\"));
+        assert!(long_str.ends_with(r"\*"));
     }
 }

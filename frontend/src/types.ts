@@ -29,6 +29,7 @@ export interface Finding {
   rule_name: string;
   location: string;
   masked_match: string;
+  paired_id?: string | null;
   remediation_hint: string;
   removed: boolean;
 }
@@ -96,6 +97,8 @@ export interface FileGroup {
   acknowledged: boolean;
   maxSeverity: Severity;
   firstId: string;
+  hasPairedId: boolean;
+  pairedIds: string[];
   items: Finding[];
 }
 

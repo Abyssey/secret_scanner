@@ -204,12 +204,13 @@ export function groupFindings(
     }
 
     if (q) {
-      const hay = `${f.path} ${f.file_name} ${f.rule_name} ${f.location}`.toLowerCase();
+      const hay = `${f.path} ${f.file_name} ${f.rule_name} ${f.location} ${f.paired_id ?? ""}`.toLowerCase();
       if (!hay.includes(q)) {
         continue;
       }
     }
 
+    const pairedId = f.paired_id?.trim() || null;
     const existing = map.get(f.path);
     if (!existing) {
       map.set(f.path, {
@@ -221,18 +222,35 @@ export function groupFindings(
         acknowledged: acknowledgedPaths.has(f.path),
         maxSeverity: f.severity,
         firstId: f.id,
+        hasPairedId: pairedId !== null,
+        pairedIds: pairedId ? [pairedId] : [],
         items: [f],
       });
     } else {
       if (severityRank(f.severity) > severityRank(existing.maxSeverity)) {
         existing.maxSeverity = f.severity;
       }
+      if (pairedId) {
+        existing.hasPairedId = true;
+        if (!existing.pairedIds.includes(pairedId)) {
+          existing.pairedIds.push(pairedId);
+        }
+      }
       existing.removed = existing.removed && f.removed;
       existing.items.push(f);
     }
   }
 
-  return Array.from(map.values());
+  const groups = Array.from(map.values());
+  for (const g of groups) {
+    if (g.hasPairedId && g.items.length > 1) {
+      g.items.sort(
+        (a, b) => Number(Boolean(b.paired_id)) - Number(Boolean(a.paired_id)),
+      );
+    }
+  }
+  groups.sort((a, b) => Number(b.hasPairedId) - Number(a.hasPairedId));
+  return groups;
 }
 
 export function compactParentPath(fullPath: string): string {

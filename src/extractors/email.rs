@@ -6,6 +6,7 @@ use std::io::{Cursor, Read};
 
 use cfb::CompoundFile;
 use encoding_rs::{EUC_KR, UTF_8};
+use zeroize::Zeroizing;
 
 const MAX_EMAIL_OUTPUT_BYTES: usize = 2 * 1024 * 1024;
 const MAX_PART_DECODE_BYTES: usize = 512 * 1024;
@@ -64,7 +65,11 @@ pub fn extract_eml_sections(bytes: &[u8]) -> Vec<(String, String)> {
             );
         }
     } else {
-        out.push_str(&raw);
+        let mut end = MAX_EMAIL_OUTPUT_BYTES.min(raw.len());
+        while end > 0 && !raw.is_char_boundary(end) {
+            end -= 1;
+        }
+        out.push_str(&raw[..end]);
     }
 
     let trimmed = out.trim().to_string();
@@ -97,6 +102,7 @@ pub fn extract_msg_sections(bytes: &[u8]) -> Vec<(String, String)> {
         out.push('\n');
     } else if let Some(html_body) = read_msg_utf16_stream(&mut comp, "/__substg1.0_1013001F")
         .or_else(|| read_msg_ansi_stream(&mut comp, "/__substg1.0_1013001E"))
+        .or_else(|| read_msg_binary_text_stream(&mut comp, "/__substg1.0_10130102"))
     {
         out.push_str(&strip_html_tags(&html_body));
         out.push('\n');
@@ -129,7 +135,7 @@ fn read_msg_utf16_stream(comp: &mut CompoundFile<Cursor<&[u8]>>, path: &str) -> 
 
 fn read_msg_ansi_stream(comp: &mut CompoundFile<Cursor<&[u8]>>, path: &str) -> Option<String> {
     let stream = comp.open_stream(path).ok()?;
-    let mut raw = Vec::new();
+    let mut raw = Zeroizing::new(Vec::new());
     stream.take(MAX_PART_DECODE_BYTES as u64).read_to_end(&mut raw).ok()?;
     let end = raw.iter().position(|&b| b == 0).unwrap_or(raw.len());
     if end == 0 {
@@ -141,6 +147,26 @@ fn read_msg_ansi_stream(comp: &mut CompoundFile<Cursor<&[u8]>>, path: &str) -> O
     }
     let (cow, _, _) = EUC_KR.decode(slice);
     Some(cow.into_owned())
+}
+
+fn read_msg_binary_text_stream(comp: &mut CompoundFile<Cursor<&[u8]>>, path: &str) -> Option<String> {
+    let stream = comp.open_stream(path).ok()?;
+    let mut raw = Zeroizing::new(Vec::new());
+    stream.take(MAX_PART_DECODE_BYTES as u64).read_to_end(&mut raw).ok()?;
+    let end = raw.iter().rposition(|&b| b != 0).map_or(0, |i| i + 1);
+    if end == 0 {
+        return None;
+    }
+    let trimmed = &raw[..end];
+    if trimmed.starts_with(&[0xFF, 0xFE]) {
+        let (cow, _, _) = encoding_rs::UTF_16LE.decode(&trimmed[2..]);
+        return Some(cow.into_owned());
+    }
+    if trimmed.starts_with(&[0xFE, 0xFF]) {
+        let (cow, _, _) = encoding_rs::UTF_16BE.decode(&trimmed[2..]);
+        return Some(cow.into_owned());
+    }
+    Some(decode_bytes_for_headers(trimmed))
 }
 
 fn extract_multipart(body: &str, boundary: &str, depth: usize, out: &mut String) {
@@ -193,15 +219,19 @@ fn append_decoded_part(body: &str, ct: &str, cte: &str, charset: &str, out: &mut
         return;
     }
     let trimmed_body = if body.len() > MAX_PART_DECODE_BYTES {
-        &body[..MAX_PART_DECODE_BYTES]
+        let mut end = MAX_PART_DECODE_BYTES.min(body.len());
+        while end > 0 && !body.is_char_boundary(end) {
+            end -= 1;
+        }
+        &body[..end]
     } else {
         body
     };
-    let decoded_bytes = match cte {
+    let decoded_bytes = Zeroizing::new(match cte {
         "base64" => decode_base64(trimmed_body.as_bytes()),
         "quoted-printable" => decode_quoted_printable(trimmed_body.as_bytes()),
         _ => trimmed_body.as_bytes().to_vec(),
-    };
+    });
     let text = decode_with_charset(&decoded_bytes, charset);
     let normalized = if ct.contains("html") {
         strip_html_tags(&text)
@@ -419,5 +449,18 @@ mod tests {
         assert_eq!(secs.len(), 1);
         assert!(secs[0].1.contains("제목: [공지] 계정 안내"));
         assert!(secs[0].1.contains("pw : mailPass99!"));
+    }
+
+    #[test]
+    fn large_korean_utf8_eml_slices_on_char_boundary_without_panic() {
+        // Place a 3-byte UTF-8 Hangul char (`가`) straddling byte 512*1024 (`524288`)
+        let mut payload = "A".repeat(MAX_PART_DECODE_BYTES - 1);
+        payload.push_str(&"가".repeat(200));
+        let eml = format!(
+            "From: a@b.local\r\nSubject: test\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n{payload}"
+        );
+        let secs = extract_eml_sections(eml.as_bytes());
+        assert_eq!(secs.len(), 1);
+        assert!(!secs[0].1.is_empty());
     }
 }

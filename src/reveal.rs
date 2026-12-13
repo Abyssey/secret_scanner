@@ -15,6 +15,19 @@ mod win_shell {
     #[link(name = "ole32")]
     unsafe extern "system" {
         fn CoInitializeEx(pv_reserved: *mut c_void, dw_coinit: u32) -> i32;
+        fn CoUninitialize();
+    }
+
+    struct ComGuard(bool);
+    impl Drop for ComGuard {
+        fn drop(&mut self) {
+            if self.0 {
+                // SAFETY: Paired only when CoInitializeEx succeeded with S_OK (0) or S_FALSE (1).
+                unsafe {
+                    CoUninitialize();
+                }
+            }
+        }
     }
 
     #[link(name = "shell32")]
@@ -37,12 +50,13 @@ mod win_shell {
             std::thread::Builder::new()
                 .name("lsa-win-shell".to_string())
                 .spawn(move || {
-                    unsafe {
-                        let _ = CoInitializeEx(
+                    let hr = unsafe {
+                        CoInitializeEx(
                             std::ptr::null_mut(),
                             COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE,
-                        );
-                    }
+                        )
+                    };
+                    let _com_guard = ComGuard(hr == 0 || hr == 1);
                     while let Ok(p) = rx.recv() {
                         if !reveal_via_com(&p) {
                             fallback_explorer(&p);
@@ -125,11 +139,12 @@ pub fn reveal_in_file_manager(path: &Path) -> Result<(), String> {
 
     #[cfg(target_os = "macos")]
     {
-        Command::new("open")
+        let child = Command::new("open")
             .arg("-R")
             .arg(&canonical)
             .spawn()
             .map_err(|e| format!("macOS Finder 실행 실패: {e}"))?;
+        reap_child_in_background(child);
         return Ok(());
     }
 
@@ -140,9 +155,12 @@ pub fn reveal_in_file_manager(path: &Path) -> Result<(), String> {
             && let Some(win_path) = wsl_to_windows_path(&path_str)
         {
             std::thread::spawn(move || {
-                let _ = Command::new("explorer.exe")
+                if let Ok(mut child) = Command::new("explorer.exe")
                     .args(["/select,", &win_path])
-                    .spawn();
+                    .spawn()
+                {
+                    let _ = child.wait();
+                }
             });
             return Ok(());
         }
@@ -152,10 +170,11 @@ pub fn reveal_in_file_manager(path: &Path) -> Result<(), String> {
         } else {
             canonical.parent().unwrap_or(canonical.as_path())
         };
-        Command::new("xdg-open")
+        let child = Command::new("xdg-open")
             .arg(target_dir)
             .spawn()
             .map_err(|e| format!("파일 관리자(xdg-open) 실행 실패: {e}"))?;
+        reap_child_in_background(child);
         return Ok(());
     }
 
@@ -295,18 +314,20 @@ pub fn open_file_safely(path: &Path) -> Result<String, String> {
     {
         match action {
             FileOpenAction::TextEditor => {
-                Command::new("open")
+                let child = Command::new("open")
                     .arg("-t")
                     .arg(&canonical)
                     .spawn()
                     .map_err(|e| format!("텍스트 편집기 실행 실패: {e}"))?;
+                reap_child_in_background(child);
                 return Ok("텍스트 편집기에서 파일을 열었습니다.".to_string());
             }
             FileOpenAction::DefaultViewer => {
-                Command::new("open")
+                let child = Command::new("open")
                     .arg(&canonical)
                     .spawn()
                     .map_err(|e| format!("기본 프로그램 실행 실패: {e}"))?;
+                reap_child_in_background(child);
                 return Ok("기본 연결 프로그램으로 파일을 열었습니다.".to_string());
             }
             FileOpenAction::RevealOnly => unreachable!(),
@@ -322,13 +343,17 @@ pub fn open_file_safely(path: &Path) -> Result<String, String> {
             match action {
                 FileOpenAction::TextEditor => {
                     std::thread::spawn(move || {
-                        let _ = Command::new("notepad.exe").arg(&win_path).spawn();
+                        if let Ok(mut child) = Command::new("notepad.exe").arg(&win_path).spawn() {
+                            let _ = child.wait();
+                        }
                     });
                     return Ok("메모장에서 파일을 열었습니다.".to_string());
                 }
                 FileOpenAction::DefaultViewer => {
                     std::thread::spawn(move || {
-                        let _ = Command::new("explorer.exe").arg(&win_path).spawn();
+                        if let Ok(mut child) = Command::new("explorer.exe").arg(&win_path).spawn() {
+                            let _ = child.wait();
+                        }
                     });
                     return Ok("기본 연결 프로그램으로 파일을 열었습니다.".to_string());
                 }
@@ -337,10 +362,11 @@ pub fn open_file_safely(path: &Path) -> Result<String, String> {
         }
 
         let _ = strip_win_verbatim(&canonical);
-        Command::new("xdg-open")
+        let child = Command::new("xdg-open")
             .arg(&canonical)
             .spawn()
             .map_err(|e| format!("파일 열기(xdg-open) 실패: {e}"))?;
+        reap_child_in_background(child);
         return Ok("기본 프로그램으로 파일을 열었습니다.".to_string());
     }
 
@@ -361,29 +387,41 @@ pub fn open_url_in_browser(url: &str) -> Result<(), String> {
 
     #[cfg(target_os = "macos")]
     {
-        Command::new("open")
+        let child = Command::new("open")
             .arg(url)
             .spawn()
             .map_err(|e| format!("브라우저 실행 실패: {e}"))?;
+        reap_child_in_background(child);
         return Ok(());
     }
 
     #[cfg(target_os = "linux")]
     {
         if crate::targets::is_wsl()
-            && Command::new("explorer.exe").arg(url).spawn().is_ok()
+            && let Ok(child) = Command::new("explorer.exe").arg(url).spawn()
         {
+            reap_child_in_background(child);
             return Ok(());
         }
-        Command::new("xdg-open")
+        let child = Command::new("xdg-open")
             .arg(url)
             .spawn()
             .map_err(|e| format!("브라우저 실행 실패: {e}"))?;
+        reap_child_in_background(child);
         return Ok(());
     }
 
     #[allow(unreachable_code)]
     Err("브라우저 자동 열기를 지원하지 않습니다.".to_string())
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn reap_child_in_background(mut child: std::process::Child) {
+    let _ = std::thread::Builder::new()
+        .name("lsa-child-reap".to_string())
+        .spawn(move || {
+            let _ = child.wait();
+        });
 }
 
 #[cfg(test)]

@@ -8,8 +8,21 @@ const MAX_OLE_STREAM_BYTES: u64 = 2 * 1024 * 1024;
 /// Carves printable UTF-16LE and ASCII/UTF-8 text strings from unencrypted legacy Office
 /// OLE2 containers (`.xls`, `.doc`, `.ppt`) purely in memory.
 pub fn extract_ole_office_sections(bytes: &[u8]) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for_each_ole_office_section(bytes, |label, mut sec| {
+        let plain = std::mem::take(&mut *sec);
+        out.push((label, plain));
+        true
+    });
+    out
+}
+
+pub fn for_each_ole_office_section(
+    bytes: &[u8],
+    mut on_section: impl FnMut(String, Zeroizing<String>) -> bool,
+) {
     let Ok(mut comp) = cfb::CompoundFile::open(Cursor::new(bytes)) else {
-        return Vec::new();
+        return;
     };
 
     let target_streams: Vec<std::path::PathBuf> = comp
@@ -25,7 +38,6 @@ pub fn extract_ole_office_sections(bytes: &[u8]) -> Vec<(String, String)> {
         .map(|e| e.path().to_path_buf())
         .collect();
 
-    let mut out = Vec::new();
     for sp in target_streams {
         let label = sp
             .file_name()
@@ -35,14 +47,15 @@ pub fn extract_ole_office_sections(bytes: &[u8]) -> Vec<(String, String)> {
         if let Ok(stream) = comp.open_stream(&sp) {
             let mut raw = Zeroizing::new(Vec::new());
             if stream.take(MAX_OLE_STREAM_BYTES).read_to_end(&mut raw).is_ok() {
-                let carved = carve_printable_strings(&raw);
-                if !carved.trim().is_empty() {
-                    out.push((format!("구형Office({label})"), carved));
+                let carved = Zeroizing::new(carve_printable_strings(&raw));
+                if !carved.trim().is_empty()
+                    && !on_section(format!("구형Office({label})"), carved)
+                {
+                    break;
                 }
             }
         }
     }
-    out
 }
 
 fn push_utf16_candidate(run: &str, seen: &mut HashSet<String>, lines: &mut String) {

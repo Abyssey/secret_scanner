@@ -62,12 +62,19 @@ export function FileDetailInspector({
     ...(dateText ? [`수정 ${dateText}`] : []),
   ];
 
-  const bannerStatus = group.removed || group.acknowledged ? "success" : "info";
+  const bannerStatus =
+    group.removed || group.acknowledged
+      ? "success"
+      : group.hasPairedId
+        ? "error"
+        : "info";
   const bannerTitle = group.removed
     ? "PC에서 파일 삭제가 확인되었습니다"
     : group.acknowledged
       ? "조치 완료로 표시된 항목입니다"
-      : "권장 조치 안내";
+      : group.hasPairedId
+        ? "아이디와 비밀번호가 함께 노출되어 즉시 계정이 탈취될 수 있습니다"
+        : "권장 조치 안내";
   const bannerDescription = group.removed
     ? "사용한 계정·키의 재발급까지 마쳤다면 추가 조치가 필요하지 않습니다."
     : uniqueHints.join(" ");
@@ -87,6 +94,14 @@ export function FileDetailInspector({
             />
           )}
           <Badge variant="neutral" label={primaryCategory} />
+          {group.hasPairedId && !group.removed && !group.acknowledged ? (
+            <>
+              <Badge variant="error" label="ID/PW 동시 노출" />
+              {group.pairedIds.map((pid) => (
+                <Badge key={pid} variant="warning" label={`노출 ID: ${pid}`} />
+              ))}
+            </>
+          ) : null}
           <Text type="supporting" color="secondary" hasTabularNumbers>
             {metaParts.join(" · ")}
           </Text>
@@ -160,10 +175,22 @@ export function FileDetailInspector({
             return (
               <VStack key={item.id} gap={1.5}>
                 <HStack hAlign="between" vAlign="center" gap={2} wrap="wrap">
-                  <Text type="label" weight="semibold">
-                    {item.rule_name}
-                  </Text>
-                  <Badge variant="neutral" label={item.location} />
+                  <StackItem size="fill">
+                    <Text type="label" weight="semibold">
+                      {item.rule_name}
+                    </Text>
+                  </StackItem>
+                  <StackItem size="static">
+                    <HStack gap={1.5} vAlign="center" wrap="wrap">
+                      {item.paired_id ? (
+                        <>
+                          <Badge variant="error" label="ID/PW 동시 노출" />
+                          <Badge variant="warning" label={`노출 ID: ${item.paired_id}`} />
+                        </>
+                      ) : null}
+                      <Badge variant="neutral" label={item.location} />
+                    </HStack>
+                  </StackItem>
                 </HStack>
 
                 {showSnippet ? (

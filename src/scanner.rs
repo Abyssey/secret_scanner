@@ -10,19 +10,46 @@ use crate::fast_walk::{FastFileMeta, walk_roots_parallel};
 use crate::model::{Finding, ScanPreset, ScanRequest, ScanSnapshot, ScanStatus, Severity};
 use crate::rules::RuleEngine;
 use crate::targets::{
-    clean_display_path, document_priority_tier, is_test_source_file, resolve_targets,
+    clean_display_path, finding_priority_tier, is_test_source_file, resolve_targets,
 };
+
+pub const MAX_TOTAL_FINDINGS: usize = 10_000;
 
 pub struct ScannerEngine {
     rules: Arc<RuleEngine>,
-    state: Arc<RwLock<ScanSnapshot>>,
-    cancel_flag: Arc<AtomicBool>,
+    state: Arc<RwLock<Arc<ScanSnapshot>>>,
+    active_run: Arc<AtomicBool>,
+    active_cancel: Arc<Mutex<Option<Arc<AtomicBool>>>>,
+    worker_handle: Mutex<Option<std::thread::JoinHandle<()>>>,
     run_seq: Arc<AtomicU64>,
+}
+
+struct ActiveRunGuard {
+    active_run: Arc<AtomicBool>,
+    active_cancel: Arc<Mutex<Option<Arc<AtomicBool>>>>,
+    my_cancel: Arc<AtomicBool>,
+}
+
+impl Drop for ActiveRunGuard {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = self.active_cancel.lock()
+            && guard.as_ref().is_some_and(|c| Arc::ptr_eq(c, &self.my_cancel))
+        {
+            *guard = None;
+        }
+        self.active_run.store(false, Ordering::SeqCst);
+    }
 }
 
 impl Default for ScannerEngine {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+impl Drop for ScannerEngine {
+    fn drop(&mut self) {
+        self.shutdown_and_join();
     }
 }
 
@@ -34,57 +61,105 @@ impl ScannerEngine {
     pub fn with_rules(rules: RuleEngine) -> Self {
         Self {
             rules: Arc::new(rules),
-            state: Arc::new(RwLock::new(ScanSnapshot::idle())),
-            cancel_flag: Arc::new(AtomicBool::new(false)),
+            state: Arc::new(RwLock::new(Arc::new(ScanSnapshot::idle()))),
+            active_run: Arc::new(AtomicBool::new(false)),
+            active_cancel: Arc::new(Mutex::new(None)),
+            worker_handle: Mutex::new(None),
             run_seq: Arc::new(AtomicU64::new(0)),
         }
     }
 
+    pub fn snapshot_arc(&self) -> Arc<ScanSnapshot> {
+        Arc::clone(&self.state.read().expect("state lock"))
+    }
+
     pub fn snapshot(&self) -> ScanSnapshot {
-        self.state.read().expect("state lock").clone()
+        (*self.snapshot_arc()).clone()
     }
 
     pub fn cancel(&self) {
-        self.cancel_flag.store(true, Ordering::SeqCst);
+        if let Ok(guard) = self.active_cancel.lock()
+            && let Some(flag) = guard.as_ref()
+        {
+            flag.store(true, Ordering::SeqCst);
+        }
     }
 
     pub fn clear_secrets(&self) {
         if let Ok(mut guard) = self.state.write() {
-            guard.findings.clear();
-            guard.current_path.clear();
+            let mut next = (**guard).clone();
+            next.findings.clear();
+            next.current_path.clear();
+            *guard = Arc::new(next);
         }
     }
 
+    pub fn shutdown_and_join(&self) {
+        self.cancel();
+        if let Ok(mut wh) = self.worker_handle.lock()
+            && let Some(h) = wh.take()
+        {
+            let _ = h.join();
+        }
+        self.clear_secrets();
+    }
+
     pub fn lookup_finding_path(&self, finding_id: &str) -> Option<PathBuf> {
-        let guard = self.state.read().ok()?;
-        guard
-            .findings
+        let snap = self.snapshot_arc();
+        snap.findings
             .iter()
             .find(|f| f.id == finding_id)
             .map(|f| PathBuf::from(&f.path))
     }
 
     pub fn recheck_removed(&self) -> ScanSnapshot {
+        let current = self.snapshot_arc();
+        let removed_flags: Vec<bool> = current
+            .findings
+            .iter()
+            .map(|f| !Path::new(&f.path).exists())
+            .collect();
         let mut guard = self.state.write().expect("state lock");
-        for f in &mut guard.findings {
-            f.removed = !Path::new(&f.path).exists();
+        let mut updated = (**guard).clone();
+        for (f, is_removed) in updated.findings.iter_mut().zip(removed_flags) {
+            f.removed = is_removed;
         }
-        guard.clone()
+        let arc_snap = Arc::new(updated.clone());
+        *guard = arc_snap;
+        updated
     }
 
     pub fn start_scan(&self, req: ScanRequest) -> Result<(), String> {
+        if self
+            .active_run
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
         {
-            let guard = self.state.read().expect("state lock");
-            if guard.status == ScanStatus::Running {
-                return Err("이미 점검이 진행 중입니다. 중지 후 다시 시도하세요.".to_string());
-            }
+            return Err("이미 점검이 진행 중입니다. 중지 후 다시 시도하세요.".to_string());
         }
+
+        if let Ok(mut wh) = self.worker_handle.lock()
+            && let Some(prev) = wh.take()
+        {
+            let _ = prev.join();
+        }
+
+        let cancel_flag = Arc::new(AtomicBool::new(false));
+        if let Ok(mut cg) = self.active_cancel.lock() {
+            *cg = Some(Arc::clone(&cancel_flag));
+        }
+        let run_guard = ActiveRunGuard {
+            active_run: Arc::clone(&self.active_run),
+            active_cancel: Arc::clone(&self.active_cancel),
+            my_cancel: Arc::clone(&cancel_flag),
+        };
 
         let roots = resolve_targets(req.preset, &req.custom_paths);
         if roots.is_empty() {
             let mut guard = self.state.write().expect("state lock");
-            guard.status = ScanStatus::Error;
-            guard.error_message = Some(
+            let mut next = (**guard).clone();
+            next.status = ScanStatus::Error;
+            next.error_message = Some(
                 if req.preset == ScanPreset::WslEnvironment {
                     "WSL 환경 경로를 찾지 못했습니다. WSL 배포판이 설치·실행되어 있는지 확인하거나 특정 경로를 직접 지정하세요."
                 } else {
@@ -92,37 +167,39 @@ impl ScannerEngine {
                 }
                 .to_string(),
             );
+            *guard = Arc::new(next);
             return Ok(());
         }
 
         let keywords = Zeroizing::new(normalize_custom_keywords(&req.custom_keywords));
         let seq = self.run_seq.fetch_add(1, Ordering::SeqCst) + 1;
-        self.cancel_flag.store(false, Ordering::SeqCst);
+        let target_roots: Vec<String> = roots.iter().map(|p| clean_display_path(p)).collect();
 
         {
             let mut guard = self.state.write().expect("state lock");
-            *guard = ScanSnapshot {
+            *guard = Arc::new(ScanSnapshot {
                 status: ScanStatus::Running,
                 scanned_files: 0,
                 skipped_files: 0,
                 elapsed_ms: 0,
                 current_path: String::new(),
-                target_roots: roots.iter().map(|p| clean_display_path(p)).collect(),
+                target_roots: target_roots.clone(),
                 findings: Vec::new(),
                 error_message: None,
                 read_only_mode: true,
                 offline_only: true,
-            };
+            });
         }
 
         let rules = Arc::clone(&self.rules);
         let state = Arc::clone(&self.state);
-        let cancel_flag = Arc::clone(&self.cancel_flag);
         let run_seq = Arc::clone(&self.run_seq);
 
-        std::thread::spawn(move || {
+        let handle = std::thread::spawn(move || {
+            let _active_guard = run_guard;
             let snapshot = execute_scan(
                 &roots,
+                &target_roots,
                 req.include_encrypted,
                 &keywords,
                 req.include_test_files,
@@ -135,14 +212,37 @@ impl ScannerEngine {
             if run_seq.load(Ordering::SeqCst) == seq
                 && let Ok(mut guard) = state.write()
             {
-                *guard = snapshot;
+                *guard = Arc::new(snapshot);
             }
         });
+        if let Ok(mut wh) = self.worker_handle.lock() {
+            *wh = Some(handle);
+        }
 
         Ok(())
     }
 
     pub fn run_blocking_scan(&self, req: ScanRequest) -> ScanSnapshot {
+        if self
+            .active_run
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            let mut snap = ScanSnapshot::idle();
+            snap.status = ScanStatus::Error;
+            snap.error_message = Some("이미 점검이 진행 중입니다.".to_string());
+            return snap;
+        }
+        let cancel_flag = Arc::new(AtomicBool::new(false));
+        if let Ok(mut cg) = self.active_cancel.lock() {
+            *cg = Some(Arc::clone(&cancel_flag));
+        }
+        let _run_guard = ActiveRunGuard {
+            active_run: Arc::clone(&self.active_run),
+            active_cancel: Arc::clone(&self.active_cancel),
+            my_cancel: Arc::clone(&cancel_flag),
+        };
+
         let roots = resolve_targets(req.preset, &req.custom_paths);
         if roots.is_empty() {
             let mut snap = ScanSnapshot::idle();
@@ -151,20 +251,21 @@ impl ScannerEngine {
             return snap;
         }
         let keywords = Zeroizing::new(normalize_custom_keywords(&req.custom_keywords));
-        self.cancel_flag.store(false, Ordering::SeqCst);
+        let target_roots: Vec<String> = roots.iter().map(|p| clean_display_path(p)).collect();
         let snap = execute_scan(
             &roots,
+            &target_roots,
             req.include_encrypted,
             &keywords,
             req.include_test_files,
             req.include_wide_memo,
             &self.rules,
-            &self.cancel_flag,
+            &cancel_flag,
             None,
             None,
         );
         if let Ok(mut guard) = self.state.write() {
-            *guard = snap.clone();
+            *guard = Arc::new(snap.clone());
         }
         snap
     }
@@ -198,13 +299,14 @@ fn normalize_custom_keywords(raw: &[String]) -> Vec<String> {
 #[allow(clippy::too_many_arguments)]
 fn execute_scan(
     roots: &[PathBuf],
+    target_roots: &[String],
     include_encrypted: bool,
     custom_keywords: &[String],
     include_test_files: bool,
     include_wide_memo: bool,
     rules: &RuleEngine,
     cancel_flag: &AtomicBool,
-    live_state: Option<&Arc<RwLock<ScanSnapshot>>>,
+    live_state: Option<&Arc<RwLock<Arc<ScanSnapshot>>>>,
     seq_guard: Option<(&Arc<AtomicU64>, u64)>,
 ) -> ScanSnapshot {
     let started = Instant::now();
@@ -239,6 +341,7 @@ fn execute_scan(
                         maybe_publish_progress(
                             live_state,
                             seq_guard,
+                            target_roots,
                             &started,
                             &scanned_files,
                             &skipped_files,
@@ -258,6 +361,7 @@ fn execute_scan(
                     maybe_publish_progress(
                         live_state,
                         seq_guard,
+                        target_roots,
                         &started,
                         &scanned_files,
                         &skipped_files,
@@ -291,30 +395,30 @@ fn execute_scan(
                     .into_iter()
                     .map(|raw| {
                         let id_num = next_id.fetch_add(1, Ordering::Relaxed);
-                        Finding {
-                            id: format!("f-{id_num}"),
-                            path: path_str.clone(),
-                            file_name: file_name.clone(),
+                        raw.into_finding(
+                            format!("f-{id_num}"),
+                            path_str.clone(),
+                            file_name.clone(),
                             size_bytes,
-                            modified_epoch: meta.modified_epoch,
-                            severity: raw.severity,
-                            category: raw.category,
-                            rule_id: raw.rule_id,
-                            rule_name: raw.rule_name,
-                            location: raw.location,
-                            masked_match: raw.masked_match,
-                            remediation_hint: raw.remediation_hint,
-                            removed: false,
-                        }
+                            meta.modified_epoch,
+                        )
                     })
                     .collect();
 
-                if let Ok(mut acc) = findings_acc.lock() {
-                    acc.extend(new_findings);
+                if let Ok(mut acc) = findings_acc.lock()
+                    && acc.len() < MAX_TOTAL_FINDINGS
+                {
+                    let rem = MAX_TOTAL_FINDINGS - acc.len();
+                    acc.extend(new_findings.into_iter().take(rem));
                 }
             },
         );
     }
+
+    rayon::broadcast(|_| {
+        crate::extractors::release_thread_local_scratch();
+        crate::ast_filter::release_thread_local_parser();
+    });
 
     let mut final_findings = findings_acc.into_inner().unwrap_or_default();
     sort_findings(&mut final_findings);
@@ -331,7 +435,7 @@ fn execute_scan(
         skipped_files: skipped_files.load(Ordering::Relaxed),
         elapsed_ms: started.elapsed().as_millis() as u64,
         current_path: String::new(),
-        target_roots: roots.iter().map(|p| clean_display_path(p)).collect(),
+        target_roots: target_roots.to_vec(),
         findings: final_findings,
         error_message: None,
         read_only_mode: true,
@@ -341,8 +445,9 @@ fn execute_scan(
 
 #[allow(clippy::too_many_arguments)]
 fn maybe_publish_progress(
-    live_state: Option<&Arc<RwLock<ScanSnapshot>>>,
+    live_state: Option<&Arc<RwLock<Arc<ScanSnapshot>>>>,
     seq_guard: Option<(&Arc<AtomicU64>, u64)>,
+    target_roots: &[String],
     started: &Instant,
     scanned_files: &AtomicUsize,
     skipped_files: &AtomicUsize,
@@ -366,23 +471,54 @@ fn maybe_publish_progress(
     }
     gate.0 = Instant::now();
 
+    let cur_path = current_path_holder
+        .try_lock()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+
+    let updated_findings: Option<Vec<Finding>> = {
+        let Ok(acc) = findings_acc.lock() else {
+            return;
+        };
+        if acc.len() != gate.1 {
+            gate.1 = acc.len();
+            Some(acc.clone())
+        } else {
+            None
+        }
+    };
+
+    let sorted_findings = updated_findings.map(|mut partial| {
+        sort_findings(&mut partial);
+        partial
+    });
+
+    if let Some((seq_atomic, my_seq)) = seq_guard
+        && seq_atomic.load(Ordering::SeqCst) != my_seq
+    {
+        return;
+    }
+
     let Ok(mut guard) = state.write() else {
         return;
     };
-    guard.scanned_files = scanned_files.load(Ordering::Relaxed);
-    guard.skipped_files = skipped_files.load(Ordering::Relaxed);
-    guard.elapsed_ms = started.elapsed().as_millis() as u64;
-    if let Ok(cur) = current_path_holder.try_lock() {
-        guard.current_path = cur.clone();
-    }
-    if let Ok(acc) = findings_acc.lock()
-        && acc.len() != gate.1
-    {
-        gate.1 = acc.len();
-        let mut partial = acc.clone();
-        sort_findings(&mut partial);
-        guard.findings = partial;
-    }
+    let findings = sorted_findings.unwrap_or_else(|| guard.findings.clone());
+    *guard = Arc::new(ScanSnapshot {
+        status: ScanStatus::Running,
+        scanned_files: scanned_files.load(Ordering::Relaxed),
+        skipped_files: skipped_files.load(Ordering::Relaxed),
+        elapsed_ms: started.elapsed().as_millis() as u64,
+        current_path: if cur_path.is_empty() {
+            guard.current_path.clone()
+        } else {
+            cur_path
+        },
+        target_roots: target_roots.to_vec(),
+        findings,
+        error_message: None,
+        read_only_mode: true,
+        offline_only: true,
+    });
 }
 
 fn sort_findings(findings: &mut [Finding]) {
@@ -391,7 +527,12 @@ fn sort_findings(findings: &mut [Finding]) {
         let tier = if is_info {
             0u8
         } else {
-            document_priority_tier(Path::new(&f.path), f.category)
+            finding_priority_tier(
+                Path::new(&f.path),
+                f.category,
+                &f.rule_id,
+                f.paired_id.is_some(),
+            )
         };
         let sev = if is_info { 0u8 } else { f.severity.rank() };
         (

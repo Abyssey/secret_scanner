@@ -1,20 +1,24 @@
 use std::fs;
-use std::io::{Cursor, Write};
+use std::io::{Cursor, Read, Write};
+use std::net::TcpStream;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use cfb::CompoundFile;
 use flate2::Compression;
 use flate2::write::ZlibEncoder;
-use local_secret_audit::bpe_efficiency::{is_natural_language_token, token_efficiency};
+use local_secret_audit::context_filter::is_natural_language_identifier;
 use local_secret_audit::extractors::email::extract_msg_sections;
+use local_secret_audit::extractors::ooxml::extract_ooxml_sections;
 use local_secret_audit::fast_walk::walk_roots_parallel;
 use local_secret_audit::model::{FindingCategory, ScanPreset, ScanRequest, ScanStatus, Severity};
 use local_secret_audit::rule_pack::RulePack;
-use local_secret_audit::rules::{RuleEngine, base62_encode_6};
+use local_secret_audit::rules::{RuleEngine, base62_encode_6, sanitize_paired_id};
 use local_secret_audit::scanner::ScannerEngine;
 use local_secret_audit::targets::resolve_targets;
+use local_secret_audit::web::LocalWebServer;
 use zip::ZipWriter;
 use zip::write::SimpleFileOptions;
 
@@ -683,9 +687,10 @@ fn detects_all_five_unlabeled_memo_layers_and_avoids_false_positives() {
         snap.findings.iter().any(|f| {
             f.path.ends_with("memo_delimited.txt")
                 && f.rule_id == "memo.delimited_id_password"
-                && f.severity == Severity::Medium
+                && f.severity == Severity::Critical
+                && f.paired_id.as_deref() == Some("hong.gildong")
         }),
-        "expected Layer B delimited credential for hong.gildong / Pass2026!"
+        "expected Layer B delimited credential (promoted Critical with paired ID) for hong.gildong / Pass2026!"
     );
     assert!(
         snap.findings.iter().any(|f| {
@@ -735,13 +740,13 @@ fn suppresses_real_world_lockfile_code_doc_and_dummy_false_positives() {
     let dir = TempDir::new("fp_regression");
     let desktop = dir.path.join("Desktop");
     let docs = dir.path.join("docs");
-    let downloads = dir.path.join("Downloads/KMSAuto Net");
-    let wc3 = desktop.join("Warcraft III/CustomMapData/ORDR2");
+    let downloads = dir.path.join("Downloads/app_installer");
+    let game_save = desktop.join("game_save/data");
     let egg = desktop.join("pkg.egg-info");
     fs::create_dir_all(&desktop).unwrap();
     fs::create_dir_all(&docs).unwrap();
     fs::create_dir_all(&downloads).unwrap();
-    fs::create_dir_all(&wc3).unwrap();
+    fs::create_dir_all(&game_save).unwrap();
     fs::create_dir_all(&egg).unwrap();
 
     fs::write(
@@ -773,7 +778,7 @@ fn suppresses_real_world_lockfile_code_doc_and_dummy_false_positives() {
     )
     .unwrap();
 
-    fs::write(wc3.join("181.txt"), "call Preload(\"foo 1234\")\n").unwrap();
+    fs::write(game_save.join("181.txt"), "call Preload(\"foo 1234\")\n").unwrap();
     fs::write(egg.join("SOURCES.txt"), "setup.py\nREADME.md\n").unwrap();
     fs::write(downloads.join("READ ME.txt"), "1. Setup guide\n2. Close window\n").unwrap();
     fs::write(
@@ -803,7 +808,7 @@ fn suppresses_real_world_lockfile_code_doc_and_dummy_false_positives() {
     });
 
     // Only Desktop/.env's `file.env` (High) + memo_metrics.txt's Layer E Info ManualReviewMemo may appear;
-    // render_metrics.txt, lockfile, python code dummy, .rs PGP literal, markdown table, Warcraft III, egg-info, READ ME must produce zero findings,
+    // render_metrics.txt, lockfile, python code dummy, .rs PGP literal, markdown table, game_save, egg-info, READ ME must produce zero findings,
     // and memo_metrics.txt must produce ZERO actionable (Critical/High/Medium) Layer A-D hits.
     let actionable: Vec<_> = snap
         .findings
@@ -872,15 +877,7 @@ fn suppresses_dockerfile_test_templates_tableau_and_classifies_ai_cli_tokens() {
     )
     .unwrap();
 
-    // 4. Naver cafe public share link JWT (FP)
-    let cafe_jwt = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJjYWZlVHlwZSI6IkNBRkVfVVJMIiwiY2FmZVVybCI6ImphZWdlYmFsIn0.sig1234567890abcdef";
-    fs::write(
-        dir.path.join("KakaoTalk_chat.txt"),
-        format!("https://cafe.naver.com/jaegebal/6389111?art=ZXh0.{cafe_jwt}\n"),
-    )
-    .unwrap();
-
-    // 5. Tableau SKU PW-19030, @chwrld24, FAQ_No columns, duration 28:48h, Markdown **GitHub, ADR-002, Rust &str
+    // 4. Tableau SKU PW-19030, @chwrld24, FAQ_No columns, duration 28:48h, Markdown **GitHub, ADR-002, Rust &str
     fs::write(
         dir.path.join("noise_samples.md"),
         "- **GitHub repo**：N/A\n## ADR-002: Architecture\n",
@@ -975,7 +972,6 @@ fn suppresses_dockerfile_test_templates_tableau_and_classifies_ai_cli_tokens() {
         "Expected user document (idx={doc_idx}) to rank ahead of AI CLI cache (idx={auth_idx}) and code/Dockerfile (idx={docker_idx})"
     );
     for noise in [
-        "KakaoTalk_chat.txt",
         "noise_samples.md",
         "table_noise.csv",
         "팔로잉_정리.txt",
@@ -1100,9 +1096,9 @@ fn detects_2026_config_and_vpn_targets_while_skipping_toolchain_noise() {
 #[test]
 fn suppresses_firebase_public_key_indirect_jsonl_ref_and_long_prose_txt() {
     let dir = TempDir::new("fp2026b");
-    fs::create_dir_all(dir.path.join(".config/antigravity")).unwrap();
+    fs::create_dir_all(dir.path.join(".codex")).unwrap();
     fs::write(
-        dir.path.join(".config/antigravity/plugin-secrets.json"),
+        dir.path.join(".codex/auth.json"),
         "{\"token\":{\"access_token\":\"eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJ1c2VyIn0.signaturevalue123456\"}}\n",
     )
     .unwrap();
@@ -1139,7 +1135,10 @@ fn suppresses_firebase_public_key_indirect_jsonl_ref_and_long_prose_txt() {
     assert!(!snap.findings.iter().any(|f| f.path.ends_with("tree.html")));
     assert!(!snap.findings.iter().any(|f| f.path.ends_with("판결문.txt")));
     assert!(snap.findings.iter().any(|f| f.path.ends_with("일반메모.txt") && f.rule_id == "memo.manual_review"));
-    assert!(snap.findings.iter().any(|f| f.path.ends_with("plugin-secrets.json") && f.rule_id == "secret.ai_cli_session_token"));
+    assert!(snap.findings.iter().any(|f| {
+        f.path.replace('\\', "/").ends_with("/.codex/auth.json")
+            && f.rule_id == "secret.ai_cli_session_token"
+    }));
     assert!(!snap.findings.iter().any(|f| f.path.ends_with("plugin-secrets.json") && f.rule_id == "file.password_filename"));
 }
 
@@ -1842,10 +1841,10 @@ fn structured_config_skips_dotnet_public_key_and_catches_xml_appsettings() {
 }
 
 #[test]
-fn bpe_ml_scorer_precision_and_custom_toml_rule_pack_end_to_end() {
-    assert!(is_natural_language_token("user_authentication_session_manager"));
-    assert!(token_efficiency("user_authentication_session_manager") >= 3.6);
-    assert!(!is_natural_language_token("xK9mP2qR7vL4zB8nW3cT5yH"));
+fn context_filter_precision_and_custom_toml_rule_pack_end_to_end() {
+    assert!(is_natural_language_identifier("user_authentication_session_manager"));
+    assert!(!is_natural_language_identifier("prod_secret_99"));
+    assert!(!is_natural_language_identifier("xK9mP2qR7vL4zB8nW3cT5yH"));
 
     let dir = TempDir::new("custom_rule_pack");
     let pack_path = dir.path.join("corp_rules.toml");
@@ -1860,7 +1859,6 @@ severity = "critical"
 keywords = ["corpsso_"]
 regex = '\b(corpsso_[A-Za-z0-9]{16,})\b'
 group = 1
-bpe_max_efficiency = 3.2
 remediation = "사내 SSO 토큰을 즉시 재발급하세요."
 "#,
     )
@@ -1906,4 +1904,672 @@ remediation = "사내 SSO 토큰을 즉시 재발급하세요."
         .find(|f| f.rule_id == "pack.doppler_token")
         .expect("Built-in rule pack Doppler token must be detected");
     assert!(!doppler_hit.masked_match.contains(&doppler_tok));
+}
+
+#[test]
+fn red_team_msg_html_binary_stream_10130102_extraction() {
+    let dir = TempDir::new("msg_10130102");
+    let mut msg_buf = Cursor::new(Vec::new());
+    {
+        let mut comp = CompoundFile::create(&mut msg_buf).unwrap();
+        let subj: Vec<u8> = "HTML 본문 테스트"
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        let html_bytes = b"<html><body><div>\xeb\xb9\x84\xeb\xb0\x80\xeb\xb2\x88\xed\x98\xb8 : HtmlMsgPass#9</div></body></html>";
+        comp.create_stream("/__substg1.0_0037001F")
+            .unwrap()
+            .write_all(&subj)
+            .unwrap();
+        comp.create_stream("/__substg1.0_10130102")
+            .unwrap()
+            .write_all(html_bytes)
+            .unwrap();
+        comp.flush().unwrap();
+    }
+
+    let secs = extract_msg_sections(msg_buf.get_ref());
+    assert!(
+        secs.iter()
+            .any(|(_, s)| s.contains("비밀번호 : HtmlMsgPass#9") && !s.contains("<body>")),
+        "HTML binary stream 10130102 must be extracted and HTML tags stripped: {secs:?}"
+    );
+
+    fs::write(dir.path.join("html_only.msg"), msg_buf.get_ref()).unwrap();
+    let scanner = ScannerEngine::new();
+    let snap = scanner.run_blocking_scan(ScanRequest {
+        preset: ScanPreset::CustomPaths,
+        custom_paths: vec![dir.path.to_string_lossy().into_owned()],
+        include_encrypted: false,
+        custom_keywords: vec![],
+        include_test_files: false,
+        include_wide_memo: false,
+    });
+    let hit = snap
+        .findings
+        .iter()
+        .find(|f| f.file_name == "html_only.msg")
+        .expect("Password inside .msg HTML stream 10130102 must be detected");
+    assert!(!hit.masked_match.contains("HtmlMsgPass#9"));
+}
+
+#[test]
+fn red_team_tabular_csv_col0_masking_rfc4180_multi_row_and_hwp_vertical() {
+    let dir = TempDir::new("tabular_v21");
+
+    // 1. p == 0 (password in column 0) MUST never leak plaintext password
+    fs::write(
+        dir.path.join("col0_pw.csv"),
+        "비밀번호,아이디\nColZeroP@ss9,admin_alpha\n",
+    )
+    .unwrap();
+
+    // 2. RFC 4180 quoted fields with internal commas + multiple rows + multiple tables
+    fs::write(
+        dir.path.join("rfc4180.csv"),
+        "\"서비스명\",\"아이디\",\"비밀번호\"\n\
+         \"내부, 포털\",\"kim_ops\",\"RfcQuote#88\"\n\
+         \"관리, 콘솔\",\"lee_sec\",\"SecondRow!77\"\n\n\
+         아이디,비밀번호\n\
+         park_db,SecondTbl!66\n",
+    )
+    .unwrap();
+
+    // 3. HWP 5.0 paragraph-per-cell vertical table (`아이디\n비밀번호\nvert_admin\nVertHwpPass#99`)
+    let mut hwp_buf = Cursor::new(Vec::new());
+    {
+        let mut comp = CompoundFile::create(&mut hwp_buf).unwrap();
+        let mut fh = vec![0u8; 256];
+        fh[..17].copy_from_slice(b"HWP Document File");
+        comp.create_stream("/FileHeader").unwrap().write_all(&fh).unwrap();
+        comp.create_storage("/BodyText").unwrap();
+        let text_utf16: Vec<u8> = "아이디\r비밀번호\rvert_admin\rVertHwpPass#99\r"
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        let header_word: u32 = 67 | ((text_utf16.len() as u32) << 20);
+        let mut sec = Vec::new();
+        sec.extend_from_slice(&header_word.to_le_bytes());
+        sec.extend_from_slice(&text_utf16);
+        comp.create_stream("/BodyText/Section0")
+            .unwrap()
+            .write_all(&sec)
+            .unwrap();
+        comp.flush().unwrap();
+    }
+    fs::write(dir.path.join("vertical_table.hwp"), hwp_buf.into_inner()).unwrap();
+
+    let scanner = ScannerEngine::new();
+    let snap = scanner.run_blocking_scan(ScanRequest {
+        preset: ScanPreset::CustomPaths,
+        custom_paths: vec![dir.path.to_string_lossy().into_owned()],
+        include_encrypted: false,
+        custom_keywords: vec![],
+        include_test_files: false,
+        include_wide_memo: false,
+    });
+
+    let col0_hit = snap
+        .findings
+        .iter()
+        .find(|f| f.file_name == "col0_pw.csv")
+        .expect("col0_pw.csv must be detected");
+    assert!(
+        !col0_hit.masked_match.contains("ColZeroP@ss9"),
+        "Column-0 password must be masked: {}",
+        col0_hit.masked_match
+    );
+    assert_eq!(col0_hit.paired_id.as_deref(), Some("admin_alpha"));
+    assert_eq!(col0_hit.severity, Severity::Critical);
+
+    let rfc_hits: Vec<_> = snap
+        .findings
+        .iter()
+        .filter(|f| f.file_name == "rfc4180.csv")
+        .collect();
+    let rfc_ids: Vec<_> = rfc_hits
+        .iter()
+        .filter_map(|f| f.paired_id.as_deref())
+        .collect();
+    for expected_id in ["kim_ops", "lee_sec", "park_db"] {
+        assert!(
+            rfc_ids.contains(&expected_id),
+            "Missing paired_id {expected_id} across multi-row/multi-table RFC 4180 CSV: {rfc_ids:?}"
+        );
+    }
+    for hit in &rfc_hits {
+        assert!(!hit.masked_match.contains("RfcQuote#88"));
+        assert!(!hit.masked_match.contains("SecondRow!77"));
+        assert!(!hit.masked_match.contains("SecondTbl!66"));
+    }
+
+    let hwp_hit = snap
+        .findings
+        .iter()
+        .find(|f| f.file_name == "vertical_table.hwp")
+        .expect("vertical_table.hwp must be detected");
+    assert_eq!(hwp_hit.paired_id.as_deref(), Some("vert_admin"));
+    assert!(!hwp_hit.masked_match.contains("VertHwpPass#99"));
+}
+
+#[test]
+fn red_team_stage2_strong_pw_id_pairing_promotion_and_rank_one() {
+    let dir = TempDir::new("stage2_rank1");
+    let desktop = dir.path.join("Desktop");
+    let codex_dir = dir.path.join(".codex");
+    fs::create_dir_all(&desktop).unwrap();
+    fs::create_dir_all(&codex_dir).unwrap();
+
+    // Stage 2 strong password paired with adjacent id line in Desktop memo
+    fs::write(
+        desktop.join("deploy_notes.txt"),
+        "Deploy guide\nid : ops_root\npw : Str0ng!Stage2Pw#\n",
+    )
+    .unwrap();
+
+    let aws_key = ["AKIA", "6666STAGE2KEY123"].concat();
+    fs::write(
+        dir.path.join(".env"),
+        format!("AWS_ACCESS_KEY_ID={aws_key}\n"),
+    )
+    .unwrap();
+
+    let fake_jwt = "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJ1c2VyOTkifQ.sig9876543210abcdef";
+    fs::write(
+        codex_dir.join("auth.json"),
+        format!("{{\n  \"tokens\": {{\n    \"id_token\": \"{fake_jwt}\"\n  }}\n}}\n"),
+    )
+    .unwrap();
+
+    let scanner = ScannerEngine::new();
+    let snap = scanner.run_blocking_scan(ScanRequest {
+        preset: ScanPreset::CustomPaths,
+        custom_paths: vec![dir.path.to_string_lossy().into_owned()],
+        include_encrypted: false,
+        custom_keywords: vec![],
+        include_test_files: false,
+        include_wide_memo: false,
+    });
+
+    assert!(!snap.findings.is_empty(), "Expected findings");
+    let first = &snap.findings[0];
+    assert_eq!(
+        first.file_name, "deploy_notes.txt",
+        "Paired ID/PW finding must rank #1 ahead of .env and .codex/auth.json; got findings={:#?}",
+        snap.findings
+    );
+    assert_eq!(first.paired_id.as_deref(), Some("ops_root"));
+    assert_eq!(first.severity, Severity::Critical);
+    assert!(!first.masked_match.contains("Str0ng!Stage2Pw#"));
+
+    let env_idx = snap
+        .findings
+        .iter()
+        .position(|f| f.file_name == ".env" && f.rule_id == "secret.aws_access_key")
+        .expect(".env AWS key must exist");
+    let codex_idx = snap
+        .findings
+        .iter()
+        .position(|f| f.file_name == "auth.json")
+        .expect(".codex/auth.json must exist");
+    assert!(0 < env_idx && env_idx < codex_idx);
+}
+
+#[test]
+fn red_team_sanitize_paired_id_masks_token_like_ids() {
+    assert_eq!(sanitize_paired_id("  dty  "), Some("dty".to_string()));
+    assert_eq!(
+        sanitize_paired_id("admin@corp.com,"),
+        Some("admin@corp.com".to_string())
+    );
+    assert_eq!(sanitize_paired_id("****"), None);
+
+    let ghp_like = ["ghp", "Z9yX8wV7uT6sR5qP4oN3mL2kJ1iH"].join("_");
+    let sanitized_ghp = sanitize_paired_id(&ghp_like).expect("masked token ID expected");
+    assert!(!sanitized_ghp.contains("Z9yX8wV7uT6sR5qP4oN3mL2kJ1iH"));
+    assert!(sanitized_ghp.contains("****"));
+
+    let sk_like = ["sk", "proj", "AbCdEf1234567890GhIjKlMnOpQrStUvWxYz"].join("-");
+    let sanitized_sk = sanitize_paired_id(&sk_like).expect("masked token ID expected");
+    assert!(!sanitized_sk.contains("AbCdEf1234567890GhIjKlMnOpQrStUvWxYz"));
+    assert!(sanitized_sk.contains("****"));
+}
+
+#[test]
+fn red_team_unified_ai_cli_session_tokens() {
+    let dir = TempDir::new("ai_cli_unified");
+    let claude_dir = dir.path.join(".claude");
+    let codex_dir = dir.path.join(".codex");
+    let gemini_dir = dir.path.join(".gemini");
+    let desktop = dir.path.join("Desktop");
+    fs::create_dir_all(&claude_dir).unwrap();
+    fs::create_dir_all(&codex_dir).unwrap();
+    fs::create_dir_all(&gemini_dir).unwrap();
+    fs::create_dir_all(&desktop).unwrap();
+
+    let claude_oat = ["sk", "ant", "oat01", "TestOAuthAccess1234567890AbCdEfGh"].join("-");
+    let claude_ort = ["sk", "ant", "ort01", "TestOAuthRefresh0987654321ZyXwVuTs"].join("-");
+    let fake_jwt = "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJ1c2VyNzcifQ.sig1122334455abcdef";
+
+    fs::write(
+        claude_dir.join(".credentials.json"),
+        format!(
+            "{{\"claudeAiOauth\":{{\"accessToken\":\"{claude_oat}\",\"refreshToken\":\"{claude_ort}\"}}}}\n"
+        ),
+    )
+    .unwrap();
+    fs::write(
+        claude_dir.join("credentials.json"),
+        format!("{{\"accessToken\":\"{claude_oat}\"}}\n"),
+    )
+    .unwrap();
+    fs::write(
+        dir.path.join(".claude.json"),
+        format!("{{\"oauthAccount\":{{\"accessToken\":\"{claude_oat}\"}}}}\n"),
+    )
+    .unwrap();
+    fs::write(
+        claude_dir.join("settings.json"),
+        format!("{{\"env\":{{\"ANTHROPIC_AUTH_TOKEN\":\"{claude_oat}\"}}}}\n"),
+    )
+    .unwrap();
+    fs::write(
+        codex_dir.join("auth.json"),
+        format!("{{\"tokens\":{{\"id_token\":\"{fake_jwt}\"}}}}\n"),
+    )
+    .unwrap();
+    fs::write(
+        gemini_dir.join("oauth_creds.json"),
+        format!("{{\"id_token\":\"{fake_jwt}\"}}\n"),
+    )
+    .unwrap();
+
+    // Ensure higher-tier desktop ID/PW ranks ahead of AI CLI tier 1
+    fs::write(desktop.join("memo.txt"), "id : alice\npw : DesktopPass!9\n").unwrap();
+
+    let scanner = ScannerEngine::new();
+    let snap = scanner.run_blocking_scan(ScanRequest {
+        preset: ScanPreset::CustomPaths,
+        custom_paths: vec![dir.path.to_string_lossy().into_owned()],
+        include_encrypted: false,
+        custom_keywords: vec![],
+        include_test_files: false,
+        include_wide_memo: false,
+    });
+
+    let memo_idx = snap
+        .findings
+        .iter()
+        .position(|f| f.file_name == "memo.txt")
+        .expect("Desktop/memo.txt must exist");
+    assert_eq!(memo_idx, 0);
+
+    for rel_name in [
+        "/.claude/.credentials.json",
+        "/.claude/credentials.json",
+        "/.claude.json",
+        "/.claude/settings.json",
+        "/.codex/auth.json",
+        "/.gemini/oauth_creds.json",
+    ] {
+        let hit_idx = snap
+            .findings
+            .iter()
+            .position(|f| f.path.replace('\\', "/").ends_with(rel_name))
+            .unwrap_or_else(|| panic!("Missing unified AI CLI finding for {rel_name}: {:#?}", snap.findings));
+        let hit = &snap.findings[hit_idx];
+        assert_eq!(hit.rule_id, "secret.ai_cli_session_token", "for {rel_name}");
+        assert_eq!(hit.severity, Severity::High, "for {rel_name}");
+        assert_eq!(hit.category, FindingCategory::CredentialFile, "for {rel_name}");
+        assert!(hit_idx > memo_idx, "{rel_name} (tier 1) must rank after ID/PW memo (tier 4)");
+        assert!(!hit.masked_match.contains(&claude_oat));
+        assert!(!hit.masked_match.contains(&claude_ort));
+    }
+}
+
+#[test]
+fn red_team_keywordless_toml_pack_and_rule_override() {
+    let dir = TempDir::new("keywordless_override");
+    let pack_path = dir.path.join("override.toml");
+    fs::write(
+        &pack_path,
+        r#"
+[[rules]]
+id = "custom.keywordless_tag"
+name = "키워드 없는 커스텀 태그"
+category = "secret_pattern"
+severity = "high"
+keywords = []
+regex = '\b(CUSTOMTAG_[0-9A-F]{12,})\b'
+group = 1
+remediation = "커스텀 태그를 제거하세요."
+
+[[rules]]
+id = "pack.doppler_token"
+name = "Doppler Override Test"
+category = "secret_pattern"
+severity = "medium"
+keywords = ["dp.st."]
+regex = '\b(dp\.st\.[a-zA-Z0-9._-]{20,})\b'
+group = 1
+remediation = "Overridden remediation."
+"#,
+    )
+    .unwrap();
+
+    let target_dir = TempDir::new("keywordless_targets");
+    fs::write(
+        target_dir.path.join("plain_notes.txt"),
+        "misc marker CUSTOMTAG_99887766AABBCC without standard secret keywords\n",
+    )
+    .unwrap();
+    let doppler_override_tok = ["dp", "st", "prod_OverrideTest9876543210AbCdEf"].join(".");
+    fs::write(
+        target_dir.path.join("doppler.env"),
+        format!("DOPPLER_TOKEN={doppler_override_tok}\n"),
+    )
+    .unwrap();
+
+    let pack = RulePack::builtin_default().merge(RulePack::from_file(&pack_path).unwrap());
+    let doppler_count = pack
+        .rules
+        .iter()
+        .filter(|r| r.id == "pack.doppler_token")
+        .count();
+    assert_eq!(
+        doppler_count, 1,
+        "RulePack::merge must override existing rule with same id rather than duplicating"
+    );
+
+    let scanner = ScannerEngine::with_rules(RuleEngine::with_rule_pack(pack));
+    let snap = scanner.run_blocking_scan(ScanRequest {
+        preset: ScanPreset::CustomPaths,
+        custom_paths: vec![target_dir.path.to_string_lossy().into_owned()],
+        include_encrypted: false,
+        custom_keywords: vec![],
+        include_test_files: false,
+        include_wide_memo: false,
+    });
+
+    let kwless = snap
+        .findings
+        .iter()
+        .find(|f| f.rule_id == "custom.keywordless_tag")
+        .expect("keywords = [] custom rule must bypass prefilter gate and match");
+    assert!(!kwless.masked_match.contains("CUSTOMTAG_99887766AABBCC"));
+
+    let overridden = snap
+        .findings
+        .iter()
+        .find(|f| f.rule_id == "pack.doppler_token")
+        .expect("Overridden pack.doppler_token must still match");
+    assert_eq!(overridden.rule_name, "Doppler Override Test");
+    assert_eq!(overridden.severity, Severity::Medium);
+}
+
+#[test]
+fn red_team_ooxml_shared_strings_bomb_cap() {
+    let mut zip_bytes = Vec::new();
+    {
+        let mut zw = ZipWriter::new(Cursor::new(&mut zip_bytes));
+        let opts = SimpleFileOptions::default();
+        zw.start_file("xl/sharedStrings.xml", opts).unwrap();
+        zw.write_all(br#"<?xml version="1.0" encoding="UTF-8"?><sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">"#).unwrap();
+        zw.write_all("<si><t>비밀번호 : EarlySheetPass#9</t></si>".as_bytes())
+            .unwrap();
+        for _ in 0..50_020 {
+            zw.write_all(b"<si><t>noise</t></si>").unwrap();
+        }
+        zw.write_all("<si><t>비밀번호 : PastCapSecret#999</t></si></sst>".as_bytes())
+            .unwrap();
+        zw.start_file("xl/worksheets/sheet1.xml", opts).unwrap();
+        zw.write_all(
+            br#"<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>50021</v></c></row></sheetData></worksheet>"#,
+        )
+        .unwrap();
+        zw.finish().unwrap();
+    }
+
+    let started = Instant::now();
+    let sections = extract_ooxml_sections(&zip_bytes, "xlsx");
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < Duration::from_secs(3),
+        "Bounded OOXML sharedStrings parse took too long: {elapsed:?}"
+    );
+    let joined: String = sections
+        .iter()
+        .map(|(_, s)| s.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(joined.contains("EarlySheetPass#9"));
+    assert!(
+        !joined.contains("PastCapSecret#999"),
+        "Entries beyond MAX_SHARED_STRINGS_COUNT (50_000) must be truncated cleanly"
+    );
+}
+
+#[test]
+fn red_team_web_server_slowloris_and_max_conn_cap() {
+    let scanner = Arc::new(ScannerEngine::new());
+    let server = LocalWebServer::start(Arc::clone(&scanner)).expect("start server");
+    let port = server.port();
+    let token = server.token().to_string();
+    let addr = format!("127.0.0.1:{port}");
+
+    // 1. Hold 32 partial HTTP connections simultaneously
+    let mut held = Vec::with_capacity(32);
+    for _ in 0..32 {
+        let mut s = TcpStream::connect(&addr).expect("connect held socket");
+        s.write_all(format!("GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n").as_bytes())
+            .expect("send partial headers");
+        held.push(s);
+    }
+
+    // Brief yield so accept loop acquires all 32 worker slots
+    std::thread::sleep(Duration::from_millis(80));
+
+    // 2. 33rd connection must get 503 Service Unavailable immediately
+    let mut extra = TcpStream::connect(&addr).expect("connect 33rd socket");
+    extra
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    extra
+        .write_all(format!("GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n").as_bytes())
+        .unwrap();
+    let mut extra_resp = String::new();
+    let _ = extra.read_to_string(&mut extra_resp);
+    assert!(
+        extra_resp.starts_with("HTTP/1.1 503 Service Unavailable"),
+        "33rd concurrent connection must be rejected with 503, got: {extra_resp}"
+    );
+    drop(extra);
+
+    // 3. Close 31 held connections; keep 1 idle socket to verify 408 Request Timeout
+    held.truncate(1);
+    let mut slowloris = held.pop().unwrap();
+    slowloris
+        .set_read_timeout(Some(Duration::from_secs(7)))
+        .unwrap();
+    let mut slow_resp = String::new();
+    let _ = slowloris.read_to_string(&mut slow_resp);
+    assert!(
+        slow_resp.starts_with("HTTP/1.1 408 Request Timeout"),
+        "Idle partial Slowloris connection must receive 408 Request Timeout, got: {slow_resp}"
+    );
+    drop(slowloris);
+
+    // 4. Verify authenticated POST /api/shutdown succeeds cleanly
+    let mut shutdown_sock = TcpStream::connect(&addr).expect("connect shutdown socket");
+    shutdown_sock
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .unwrap();
+    let req = format!(
+        "POST /api/shutdown HTTP/1.1\r\n\
+         Host: 127.0.0.1:{port}\r\n\
+         Origin: http://127.0.0.1:{port}\r\n\
+         X-LSA-Client: local-ui\r\n\
+         Cookie: audit_sid={token}\r\n\
+         Content-Length: 2\r\n\
+         \r\n\
+         {{}}"
+    );
+    shutdown_sock.write_all(req.as_bytes()).unwrap();
+    let mut sd_resp = String::new();
+    let _ = shutdown_sock.read_to_string(&mut sd_resp);
+    assert!(
+        sd_resp.starts_with("HTTP/1.1 200 OK"),
+        "Authenticated shutdown must return 200 OK, got: {sd_resp}"
+    );
+    assert!(server.is_shutdown());
+    server.stop();
+}
+
+#[test]
+fn red_team_recycle_bin_deleted_folder_dollar_r_resolution() {
+    let dir = TempDir::new("recycle_folder");
+    let recycle = dir.path.join("$Recycle.Bin").join("S-1-5-21-999");
+    let deleted_folder = recycle.join("$RFOLD1");
+    fs::create_dir_all(&deleted_folder).unwrap();
+
+    // $I folder metadata (no extension on folder) pointing to original Desktop folder path
+    let orig_dir = r"C:\Users\User\Desktop\삭제된폴더";
+    let utf16: Vec<u16> = orig_dir.encode_utf16().chain(std::iter::once(0)).collect();
+    let mut meta_i = vec![0u8; 28 + utf16.len() * 2];
+    meta_i[0..8].copy_from_slice(&2u64.to_le_bytes());
+    meta_i[24..28].copy_from_slice(&(utf16.len() as u32).to_le_bytes());
+    for (idx, u) in utf16.iter().enumerate() {
+        meta_i[28 + idx * 2..28 + idx * 2 + 2].copy_from_slice(&u.to_le_bytes());
+    }
+    fs::write(recycle.join("$IFOLD1"), &meta_i).unwrap();
+    fs::write(
+        deleted_folder.join("secret_memo.txt"),
+        "비밀번호 : DeletedFolderPass#2026\n",
+    )
+    .unwrap();
+
+    let scanner = ScannerEngine::new();
+    let snap = scanner.run_blocking_scan(ScanRequest {
+        preset: ScanPreset::CustomPaths,
+        custom_paths: vec![dir.path.to_string_lossy().into_owned()],
+        include_encrypted: false,
+        custom_keywords: vec![],
+        include_test_files: false,
+        include_wide_memo: false,
+    });
+
+    let hit = snap
+        .findings
+        .iter()
+        .find(|f| f.file_name == "secret_memo.txt")
+        .expect("File inside deleted $RFOLD1 folder must be detected");
+    assert!(
+        hit.location.contains("삭제된폴더\\secret_memo.txt")
+            || hit.location.contains("삭제된폴더/secret_memo.txt"),
+        "Expected deleted folder path resolved via $IFOLD1 pre-pass, got: {}",
+        hit.location
+    );
+    assert!(!hit.masked_match.contains("DeletedFolderPass#2026"));
+}
+
+#[test]
+fn red_team_generic_fp_guards_and_six_tier_doc_id_pw_priority() {
+    let dir = TempDir::new("fp_guards_tier6");
+    let desktop = dir.path.join("Desktop");
+    fs::create_dir_all(&desktop).unwrap();
+
+    // 1. Function-call & JS keyword boundary guard (both .csv/.md and explicit pairs)
+    fs::write(
+        dir.path.join("forms.csv"),
+        "toSignal: control('x'), password: fb.control('')\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.path.join("guide.md"),
+        "_entry_비밀번호 = function(){ return true; }\n\
+         qpdf --password=secret123 --decrypt enc.pdf\n",
+    )
+    .unwrap();
+
+    // 2. Non-auth *_pass keys vs real DB_PASS
+    fs::write(
+        dir.path.join("game_event.log"),
+        "EVENT_PASS: addedApp:98\nRENDER_PASS: main_1\n",
+    )
+    .unwrap();
+    fs::write(dir.path.join("real_db.env"), "DB_PASS=RealDbPass#2026!\n").unwrap();
+
+    // 3. Korean placeholder & 4-segment URL token vs real 3-segment JWT
+    fs::write(
+        dir.path.join("tutorial.txt"),
+        "SERVICE_KEY = '여러분의_서비스키를_입력하세요'\n",
+    )
+    .unwrap();
+    let sample_jwt =
+        "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJ1c2VyMTIzIn0.sig1234567890abcd";
+    fs::write(
+        dir.path.join("share_link.txt"),
+        format!("https://example.org/post?art=ZXh0.{sample_jwt}\n"),
+    )
+    .unwrap();
+    fs::write(
+        dir.path.join("real_jwt.txt"),
+        format!("https://api.example.org/callback?token={sample_jwt}\n"),
+    )
+    .unwrap();
+
+    // 4. 6-tier priority: Desktop ID/PW doc (tier 5) MUST rank ahead of .env DB URI (tier 4)
+    fs::write(desktop.join("새 텍스트 문서.txt"), "id : dty\npw : ww111\n").unwrap();
+    fs::write(
+        dir.path.join(".env"),
+        "DATABASE_URL=postgres://dbadmin:EnvDbPass!2026@db.internal:5432/prod\n",
+    )
+    .unwrap();
+
+    let scanner = ScannerEngine::new();
+    let snap = scanner.run_blocking_scan(ScanRequest {
+        preset: ScanPreset::CustomPaths,
+        custom_paths: vec![dir.path.to_string_lossy().into_owned()],
+        include_encrypted: false,
+        custom_keywords: vec![],
+        include_test_files: false,
+        include_wide_memo: false,
+    });
+
+    for fp_file in [
+        "forms.csv",
+        "guide.md",
+        "game_event.log",
+        "tutorial.txt",
+        "share_link.txt",
+    ] {
+        assert!(
+            !snap.findings.iter().any(|f| f.file_name == fp_file),
+            "Expected zero false positives in {fp_file}, got: {:#?}",
+            snap.findings
+        );
+    }
+
+    assert!(snap.findings.iter().any(|f| f.file_name == "real_db.env"));
+    assert!(
+        snap.findings
+            .iter()
+            .any(|f| f.file_name == "real_jwt.txt" && f.rule_id == "secret.jwt_token"),
+        "Real 3-segment query JWT must still be detected"
+    );
+
+    let memo_idx = snap
+        .findings
+        .iter()
+        .position(|f| f.file_name == "새 텍스트 문서.txt" && f.paired_id.as_deref() == Some("dty"))
+        .expect("Desktop ID/PW memo must exist");
+    let env_idx = snap
+        .findings
+        .iter()
+        .position(|f| f.file_name == ".env" && f.paired_id.as_deref() == Some("dbadmin"))
+        .expect(".env DB URI must exist");
+    assert!(
+        memo_idx < env_idx && memo_idx == 0,
+        "Expected doc ID/PW (tier 5, idx={memo_idx}) to rank #1 ahead of .env DB URI (tier 4, idx={env_idx})"
+    );
 }

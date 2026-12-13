@@ -532,30 +532,6 @@ pub fn should_skip_dir(path: &Path) -> bool {
             | "program files"
             | "program files (x86)"
             | "windowsapps"
-            | "riot games"
-            | "riot client"
-            | "riot vanguard"
-            | "razer"
-            | "battle.net"
-            | "battle.net_components"
-            | "blizzard"
-            | "blizzard entertainment"
-            | "epic games"
-            | "xboxgames"
-            | "steam"
-            | "steamapps"
-            | "steam_settings"
-            | "monobleedingedge"
-            | "unrealengine"
-            | "tslgame"
-            | "larian studios"
-            | "path of exile 2"
-            | "battleye"
-            | ".antigravity"
-            | ".antigravity-ide"
-            | "antigravity-updater"
-            | "kimi-desktop"
-            | "kimi-desktop-updater"
             | "cef"
             | "ebwebview"
             | "squirreltemp"
@@ -605,6 +581,11 @@ pub fn should_skip_dir(path: &Path) -> bool {
             | "session storage"
             | "blob_storage"
             | "partitions"
+            | "browser-profile"
+            | "browser_profile"
+            | ".system_generated"
+            | "code_tracker"
+            | "crashreports"
             | ".terraform"
             | ".svn"
             | ".hg"
@@ -619,7 +600,6 @@ pub fn should_skip_dir(path: &Path) -> bool {
             | ".nuget"
             | "pods"
             | "deriveddata"
-            | ".antigravity-ide-server"
             | ".vscode-server"
             | ".cursor-server"
             | ".windsurf-server"
@@ -644,8 +624,6 @@ pub fn should_skip_dir(path: &Path) -> bool {
             | ".npm-cache"
             | "npm-cache"
             | "pnpm-store"
-            | "playwright-libs"
-            | ".playwright-libs"
             | "ms-playwright"
             | "site-packages"
             | "dist-packages"
@@ -678,7 +656,6 @@ pub fn should_skip_dir(path: &Path) -> bool {
                     | "rclone"
                     | "op"
                     | "ngrok"
-                    | "docker"
                     | "postman"
                     | "insomnia"
                     | "bruno"
@@ -800,6 +777,23 @@ pub fn should_skip_dir(path: &Path) -> bool {
         }
     }
 
+    // Principled credential-subdir allowlist for AI CLI dot-directories:
+    // Top-level files inside `/.gemini/`, `/.claude/`, `/.codex/`, `/.cursor/`, `/.windsurf/`
+    // stay 100% scanned, while subdirectories are pruned unless their first segment stores auth/config.
+    let is_ai_cli_non_auth_subdir =
+        ["/.gemini/", "/.claude/", "/.codex/", "/.cursor/", "/.windsurf/"]
+            .iter()
+            .any(|cli_root| {
+                path_lower.split_once(cli_root).is_some_and(|(_, tail)| {
+                    let first = tail.split('/').next().unwrap_or("");
+                    !first.is_empty()
+                        && !matches!(first, "auth" | "credentials" | "mcp" | "keys" | "profiles")
+                })
+            });
+    if is_ai_cli_non_auth_subdir {
+        return true;
+    }
+
     // Note: `.git` itself is NOT skipped so `.git/config` Basic Auth URLs are scanned,
     // while heavy `.git/objects`, `.git/logs`, `.git/hooks`, `.git/refs` ARE skipped.
     // Top-level AI configs (`.gemini`, `.claude`, `.cursor`) stay scanned, while verbose
@@ -835,45 +829,7 @@ pub fn should_skip_dir(path: &Path) -> bool {
         || path_lower.ends_with("/users/default")
         || path_lower.ends_with("/users/default user")
         || path_lower.ends_with("/library/caches")
-        || path_lower.ends_with("/.gemini/antigravity")
-        || path_lower.ends_with("/.gemini/antigravity-browser-profile")
-        || path_lower.ends_with("/.gemini/antigravity-backup")
-        || path_lower.ends_with("/.gemini/antigravity-cli")
-        || path_lower.ends_with("/.gemini/antigravity-ide")
-        || path_lower.ends_with("/.gemini/logs")
-        || path_lower.ends_with("/.gemini/bin")
-        || path_lower.ends_with("/.gemini/config/skills")
-        || path_lower.ends_with("/.gemini/config/plugins")
-        || path_lower.ends_with("/.gemini/config/projects")
-        || path_lower.ends_with("/.gemini/config/sidecars")
-        || path_lower.ends_with("/.gemini/tmp")
-        || path_lower.ends_with("/.claude/projects")
-        || path_lower.ends_with("/.claude/debug")
-        || path_lower.ends_with("/.claude/file-history")
-        || path_lower.ends_with("/.claude/todos")
-        || path_lower.ends_with("/.claude/plugins")
-        || path_lower.ends_with("/.codex/sessions")
-        || path_lower.ends_with("/.codex/archived_sessions")
-        || path_lower.ends_with("/.codex/skills")
-        || path_lower.ends_with("/.codex/plugins")
-        || path_lower.ends_with("/.codex/vendor_imports")
-        || path_lower.ends_with("/.codex/sqlite")
-        || path_lower.ends_with("/.codex/browser")
-        || path_lower.ends_with("/.codex/.sandbox")
-        || path_lower.ends_with("/.codex/.sandbox-bin")
-        || path_lower.ends_with("/.codex/node_repl")
-        || path_lower.ends_with("/.codex/code-review-plugin")
-        || path_lower.ends_with("/.codex/visualizations")
-        || path_lower.ends_with("/.codex/.tmp")
-        || path_lower.ends_with("/.codex/tmp")
-        || path_lower.ends_with("/.codex/computer-use")
-        || path_lower.ends_with("/.codex/pets")
-        || path_lower.ends_with("/.codex/thread-writer-locks")
-        || path_lower.ends_with("/.cursor/extensions")
         || path_lower.ends_with("/.vscode/extensions")
-        || path_lower.ends_with("/.agents/skills")
-        || path_lower.ends_with("/.abyss/session-handoff")
-        || path_lower.ends_with("/warcraft iii/custommapdata")
         || path_lower.ends_with("/.local/opt")
         || path_lower.ends_with("/.local/lib")
         || path_lower.ends_with("/.local/bin")
@@ -991,6 +947,39 @@ pub fn is_test_source_file(path: &Path) -> bool {
         || file_name_lower.contains(".spec.")
 }
 
+/// 6-tier priority for result triage ordering:
+/// - `5`: Paired ID + Password inside user documents, memos, spreadsheets, or Sticky Notes
+/// - `4`: Paired ID + Password inside `.env`, config files, or database URIs
+/// - `3`: Unpaired user documents, memos, spreadsheets, PDFs, HWP, Sticky Notes, OneNote, encrypted archives
+/// - `2`: Standard config credential stores, `.env` files, archives, remote tools, SSH keys
+/// - `1`: Unified AI CLI local login session tokens (`secret.ai_cli_session_token`)
+/// - `0`: Source code, HTML dumps, and hidden AI CLI local caches
+pub fn finding_priority_tier(
+    path: &Path,
+    category: FindingCategory,
+    rule_id: &str,
+    has_paired_id: bool,
+) -> u8 {
+    let is_paired = has_paired_id
+        || matches!(
+            rule_id,
+            "doc.explicit_id_pw_pair" | "doc.tabular_password_header" | "memo.delimited_id_password"
+        );
+    let doc_tier = document_priority_tier(path, category);
+    if is_paired {
+        return if doc_tier == 2 { 5 } else { 4 };
+    }
+    if rule_id == "secret.ai_cli_session_token" {
+        return 1;
+    }
+
+    match doc_tier {
+        2 => 3,
+        1 => 2,
+        _ => 0,
+    }
+}
+
 /// Priority tier for result triage ordering:
 /// - `2`: User documents, memos, spreadsheets, PDFs, HWP, and password-protected files
 /// - `1`: Config credential stores, `.env` files, archives, remote tools, SSH keys
@@ -1003,7 +992,6 @@ pub fn document_priority_tier(path: &Path, category: FindingCategory) -> u8 {
         "/.claude/",
         "/.cursor/",
         "/.windsurf/",
-        "/.config/antigravity/",
     ]
     .iter()
     .any(|seg| norm.contains(seg));
@@ -1106,18 +1094,15 @@ mod tests {
         assert!(should_skip_dir(Path::new("/home/user/repo/.git/objects")));
         assert!(should_skip_dir(Path::new("/home/user/.m2/repository")));
         assert!(should_skip_dir(Path::new("/home/user/pkg/foo.egg-info")));
-        assert!(should_skip_dir(Path::new("/home/user/.gemini/antigravity")));
-        assert!(should_skip_dir(Path::new(
-            "/mnt/c/Users/User/.gemini/antigravity-browser-profile"
-        )));
+        assert!(should_skip_dir(Path::new("/home/user/.gemini/logs")));
+        assert!(should_skip_dir(Path::new("/home/user/.gemini/tmp")));
         assert!(should_skip_dir(Path::new("/home/user/.gemini/config/skills")));
+        assert!(should_skip_dir(Path::new("/home/user/.gemini/brain")));
+        assert!(!should_skip_dir(Path::new("/home/user/.gemini/auth")));
         assert!(should_skip_dir(Path::new("/home/user/.claude/projects")));
         assert!(should_skip_dir(Path::new("/home/user/.codex/sessions")));
         assert!(should_skip_dir(Path::new("/home/user/.cursor/extensions")));
-        assert!(should_skip_dir(Path::new("/home/user/.agents/skills")));
-        assert!(should_skip_dir(Path::new(
-            "/mnt/c/Users/User/Documents/Warcraft III/CustomMapData"
-        )));
+        assert!(should_skip_dir(Path::new("/home/user/.vscode/extensions")));
         assert!(!should_skip_dir(Path::new("/home/user/repo/.git")));
         assert!(!should_skip_dir(Path::new("/home/user/.gemini")));
         assert!(!should_skip_dir(Path::new("/home/user/.claude")));
@@ -1128,7 +1113,6 @@ mod tests {
         assert!(!should_skip_dir(Path::new("/home/user/.config/gh")));
         assert!(!should_skip_dir(Path::new("/home/user/.config/rclone")));
         assert!(!should_skip_dir(Path::new("/home/user/task")));
-        assert!(should_skip_dir(Path::new("/home/user/.antigravity-ide-server")));
         assert!(should_skip_dir(Path::new("/home/user/.vscode-server")));
         assert!(should_skip_dir(Path::new("/home/user/.local/opt")));
         assert!(should_skip_dir(Path::new("/home/user/.local/share/uv")));
@@ -1182,7 +1166,7 @@ mod tests {
         assert!(should_skip_dir(Path::new("/mnt/c/Users/User/AppData/Local/Google")));
         assert!(should_skip_dir(Path::new("/mnt/c/Users/User/AppData/Roaming/Microsoft/Teams")));
         assert!(should_skip_dir(Path::new("/mnt/c/Users/User/AppData/Roaming/Code/CachedExtensionVSIXs")));
-        assert!(should_skip_dir(Path::new("/mnt/d/Riot Games")));
+        assert!(should_skip_dir(Path::new("/mnt/c/Users/User/AppData/Local/Docker")));
         assert!(!should_skip_dir(Path::new(
             "/mnt/c/Users/User/AppData/Local/Temp/lsa_test/Desktop"
         )));
@@ -1208,7 +1192,7 @@ drivers /usr/lib/wsl/drivers 9p ro,nosuid 0 0\n";
     #[test]
     fn identifies_test_source_files_without_skipping_docs_or_envs() {
         assert!(is_test_source_file(Path::new(
-            "/mnt/c/Users/User/Desktop/Dev/abyss/tests/test_internal_git.py"
+            "/mnt/c/Users/User/Desktop/Dev/project/tests/test_internal_git.py"
         )));
         assert!(is_test_source_file(Path::new(
             "/home/user/app/src/auth.spec.ts"
@@ -1251,6 +1235,61 @@ drivers /usr/lib/wsl/drivers 9p ro,nosuid 0 0\n";
             document_priority_tier(
                 Path::new("/repo/src/components/Button.tsx"),
                 FindingCategory::SecretPattern
+            ),
+            0
+        );
+
+        assert_eq!(
+            finding_priority_tier(
+                Path::new("/home/user/Desktop/memo.txt"),
+                FindingCategory::PasswordDocument,
+                "doc.explicit_id_pw_pair",
+                true
+            ),
+            5
+        );
+        assert_eq!(
+            finding_priority_tier(
+                Path::new("/repo/.env"),
+                FindingCategory::CredentialFile,
+                "secret.db_connection_uri",
+                true
+            ),
+            4
+        );
+        assert_eq!(
+            finding_priority_tier(
+                Path::new("/home/user/Desktop/memo.txt"),
+                FindingCategory::PasswordDocument,
+                "secret.generic_ko_password",
+                false
+            ),
+            3
+        );
+        assert_eq!(
+            finding_priority_tier(
+                Path::new("/repo/.env.local"),
+                FindingCategory::CredentialFile,
+                "file.env",
+                false
+            ),
+            2
+        );
+        assert_eq!(
+            finding_priority_tier(
+                Path::new("/home/user/.claude/.credentials.json"),
+                FindingCategory::CredentialFile,
+                "secret.ai_cli_session_token",
+                false
+            ),
+            1
+        );
+        assert_eq!(
+            finding_priority_tier(
+                Path::new("/repo/src/components/Button.tsx"),
+                FindingCategory::SecretPattern,
+                "secret.generic_en_secret",
+                false
             ),
             0
         );

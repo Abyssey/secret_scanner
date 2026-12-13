@@ -9,19 +9,7 @@ severity = "critical"
 keywords = ["dp.st.", "dp.pt.", "dp.sa."]
 regex = '\b(dp\.(?:st|pt|sa)\.[A-Za-z0-9_.\-]{30,})\b'
 group = 1
-bpe_max_efficiency = 3.2
 remediation = "Doppler 대시보드에서 해당 서비스/개인 토큰을 즉시 폐기(Revoke)하고 재발급하세요."
-
-[[rules]]
-id = "pack.linear_api_key"
-name = "Linear API Key"
-category = "secret_pattern"
-severity = "critical"
-keywords = ["lin_api_"]
-regex = '\b(lin_api_[A-Za-z0-9]{40})\b'
-group = 1
-bpe_max_efficiency = 3.2
-remediation = "Linear 보안 설정에서 Personal API Key를 즉시 삭제하고 신규 발급하세요."
 
 [[rules]]
 id = "pack.planetscale_token"
@@ -31,7 +19,6 @@ severity = "critical"
 keywords = ["pscale_tkn_", "pscale_pw_"]
 regex = '\b(pscale_(?:tkn|pw)_[A-Za-z0-9_.\-]{32,})\b'
 group = 1
-bpe_max_efficiency = 3.2
 remediation = "PlanetScale에서 해당 DB 비밀번호/토큰을 즉시 폐기하고 교체하세요."
 
 [[rules]]
@@ -42,7 +29,6 @@ severity = "critical"
 keywords = ["pul-"]
 regex = '\b(pul-[a-f0-9]{40})\b'
 group = 1
-bpe_max_efficiency = 3.4
 remediation = "Pulumi Cloud에서 Access Token을 즉시 폐기하고 재생성하세요."
 
 [[rules]]
@@ -53,7 +39,6 @@ severity = "critical"
 keywords = ["glsa_", "glc_"]
 regex = '\b((?:glsa|glc)_[A-Za-z0-9_=\-]{30,})\b'
 group = 1
-bpe_max_efficiency = 3.2
 remediation = "Grafana Cloud / Service Account 토큰을 즉시 폐기하고 교체하세요."
 
 [[rules]]
@@ -64,7 +49,6 @@ severity = "high"
 keywords = ["pmak-"]
 regex = '(?i)\b(PMAK-[a-f0-9]{24}-[a-f0-9]{34})\b'
 group = 1
-bpe_max_efficiency = 3.5
 remediation = "Postman 계정 설정에서 노출된 API Key를 폐기하고 재생성하세요."
 
 [[rules]]
@@ -75,7 +59,6 @@ severity = "high"
 keywords = ["vcp_"]
 regex = '\b(vcp_[A-Za-z0-9]{24,})\b'
 group = 1
-bpe_max_efficiency = 3.2
 remediation = "Vercel Account Tokens에서 해당 토큰을 즉시 삭제하세요."
 
 [[rules]]
@@ -87,7 +70,6 @@ keywords = ["cloudflare", "cf_api"]
 regex = '''(?i)(?:cloudflare|cf)[_\-. ]?(?:api[_\-. ]?)?(?:key|token)\s*[:=]\s*["']?([A-Za-z0-9_\-]{32,})["']?'''
 group = 1
 require_entropy = 3.2
-bpe_max_efficiency = 3.2
 remediation = "Cloudflare 프로필 API Tokens에서 해당 토큰을 Roll/Revoke 처리하세요."
 
 [[rules]]
@@ -99,5 +81,4 @@ keywords = ["twilio"]
 regex = '''(?i)(?:twilio[_\-. ]?(?:api|auth)[_\-. ]?(?:key|token)|"twilio[^"]*")\s*[:=]\s*["']?((?:SK)?[a-f0-9]{32})["']?'''
 group = 1
 require_entropy = 3.0
-bpe_max_efficiency = 3.3
 remediation = "Twilio Console에서 Auth Token / API Key를 즉시 재발급하세요."

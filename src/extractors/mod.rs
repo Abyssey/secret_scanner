@@ -14,7 +14,7 @@ use std::cell::RefCell;
 use std::collections::HashSet;
 use std::fs::File;
 use std::io::{BufReader, Read, Seek, SeekFrom};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use zeroize::{Zeroize, Zeroizing};
 use zip::ZipArchive;
@@ -26,6 +26,7 @@ use crate::targets::is_test_source_file;
 
 pub const MAX_TEXT_FILE_BYTES: u64 = 4 * 1024 * 1024;
 pub const MAX_CONTAINER_FILE_BYTES: u64 = 25 * 1024 * 1024;
+pub const MAX_ZIP_ARCHIVE_FILE_BYTES: u64 = 512 * 1024 * 1024;
 pub const MAX_SQLITE_FILE_BYTES: u64 = 16 * 1024 * 1024;
 
 thread_local! {
@@ -39,11 +40,27 @@ fn with_scratch_read<R>(f: impl FnOnce(&mut Vec<u8>) -> R) -> R {
         let res = f(&mut guard);
         guard.as_mut_slice().zeroize();
         guard.clear();
+        for slot in guard.spare_capacity_mut() {
+            slot.write(0);
+        }
         if guard.capacity() > 1024 * 1024 {
-            guard.shrink_to(64 * 1024);
+            *guard = Zeroizing::new(Vec::with_capacity(64 * 1024));
         }
         res
     })
+}
+
+pub fn release_thread_local_scratch() {
+    SCRATCH_BUF.with(|cell| {
+        if let Ok(mut guard) = cell.try_borrow_mut() {
+            guard.as_mut_slice().zeroize();
+            guard.clear();
+            for slot in guard.spare_capacity_mut() {
+                slot.write(0);
+            }
+            *guard = Zeroizing::new(Vec::new());
+        }
+    });
 }
 
 pub fn file_ext_lower(path: &Path) -> String {
@@ -96,21 +113,30 @@ pub fn extract_and_scan_file(
     include_test_files: bool,
     include_wide_memo: bool,
 ) -> Vec<RawFinding> {
-    if !include_test_files && is_test_source_file(path) {
+    if recycle_bin::is_recycle_bin_index_file(path) {
+        return Vec::new();
+    }
+
+    let recycle_orig = recycle_bin::resolve_recycle_bin_original_path(path);
+    let logical_path_buf: Option<PathBuf> =
+        recycle_orig.as_deref().map(recycle_bin::orig_path_for_matching);
+    let logical_path: &Path = logical_path_buf.as_deref().unwrap_or(path);
+
+    if !include_test_files && is_test_source_file(logical_path) {
         return Vec::new();
     }
     let mut results: Vec<RawFinding> = Vec::new();
 
     // Stage 1: Filename/path rules
-    if let Some(name_finding) = rules.scan_filename(path) {
+    if let Some(name_finding) = rules.scan_filename(logical_path) {
         results.push(name_finding);
     }
 
     let size_bytes = meta.size_bytes;
-    let ext = file_ext_lower(path);
+    let ext = file_ext_lower(logical_path);
     let header_only_enc_ext = encrypted::is_header_only_encrypted_ext(&ext);
     let is_zip_or_ooxml = matches!(ext.as_str(), "zip" | "xlsx" | "docx" | "pptx" | "hwpx");
-    let is_note_sqlite = is_target_note_sqlite(path);
+    let is_note_sqlite = is_target_note_sqlite(logical_path);
 
     // Pre-open fast skip BEFORE touching disk
     if size_bytes == 0
@@ -118,15 +144,16 @@ pub fn extract_and_scan_file(
             && !is_zip_or_ooxml
             && !is_note_sqlite
             && size_bytes > MAX_CONTAINER_FILE_BYTES)
+        || (is_zip_or_ooxml && size_bytes > MAX_ZIP_ARCHIVE_FILE_BYTES)
         || (is_note_sqlite && size_bytes > MAX_SQLITE_FILE_BYTES * 4)
         || meta.is_cloud_placeholder
-        || should_skip_content_open(path, &ext, include_encrypted)
+        || should_skip_content_open(logical_path, &ext, include_encrypted)
     {
-        return finalize_findings(path, results);
+        return finalize_findings(recycle_orig.as_deref(), results);
     }
 
     let Ok(mut file) = File::open(path) else {
-        return finalize_findings(path, results);
+        return finalize_findings(recycle_orig.as_deref(), results);
     };
 
     // 1. Header-only encrypted containers (kdbx, 7z, rar, gpg, pgp, age)
@@ -137,7 +164,7 @@ pub fn extract_and_scan_file(
             if include_encrypted
                 && let Some(enc_hit) =
                     encrypted::detect_7z_encrypted_seek(&mut file, header_slice, size_bytes)
-                        .or_else(|| encrypted::detect_encrypted(path, header_slice))
+                        .or_else(|| encrypted::detect_encrypted(logical_path, header_slice))
             {
                 results.push(RawFinding {
                     severity: enc_hit.severity,
@@ -146,18 +173,19 @@ pub fn extract_and_scan_file(
                     rule_name: enc_hit.rule_name.to_string(),
                     location: "파일 헤더(암호화됨)".to_string(),
                     masked_match: enc_hit.detail,
+                    paired_id: None,
                     remediation_hint: "긴급 공지에 따라 암호화된 파일 내부의 비밀번호를 교체하고 해당 파일도 PC에서 삭제하세요.".to_string(),
                 });
             }
         }
-        return finalize_findings(path, results);
+        return finalize_findings(recycle_orig.as_deref(), results);
     }
 
     // 2. Streaming Seek-Based ZIP / OOXML path (handles arbitrarily large archives cleanly)
     if is_zip_or_ooxml {
         let mut hdr = [0u8; 512];
         let Ok(hdr_len) = file.read(&mut hdr) else {
-            return finalize_findings(path, results);
+            return finalize_findings(recycle_orig.as_deref(), results);
         };
         let hdr_slice = &hdr[..hdr_len];
         if encrypted::is_ole2(hdr_slice) {
@@ -165,7 +193,7 @@ pub fn extract_and_scan_file(
                 let mut bytes = Zeroizing::new(hdr_slice.to_vec());
                 let rem = MAX_CONTAINER_FILE_BYTES.saturating_sub(hdr_len as u64);
                 if file.take(rem).read_to_end(&mut bytes).is_ok()
-                    && let Some(enc_hit) = encrypted::detect_encrypted(path, &bytes)
+                    && let Some(enc_hit) = encrypted::detect_encrypted(logical_path, &bytes)
                     && include_encrypted
                 {
                     results.push(RawFinding {
@@ -175,14 +203,16 @@ pub fn extract_and_scan_file(
                         rule_name: enc_hit.rule_name.to_string(),
                         location: "파일 헤더(암호화됨)".to_string(),
                         masked_match: enc_hit.detail,
+                        paired_id: None,
                         remediation_hint: "긴급 공지에 따라 암호화된 파일 내부의 비밀번호를 교체하고 해당 파일도 PC에서 삭제하세요.".to_string(),
                     });
                 }
             }
-            return finalize_findings(path, results);
+            return finalize_findings(recycle_orig.as_deref(), results);
         }
 
         if (encrypted::is_zip(hdr_slice) || ext == "zip")
+            && zip_scan::check_zip_central_directory_bounds(&mut file, size_bytes)
             && file.seek(SeekFrom::Start(0)).is_ok()
             && let Ok(mut archive) = ZipArchive::new(BufReader::new(file))
         {
@@ -195,10 +225,11 @@ pub fn extract_and_scan_file(
                         rule_name: enc_hit.rule_name.to_string(),
                         location: "파일 헤더(암호화됨)".to_string(),
                         masked_match: enc_hit.detail,
+                        paired_id: None,
                         remediation_hint: "긴급 공지에 따라 암호화된 파일 내부의 비밀번호를 교체하고 해당 파일도 PC에서 삭제하세요.".to_string(),
                     });
                 }
-                return finalize_findings(path, results);
+                return finalize_findings(recycle_orig.as_deref(), results);
             }
 
             if ext == "zip" {
@@ -211,10 +242,12 @@ pub fn extract_and_scan_file(
                 );
                 results.append(&mut hits);
             } else {
-                for (label, section_text) in ooxml::extract_ooxml_archive(&mut archive, &ext) {
-                    let sec_zero = Zeroizing::new(section_text);
+                ooxml::for_each_ooxml_archive_section(&mut archive, &ext, |label, sec_zero| {
+                    if results.len() >= 64 {
+                        return false;
+                    }
                     let mut hits = rules.scan_text_with_options(
-                        path,
+                        logical_path,
                         Some(&label),
                         &sec_zero,
                         size_bytes,
@@ -223,10 +256,11 @@ pub fn extract_and_scan_file(
                         include_test_files,
                     );
                     results.append(&mut hits);
-                }
+                    results.len() < 64
+                });
             }
         }
-        return finalize_findings(path, results);
+        return finalize_findings(recycle_orig.as_deref(), results);
     }
 
     // 3. Target SQLite Note DB / WAL (`plum.sqlite`, `plum.sqlite-wal`, `NoteStore.sqlite`)
@@ -234,10 +268,10 @@ pub fn extract_and_scan_file(
         with_scratch_read(|bytes| {
             let _ = file.take(MAX_SQLITE_FILE_BYTES).read_to_end(bytes);
             if sqlite_strings::is_sqlite_header(bytes) || sqlite_strings::is_wal_header(bytes) {
-                for (label, section_text) in sqlite_strings::extract_sqlite_text_sections(path, bytes) {
+                for (label, section_text) in sqlite_strings::extract_sqlite_text_sections(logical_path, bytes) {
                     let sec_zero = Zeroizing::new(section_text);
                     let mut hits = rules.scan_text_with_options(
-                        path,
+                        logical_path,
                         Some(&label),
                         &sec_zero,
                         size_bytes,
@@ -249,18 +283,18 @@ pub fn extract_and_scan_file(
                 }
             }
         });
-        return finalize_findings(path, results);
+        return finalize_findings(recycle_orig.as_deref(), results);
     }
 
     // 4. Windows 11 Notepad unsaved tab cache (`TabState/*.bin`)
-    if is_notepad_tabstate_file(path, &ext) {
+    if is_notepad_tabstate_file(logical_path, &ext) {
         if size_bytes <= MAX_TEXT_FILE_BYTES {
             with_scratch_read(|bytes| {
                 if file.take(MAX_TEXT_FILE_BYTES).read_to_end(bytes).is_ok()
                     && let Some(decoded) = text::decode_notepad_tabstate_bytes(bytes)
                 {
                     let mut hits = rules.scan_text_with_options(
-                        path,
+                        logical_path,
                         Some("메모장 임시탭"),
                         &decoded,
                         size_bytes,
@@ -272,7 +306,7 @@ pub fn extract_and_scan_file(
                 }
             });
         }
-        return finalize_findings(path, results);
+        return finalize_findings(recycle_orig.as_deref(), results);
     }
 
     // 5. Standard containers (.hwp, .xls/.doc/.ppt, .pdf, .eml, .msg, .one) and plain text/configs
@@ -293,7 +327,7 @@ pub fn extract_and_scan_file(
                 return;
             };
             let hdr_slice = &hdr[..n];
-            if !encrypted::needs_container_inspection(path, hdr_slice) {
+            if !encrypted::needs_container_inspection(logical_path, hdr_slice) {
                 return;
             }
             bytes.extend_from_slice(hdr_slice);
@@ -311,7 +345,7 @@ pub fn extract_and_scan_file(
         }
 
         if encrypted::is_magic_header_only_encrypted(bytes) {
-            if include_encrypted && let Some(enc_hit) = encrypted::detect_encrypted(path, bytes) {
+            if include_encrypted && let Some(enc_hit) = encrypted::detect_encrypted(logical_path, bytes) {
                 results.push(RawFinding {
                     severity: enc_hit.severity,
                     category: FindingCategory::EncryptedFile,
@@ -319,14 +353,15 @@ pub fn extract_and_scan_file(
                     rule_name: enc_hit.rule_name.to_string(),
                     location: "파일 헤더(암호화됨)".to_string(),
                     masked_match: enc_hit.detail,
+                    paired_id: None,
                     remediation_hint: "긴급 공지에 따라 암호화된 파일 내부의 비밀번호를 교체하고 해당 파일도 PC에서 삭제하세요.".to_string(),
                 });
             }
             return;
         }
 
-        let is_container = encrypted::needs_container_inspection(path, bytes);
-        if is_container && let Some(enc_hit) = encrypted::detect_encrypted(path, bytes) {
+        let is_container = encrypted::needs_container_inspection(logical_path, bytes);
+        if is_container && let Some(enc_hit) = encrypted::detect_encrypted(logical_path, bytes) {
             if include_encrypted {
                 results.push(RawFinding {
                     severity: enc_hit.severity,
@@ -335,6 +370,7 @@ pub fn extract_and_scan_file(
                     rule_name: enc_hit.rule_name.to_string(),
                     location: "파일 헤더(암호화됨)".to_string(),
                     masked_match: enc_hit.detail,
+                    paired_id: None,
                     remediation_hint: "긴급 공지에 따라 암호화된 파일 내부의 비밀번호를 교체하고 해당 파일도 PC에서 삭제하세요.".to_string(),
                 });
             }
@@ -342,10 +378,12 @@ pub fn extract_and_scan_file(
         }
 
         if ext == "hwp" {
-            for (label, section_text) in hwp::extract_hwp_sections(bytes) {
-                let sec_zero = Zeroizing::new(section_text);
+            hwp::for_each_hwp_section(bytes, |label, sec_zero| {
+                if results.len() >= 64 {
+                    return false;
+                }
                 let mut hits = rules.scan_text_with_options(
-                    path,
+                    logical_path,
                     Some(&label),
                     &sec_zero,
                     size_bytes,
@@ -354,12 +392,15 @@ pub fn extract_and_scan_file(
                     include_test_files,
                 );
                 results.append(&mut hits);
-            }
+                results.len() < 64
+            });
         } else if matches!(ext.as_str(), "xls" | "doc" | "ppt") {
-            for (label, section_text) in ole_strings::extract_ole_office_sections(bytes) {
-                let sec_zero = Zeroizing::new(section_text);
+            ole_strings::for_each_ole_office_section(bytes, |label, sec_zero| {
+                if results.len() >= 64 {
+                    return false;
+                }
                 let mut hits = rules.scan_text_with_options(
-                    path,
+                    logical_path,
                     Some(&label),
                     &sec_zero,
                     size_bytes,
@@ -368,12 +409,13 @@ pub fn extract_and_scan_file(
                     include_test_files,
                 );
                 results.append(&mut hits);
-            }
+                results.len() < 64
+            });
         } else if ext == "one" {
             for (label, section_text) in ole_strings::extract_onenote_sections(bytes) {
                 let sec_zero = Zeroizing::new(section_text);
                 let mut hits = rules.scan_text_with_options(
-                    path,
+                    logical_path,
                     Some(&label),
                     &sec_zero,
                     size_bytes,
@@ -387,7 +429,7 @@ pub fn extract_and_scan_file(
             for (label, section_text) in email::extract_eml_sections(bytes) {
                 let sec_zero = Zeroizing::new(section_text);
                 let mut hits = rules.scan_text_with_options(
-                    path,
+                    logical_path,
                     Some(&label),
                     &sec_zero,
                     size_bytes,
@@ -401,7 +443,7 @@ pub fn extract_and_scan_file(
             for (label, section_text) in email::extract_msg_sections(bytes) {
                 let sec_zero = Zeroizing::new(section_text);
                 let mut hits = rules.scan_text_with_options(
-                    path,
+                    logical_path,
                     Some(&label),
                     &sec_zero,
                     size_bytes,
@@ -415,7 +457,7 @@ pub fn extract_and_scan_file(
             for (label, section_text) in pdf::extract_pdf_sections(bytes) {
                 let sec_zero = Zeroizing::new(section_text);
                 let mut hits = rules.scan_text_with_options(
-                    path,
+                    logical_path,
                     Some(&label),
                     &sec_zero,
                     size_bytes,
@@ -444,9 +486,9 @@ pub fn extract_and_scan_file(
                 } else {
                     &decoded
                 };
-                let sec_label = is_ide_backup_file(path).then_some("IDE 미저장 백업");
+                let sec_label = is_ide_backup_file(logical_path).then_some("IDE 미저장 백업");
                 let mut hits = rules.scan_text_with_options(
-                    path,
+                    logical_path,
                     sec_label,
                     scan_body,
                     size_bytes,
@@ -459,7 +501,7 @@ pub fn extract_and_scan_file(
 
                 if include_wide_memo
                     && let Some(memo_hit) = check_manual_review_memo(
-                        path,
+                        logical_path,
                         size_bytes,
                         meta.modified_epoch,
                         scan_body,
@@ -472,14 +514,13 @@ pub fn extract_and_scan_file(
         }
     });
 
-    finalize_findings(path, results)
+    finalize_findings(recycle_orig.as_deref(), results)
 }
 
-fn finalize_findings(path: &Path, results: Vec<RawFinding>) -> Vec<RawFinding> {
+fn finalize_findings(recycle_orig: Option<&str>, results: Vec<RawFinding>) -> Vec<RawFinding> {
     let mut deduped = deduplicate_findings(results);
     if !deduped.is_empty()
-        && recycle_bin::is_recycle_bin_path(path)
-        && let Some(orig) = recycle_bin::parse_recycle_bin_orig_path(path)
+        && let Some(orig) = recycle_orig
     {
         for item in &mut deduped {
             item.location = format!("휴지통(원래 위치: {orig}) · {}", item.location);

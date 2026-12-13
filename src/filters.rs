@@ -224,6 +224,20 @@ pub fn is_indirect_reference(val: &str, was_quoted: bool, is_source_code: bool) 
         || lower.starts_with("args.")
         || lower.starts_with("props.")
         || lower.starts_with("state.")
+        || (!was_quoted
+            && matches!(
+                lower.as_str(),
+                "function"
+                    | "return"
+                    | "const"
+                    | "let"
+                    | "var"
+                    | "class"
+                    | "async"
+                    | "await"
+                    | "typeof"
+                    | "new"
+            ))
         || matches!(
             lower.as_str(),
             "true" | "false" | "null" | "none" | "undefined" | "string" | "number" | "boolean"
@@ -318,16 +332,11 @@ pub fn has_gitleaks_stopword(secret: &str) -> bool {
         "test_secret",
         "test_token",
         "test-key",
-        "local-key",
-        "header-key",
         "sk-test-",
-        "sk-local-",
         "sk-mock-",
         "sk-fake-",
         "sk-dummy-",
-        "sk-header-",
         "sk-example-",
-        "sk-rotate-",
         "aes-128",
         "aes-192",
         "aes-256",
@@ -407,8 +416,8 @@ mod tests {
         assert!(is_likely_id_string("qwen-api-key"));
         assert!(is_likely_id_string("gemini-api-key"));
         assert!(is_likely_id_string("my_secret_key"));
-        assert!(is_likely_id_string("sk-local-key"));
-        assert!(is_likely_id_string("sk-header-key"));
+        assert!(is_likely_id_string("my-header-label"));
+        assert!(is_likely_id_string("sample-config-key"));
 
         assert!(!is_likely_id_string("sk-proj-AbCdEf1234567890GhIjKlMnOpQrStUvWxYz"));
         assert!(!is_likely_id_string("dev-pass-2026"));
@@ -435,7 +444,7 @@ mod tests {
     #[test]
     fn gitleaks_stopwords_and_local_dummy_db_uri_work() {
         assert!(has_gitleaks_stopword("sk-test-1234567890-001"));
-        assert!(has_gitleaks_stopword("sk-local-key"));
+        assert!(has_gitleaks_stopword("sk-example-key-demo"));
         assert!(has_gitleaks_stopword("your_api_key_here"));
         assert!(!has_gitleaks_stopword("AKIA9999TESTKEY12345"));
         assert!(!has_gitleaks_stopword("MegaTopSecretKey!2026#999"));

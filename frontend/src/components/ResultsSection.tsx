@@ -29,6 +29,7 @@ import {
   formatCount,
   formatTargetRootsSummary,
   groupFindings,
+  isResolvedFinding,
   statusDotVariant,
   summarizeGroupReason,
 } from "@/format";
@@ -97,6 +98,11 @@ export function ResultsSection({
   const rootsSummary = formatTargetRootsSummary(snapshot.target_roots);
 
   const counts = computeTabCounts(snapshot.findings, acknowledgedPaths);
+  const unresolvedPairedFiles = new Set(
+    snapshot.findings
+      .filter((f) => Boolean(f.paired_id) && !isResolvedFinding(f, acknowledgedPaths))
+      .map((f) => f.path),
+  ).size;
   const groups = groupFindings(snapshot.findings, tab, query, acknowledgedPaths);
   const activeGroup =
     groups.find((g) => g.path === selectedPath) ?? groups[0] ?? null;
@@ -151,7 +157,15 @@ export function ResultsSection({
 
             <HStack hAlign="between" vAlign="center" gap={3} wrap="wrap">
               <VStack gap={0.5}>
-                <Heading level={2}>{`확인할 파일 ${formatCount(counts.unresolved)}개`}</Heading>
+                <HStack gap={2} vAlign="center" wrap="wrap">
+                  <Heading level={2}>{`확인할 파일 ${formatCount(counts.unresolved)}개`}</Heading>
+                  {unresolvedPairedFiles > 0 ? (
+                    <Badge
+                      variant="error"
+                      label={`ID/PW 동시 노출 ${formatCount(unresolvedPairedFiles)}건`}
+                    />
+                  ) : null}
+                </HStack>
                 <Text type="supporting" color="secondary" hasTabularNumbers maxLines={1}>
                   {headerMetaParts.join(" · ")}
                 </Text>
@@ -249,6 +263,12 @@ export function ResultsSection({
                     group.items.length > 1
                       ? `${primaryCat} · ${formatCount(group.items.length)}`
                       : primaryCat;
+                  const pairedSummary =
+                    group.pairedIds.length === 1
+                      ? `ID: ${group.pairedIds[0]}`
+                      : group.pairedIds.length > 1
+                        ? `ID: ${group.pairedIds[0]} 외 ${formatCount(group.pairedIds.length - 1)}`
+                        : null;
 
                   return (
                     <ListItem
@@ -261,10 +281,20 @@ export function ResultsSection({
                         <StatusDot variant={statusDotVariant(group)} label={statusLabel} />
                       }
                       label={
-                        <HStack gap={1.5} vAlign="center">
+                        <HStack gap={1.5} vAlign="center" wrap="wrap">
                           <Text type="label" weight="semibold" maxLines={1}>
                             {group.fileName}
                           </Text>
+                          {group.hasPairedId && !group.removed && !group.acknowledged ? (
+                            <StackItem size="static">
+                              <HStack gap={1} vAlign="center">
+                                <Badge variant="error" label="ID/PW 동시 노출" />
+                                {pairedSummary ? (
+                                  <Badge variant="warning" label={pairedSummary} />
+                                ) : null}
+                              </HStack>
+                            </StackItem>
+                          ) : null}
                           {group.removed ? (
                             <Badge variant="green" label="삭제됨" />
                           ) : group.acknowledged ? (

@@ -66,7 +66,45 @@ pub struct RawFinding {
     pub rule_name: String,
     pub location: String,
     pub masked_match: String,
+    pub paired_id: Option<String>,
     pub remediation_hint: String,
+}
+
+impl Drop for RawFinding {
+    fn drop(&mut self) {
+        self.masked_match.zeroize();
+        if let Some(ref mut id) = self.paired_id {
+            id.zeroize();
+        }
+    }
+}
+
+impl RawFinding {
+    pub fn into_finding(
+        mut self,
+        id: String,
+        path: String,
+        file_name: String,
+        size_bytes: u64,
+        modified_epoch: Option<u64>,
+    ) -> Finding {
+        Finding {
+            id,
+            path,
+            file_name,
+            size_bytes,
+            modified_epoch,
+            severity: self.severity,
+            category: self.category,
+            rule_id: std::mem::take(&mut self.rule_id),
+            rule_name: std::mem::take(&mut self.rule_name),
+            location: std::mem::take(&mut self.location),
+            masked_match: std::mem::take(&mut self.masked_match),
+            paired_id: self.paired_id.take(),
+            remediation_hint: std::mem::take(&mut self.remediation_hint),
+            removed: false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -82,6 +120,8 @@ pub struct Finding {
     pub rule_name: String,
     pub location: String,
     pub masked_match: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paired_id: Option<String>,
     pub remediation_hint: String,
     pub removed: bool,
 }
@@ -89,6 +129,9 @@ pub struct Finding {
 impl Drop for Finding {
     fn drop(&mut self) {
         self.masked_match.zeroize();
+        if let Some(ref mut id) = self.paired_id {
+            id.zeroize();
+        }
     }
 }
 

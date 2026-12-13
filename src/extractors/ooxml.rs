@@ -3,10 +3,15 @@ use std::io::{BufReader, Cursor, Read, Seek};
 use quick_xml::Reader;
 use quick_xml::escape::resolve_xml_entity;
 use quick_xml::events::Event;
+use zeroize::Zeroizing;
 use zip::ZipArchive;
 
 const MAX_XML_ENTRY_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_SHEETS_OR_SLIDES: usize = 32;
+const MAX_SHARED_STRINGS_COUNT: usize = 50_000;
+const MAX_SHARED_STRING_TOTAL_BYTES: usize = 2 * 1024 * 1024;
+const MAX_SECTION_TEXT_BYTES: usize = 512 * 1024;
+const MAX_OOXML_TOTAL_BYTES: usize = 4 * 1024 * 1024;
 
 pub fn extract_ooxml_sections(bytes: &[u8], ext: &str) -> Vec<(String, String)> {
     extract_ooxml_reader(Cursor::new(bytes), ext)
@@ -23,12 +28,37 @@ pub fn extract_ooxml_archive<R: Read + Seek>(
     archive: &mut ZipArchive<R>,
     ext: &str,
 ) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for_each_ooxml_archive_section(archive, ext, |label, mut sec| {
+        let plain = std::mem::take(&mut *sec);
+        out.push((label, plain));
+        true
+    });
+    out
+}
+
+pub fn for_each_ooxml_section(
+    bytes: &[u8],
+    ext: &str,
+    on_section: impl FnMut(String, Zeroizing<String>) -> bool,
+) {
+    if let Ok(mut archive) = ZipArchive::new(Cursor::new(bytes)) {
+        for_each_ooxml_archive_section(&mut archive, ext, on_section);
+    }
+}
+
+pub fn for_each_ooxml_archive_section<R: Read + Seek>(
+    archive: &mut ZipArchive<R>,
+    ext: &str,
+    mut on_section: impl FnMut(String, Zeroizing<String>) -> bool,
+) {
+    let mut total_budget = MAX_OOXML_TOTAL_BYTES;
     match ext {
-        "xlsx" => extract_xlsx(archive),
-        "docx" => extract_docx(archive),
-        "pptx" => extract_pptx(archive),
-        "hwpx" => extract_hwpx(archive),
-        _ => Vec::new(),
+        "xlsx" => for_each_xlsx(archive, &mut total_budget, &mut on_section),
+        "docx" => for_each_docx(archive, &mut total_budget, &mut on_section),
+        "pptx" => for_each_pptx(archive, &mut total_budget, &mut on_section),
+        "hwpx" => for_each_hwpx(archive, &mut total_budget, &mut on_section),
+        _ => {}
     }
 }
 
@@ -49,7 +79,11 @@ fn collect_zip_entry_names<R: Read + Seek>(
     names
 }
 
-fn extract_xlsx<R: Read + Seek>(archive: &mut ZipArchive<R>) -> Vec<(String, String)> {
+fn for_each_xlsx<R: Read + Seek>(
+    archive: &mut ZipArchive<R>,
+    total_budget: &mut usize,
+    on_section: &mut impl FnMut(String, Zeroizing<String>) -> bool,
+) {
     let shared_strings = if let Ok(entry) = archive.by_name("xl/sharedStrings.xml") {
         parse_xlsx_shared_strings(entry.take(MAX_XML_ENTRY_BYTES))
     } else {
@@ -61,21 +95,30 @@ fn extract_xlsx<R: Read + Seek>(archive: &mut ZipArchive<R>) -> Vec<(String, Str
     });
     sheet_names.truncate(MAX_SHEETS_OR_SLIDES);
 
-    let mut out = Vec::new();
     for name in sheet_names {
+        if *total_budget == 0 {
+            break;
+        }
         if let Ok(entry) = archive.by_name(&name) {
-            let text = parse_xlsx_sheet(entry.take(MAX_XML_ENTRY_BYTES), &shared_strings);
+            let cap = (*total_budget).min(MAX_SECTION_TEXT_BYTES);
+            let text = Zeroizing::new(parse_xlsx_sheet(
+                entry.take(MAX_XML_ENTRY_BYTES),
+                &shared_strings,
+                cap,
+            ));
+            *total_budget = total_budget.saturating_sub(text.len());
             if !text.trim().is_empty() {
                 let short = name
                     .rsplit('/')
                     .next()
                     .unwrap_or(&name)
                     .trim_end_matches(".xml");
-                out.push((format!("Excel({short})"), text));
+                if !on_section(format!("Excel({short})"), text) {
+                    break;
+                }
             }
         }
     }
-    out
 }
 
 fn parse_xlsx_shared_strings<R: Read>(reader: R) -> Vec<String> {
@@ -83,12 +126,16 @@ fn parse_xlsx_shared_strings<R: Read>(reader: R) -> Vec<String> {
     xml.config_mut().trim_text(false);
     let mut buf = Vec::new();
     let mut strings = Vec::new();
+    let mut total_bytes = 0usize;
     let mut in_si = false;
     let mut in_t = false;
     let mut in_rph = false;
     let mut current = String::new();
 
     loop {
+        if strings.len() >= MAX_SHARED_STRINGS_COUNT || total_bytes >= MAX_SHARED_STRING_TOTAL_BYTES {
+            break;
+        }
         match xml.read_event_into(&mut buf) {
             Ok(Event::Start(e)) => {
                 let qname = e.name();
@@ -120,13 +167,14 @@ fn parse_xlsx_shared_strings<R: Read>(reader: R) -> Vec<String> {
                 } else if local == "si" {
                     in_si = false;
                     in_rph = false;
+                    total_bytes += current.len();
                     strings.push(std::mem::take(&mut current));
                 }
             }
-            Ok(Event::Text(e)) if in_si && in_t && !in_rph => {
+            Ok(Event::Text(e)) if in_si && in_t && !in_rph && current.len() < 8192 => {
                 current.push_str(&e.xml10_content());
             }
-            Ok(Event::GeneralRef(e)) if in_si && in_t && !in_rph => {
+            Ok(Event::GeneralRef(e)) if in_si && in_t && !in_rph && current.len() < 8192 => {
                 push_general_ref(&e, &mut current);
             }
             Ok(Event::Eof) | Err(_) => break,
@@ -137,7 +185,7 @@ fn parse_xlsx_shared_strings<R: Read>(reader: R) -> Vec<String> {
     strings
 }
 
-fn parse_xlsx_sheet<R: Read>(reader: R, shared: &[String]) -> String {
+fn parse_xlsx_sheet<R: Read>(reader: R, shared: &[String], max_bytes: usize) -> String {
     let mut xml = Reader::from_reader(BufReader::new(reader));
     xml.config_mut().trim_text(false);
     let mut buf = Vec::new();
@@ -150,6 +198,9 @@ fn parse_xlsx_sheet<R: Read>(reader: R, shared: &[String]) -> String {
     let mut row_cells: Vec<String> = Vec::new();
 
     loop {
+        if out.len() >= max_bytes {
+            break;
+        }
         match xml.read_event_into(&mut buf) {
             Ok(Event::Start(e)) => {
                 let qname = e.name();
@@ -193,10 +244,10 @@ fn parse_xlsx_sheet<R: Read>(reader: R, shared: &[String]) -> String {
                     }
                 }
             }
-            Ok(Event::Text(e)) if in_val => {
+            Ok(Event::Text(e)) if in_val && cell_buf.len() < 8192 => {
                 cell_buf.push_str(&e.xml10_content());
             }
-            Ok(Event::GeneralRef(e)) if in_val => {
+            Ok(Event::GeneralRef(e)) if in_val && cell_buf.len() < 8192 => {
                 push_general_ref(&e, &mut cell_buf);
             }
             Ok(Event::Eof) | Err(_) => break,
@@ -207,31 +258,51 @@ fn parse_xlsx_sheet<R: Read>(reader: R, shared: &[String]) -> String {
     out
 }
 
-fn extract_docx<R: Read + Seek>(archive: &mut ZipArchive<R>) -> Vec<(String, String)> {
-    let xml_names = collect_zip_entry_names(archive, |name| {
+fn for_each_docx<R: Read + Seek>(
+    archive: &mut ZipArchive<R>,
+    total_budget: &mut usize,
+    on_section: &mut impl FnMut(String, Zeroizing<String>) -> bool,
+) {
+    let mut xml_names = collect_zip_entry_names(archive, |name| {
         name == "word/document.xml"
             || (name.starts_with("word/header") && name.ends_with(".xml"))
             || (name.starts_with("word/footer") && name.ends_with(".xml"))
     });
+    xml_names.truncate(MAX_SHEETS_OR_SLIDES);
 
-    let mut out = Vec::new();
     for name in xml_names {
+        if *total_budget == 0 {
+            break;
+        }
         if let Ok(entry) = archive.by_name(&name) {
-            let text = parse_text_nodes(entry.take(MAX_XML_ENTRY_BYTES), "t", &["p", "tr"], &["tc"]);
+            let cap = (*total_budget).min(MAX_SECTION_TEXT_BYTES);
+            let text = Zeroizing::new(parse_text_nodes(
+                entry.take(MAX_XML_ENTRY_BYTES),
+                "t",
+                &["p", "tr"],
+                &["tc"],
+                cap,
+            ));
+            *total_budget = total_budget.saturating_sub(text.len());
             if !text.trim().is_empty() {
                 let label = if name == "word/document.xml" {
                     "Word 본문".to_string()
                 } else {
                     format!("Word({})", name.rsplit('/').next().unwrap_or(&name))
                 };
-                out.push((label, text));
+                if !on_section(label, text) {
+                    break;
+                }
             }
         }
     }
-    out
 }
 
-fn extract_pptx<R: Read + Seek>(archive: &mut ZipArchive<R>) -> Vec<(String, String)> {
+fn for_each_pptx<R: Read + Seek>(
+    archive: &mut ZipArchive<R>,
+    total_budget: &mut usize,
+    on_section: &mut impl FnMut(String, Zeroizing<String>) -> bool,
+) {
     let mut slide_names = collect_zip_entry_names(archive, |name| {
         name.starts_with("ppt/slides/slide") && name.ends_with(".xml")
     });
@@ -242,46 +313,72 @@ fn extract_pptx<R: Read + Seek>(archive: &mut ZipArchive<R>) -> Vec<(String, Str
     });
     note_names.truncate(MAX_SHEETS_OR_SLIDES);
 
-    let mut out = Vec::new();
     for (prefix, list) in [("PowerPoint", slide_names), ("PowerPoint노트", note_names)] {
         for name in list {
+            if *total_budget == 0 {
+                return;
+            }
             if let Ok(entry) = archive.by_name(&name) {
-                let text = parse_text_nodes(entry.take(MAX_XML_ENTRY_BYTES), "t", &["p", "tr"], &["tc"]);
+                let cap = (*total_budget).min(MAX_SECTION_TEXT_BYTES);
+                let text = Zeroizing::new(parse_text_nodes(
+                    entry.take(MAX_XML_ENTRY_BYTES),
+                    "t",
+                    &["p", "tr"],
+                    &["tc"],
+                    cap,
+                ));
+                *total_budget = total_budget.saturating_sub(text.len());
                 if !text.trim().is_empty() {
                     let short = name
                         .rsplit('/')
                         .next()
                         .unwrap_or(&name)
                         .trim_end_matches(".xml");
-                    out.push((format!("{prefix}({short})"), text));
+                    if !on_section(format!("{prefix}({short})"), text) {
+                        return;
+                    }
                 }
             }
         }
     }
-    out
 }
 
-fn extract_hwpx<R: Read + Seek>(archive: &mut ZipArchive<R>) -> Vec<(String, String)> {
+fn for_each_hwpx<R: Read + Seek>(
+    archive: &mut ZipArchive<R>,
+    total_budget: &mut usize,
+    on_section: &mut impl FnMut(String, Zeroizing<String>) -> bool,
+) {
     let mut sec_names = collect_zip_entry_names(archive, |name| {
         name.starts_with("Contents/section") && name.ends_with(".xml")
     });
     sec_names.truncate(MAX_SHEETS_OR_SLIDES);
 
-    let mut out = Vec::new();
     for name in sec_names {
+        if *total_budget == 0 {
+            break;
+        }
         if let Ok(entry) = archive.by_name(&name) {
-            let text = parse_text_nodes(entry.take(MAX_XML_ENTRY_BYTES), "t", &["p", "tr"], &["tc"]);
+            let cap = (*total_budget).min(MAX_SECTION_TEXT_BYTES);
+            let text = Zeroizing::new(parse_text_nodes(
+                entry.take(MAX_XML_ENTRY_BYTES),
+                "t",
+                &["p", "tr"],
+                &["tc"],
+                cap,
+            ));
+            *total_budget = total_budget.saturating_sub(text.len());
             if !text.trim().is_empty() {
                 let short = name
                     .rsplit('/')
                     .next()
                     .unwrap_or(&name)
                     .trim_end_matches(".xml");
-                out.push((format!("HWPX({short})"), text));
+                if !on_section(format!("HWPX({short})"), text) {
+                    break;
+                }
             }
         }
     }
-    out
 }
 
 fn parse_text_nodes<R: Read>(
@@ -289,6 +386,7 @@ fn parse_text_nodes<R: Read>(
     text_tag: &str,
     newline_tags: &[&str],
     tab_tags: &[&str],
+    max_bytes: usize,
 ) -> String {
     let mut xml = Reader::from_reader(BufReader::new(reader));
     xml.config_mut().trim_text(false);
@@ -297,6 +395,9 @@ fn parse_text_nodes<R: Read>(
     let mut in_text = false;
 
     loop {
+        if out.len() >= max_bytes {
+            break;
+        }
         match xml.read_event_into(&mut buf) {
             Ok(Event::Start(e)) => {
                 let qname = e.name();

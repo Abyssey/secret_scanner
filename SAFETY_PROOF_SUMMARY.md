@@ -57,7 +57,16 @@
 
 - **자동화 테스트 (`cargo test --all-targets`)**: 총 **60개 테스트 통과** (단위 35 + 통합 21 + 보안감사 4, 실패 0건) + **`npx astryx doctor --built .`** (`28 pass, 0 warn, 0 fail`) + **`impeccable detect`** (`[]`)
 - **정적 린트 (`cargo clippy --all-targets -- -D warnings`)**: 경고 **0건**
-- **ELF / PE32+ 기계어 심볼 감사**: 아웃바운드 `connect`·DNS(`getaddrinfo`)·파일삭제(`DeleteFileW`/`unlink`)·DPAPI(`CryptUnprotectData`) 심볼 **0건**
+- **ELF / PE32+ 기계어 심볼 감사**: GitHub Releases `v2.0.0` 공식 `local-secret-audit.exe` (`objdump -p`) 및 로컬 빌드 ELF/PE32+ 모두 아웃바운드 `connect`·`WSAConnect`·`sendto`·DNS(`getaddrinfo`)·파일삭제(`DeleteFileW`/`RemoveDirectoryW`/`unlink`)·DPAPI(`CryptUnprotectData`) 심볼 **0건**
 - **실측 성능 벤치마크 (`C:\` + `D:\` 8,310개 파일 전수 스캔)**: 초기 **8,619 ms** / 재실행 **6,422 ms** (`v1.1.1` 대비 약 2.7배 단축, `Downloads` 폴더 8.8초→1.3초), `Desktop\새 텍스트 문서.txt` 탐지·마스킹 확인, 탐지 건수 `49`건
 - **공식 배포 SHA-256 ([GitHub Releases `v2.0.0`](https://github.com/Abyssey/secret_scanner/releases/tag/v2.0.0) · [`SHA256SUMS.txt`](https://github.com/Abyssey/secret_scanner/releases/latest/download/SHA256SUMS.txt))**:
-  *(GitHub Actions `v2.0.0` 릴리스 빌드 완료 직후 아래에 공식 해시가 기록됩니다.)*
+
+```text
+9708dc770064fa993c60c10ddd8de25f075f7146f9c63b13997826e5bbb0636e  local-secret-audit.exe
+9708dc770064fa993c60c10ddd8de25f075f7146f9c63b13997826e5bbb0636e  local-secret-audit-windows-x86_64.exe
+47b2ea04f513c6d571787bcc7abf109ce54f59dcc9e24144ba752ec991f17591  local-secret-audit-macos-arm64
+1b4172d7aa07ca71adbd71eeacf93648808303962bf112c5703e4b2a71f2daa6  local-secret-audit-macos-x86_64
+6303be11a96be16f01f863a70ddc57bc608d970484280a73ce016b79fdfe4461  local-secret-audit-linux-x86_64
+```
+
+*(참고: WSL2 로컬 `./scripts/build-release.sh` 크로스 컴파일 `dist/` 산출물 해시는 환경 차이로 `local-secret-audit` `66d93b0bc7bab9aa5235b0f39c014a36317cbfc5f924948e0fd53fae88a46414`, `local-secret-audit.exe` `9f95213bc16ce17694c796805cc6661fcd4eca1cfbecfb3c8997cd042553618f`입니다.)*

@@ -1397,3 +1397,39 @@ fn high_precision_integration_eliminates_speculative_fp_and_supports_wide_memo_t
         "unexpected wide noise findings: {wide_noise:#?}"
     );
 }
+
+#[test]
+fn detects_desktop_id_pw_pair_and_short_ko_memos_in_default_mode() {
+    let dir = TempDir::new("desktop_id_pw_pairs");
+    let desktop = dir.path.join("Desktop");
+    fs::create_dir_all(&desktop).unwrap();
+
+    fs::write(desktop.join("새 텍스트 문서.txt"), "id : dty\npw : ww111\n").unwrap();
+    fs::write(desktop.join("사내비번.txt"), "비번 : 4829\n").unwrap();
+    fs::write(desktop.join("예시계정.txt"), "id : test\npw : 1234\n").unwrap();
+    fs::write(desktop.join("매뉴얼.txt"), "id : dty\npw : string\npw : 100px\n").unwrap();
+
+    let scanner = ScannerEngine::new();
+    let snap = scanner.run_blocking_scan(ScanRequest {
+        preset: ScanPreset::CustomPaths,
+        custom_paths: vec![dir.path.to_string_lossy().into_owned()],
+        include_encrypted: true,
+        custom_keywords: vec![],
+        include_test_files: false,
+        include_wide_memo: false,
+    });
+
+    let memo_hit = snap
+        .findings
+        .iter()
+        .find(|f| f.file_name == "새 텍스트 문서.txt")
+        .expect("Desktop 새 텍스트 문서.txt must be detected in default mode");
+    assert_eq!(memo_hit.rule_id, "doc.explicit_id_pw_pair");
+    assert_eq!(memo_hit.category, FindingCategory::PasswordDocument);
+    assert_eq!(memo_hit.masked_match, "pw : ****");
+    assert!(!memo_hit.masked_match.contains("ww111"));
+
+    assert!(snap.findings.iter().any(|f| f.file_name == "사내비번.txt"));
+    assert!(!snap.findings.iter().any(|f| f.file_name == "예시계정.txt"));
+    assert!(!snap.findings.iter().any(|f| f.file_name == "매뉴얼.txt"));
+}

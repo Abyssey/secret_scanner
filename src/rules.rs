@@ -71,6 +71,8 @@ pub struct RuleEngine {
     jwt_token: Regex,
     generic_en_assign: Regex,
     generic_ko_assign: Regex,
+    explicit_id_assign: Regex,
+    explicit_pw_assign: Regex,
     xshell_pass: Regex,
     filezilla_pass: Regex,
     winscp_pass: Regex,
@@ -266,7 +268,15 @@ impl RuleEngine {
             )
             .unwrap(),
             generic_ko_assign: Regex::new(
-                r#"(?:(?:비밀번호|패스워드|초기비번|관리자비번|접속암호|접속비번|비번)(?:\([^)\r\n]{1,16}\))?(?:\s*[:=]\s*|(?:은|는)?\s+)|(?:^|[\s,/|(\[-])(?:암호|인증키|접속키|시크릿키?)(?:\([^)\r\n]{1,16}\))?\s*[:=]\s*|(?:^|[\s"'(\[{,;|/])[Pp]/?[Ww](?:\([^)\r\n]{1,16}\))?\s*[:=]\s*)["'(\[]?([^\s"',;|`·()\[\]{}]{6,})["')\]]?"#,
+                r#"(?:(?:비밀번호|패스워드|초기비번|관리자비번|접속암호|접속비번|비번)(?:\([^)\r\n]{1,16}\))?(?:\s*[:=]\s*|(?:은|는)?\s+)|(?:^|[\s,/|(\[-])(?:암호|인증키|접속키|시크릿키?)(?:\([^)\r\n]{1,16}\))?\s*[:=]\s*|(?:^|[\s"'(\[{,;|/])[Pp]/?[Ww](?:\([^)\r\n]{1,16}\))?\s*[:=]\s*)["'(\[]?([^\s"',;|`·()\[\]{}]{4,})["')\]]?"#,
+            )
+            .unwrap(),
+            explicit_id_assign: Regex::new(
+                r#"(?i)(?:^|[\s"'(\[{,;|/·\-•*])(?:아이디|계정명?|로그인\s*id|사용자\s*id|사용자명|사번|i/?d|user(?:_?id|_?name|name)?|login(?:_?id)?|account)(?:\([^)\r\n]{1,16}\))?\s*[:=]\s*["']?([^\s"',;|`()\[\]{}]{2,64})["']?"#,
+            )
+            .unwrap(),
+            explicit_pw_assign: Regex::new(
+                r#"(?i)(?:^|[\s"'(\[{,;|/·\-•*])(?:비밀번호|패스워드|초기비번|관리자비번|접속비번|접속암호|비번|암호|p/?w|pwd|passwd|password|passphrase|pass|user_?pw)(?:\([^)\r\n]{1,16}\))?\s*[:=]\s*["']?([^\s"',;|`()\[\]{}]{3,64})["']?"#,
             )
             .unwrap(),
             xshell_pass: Regex::new(r"(?i)^Password=([^\r\n]{4,})").unwrap(),
@@ -633,6 +643,11 @@ impl RuleEngine {
             || (section_label.is_some() && text.len() <= 32_768))
             && (allow_heuristic_layers || !custom_keywords.is_empty());
 
+        let allow_explicit_pair_scan = is_explicit_pair_document_ext(&ext, section_label)
+            && !is_dotfile
+            && !is_excluded_doc_filename(&file_name_lower)
+            && !is_doc_path_md;
+
         let text_has_prefilter = self.prefilter.is_match(text);
         if !text_has_prefilter && !is_tabular && !is_compact_memo_surface {
             return findings;
@@ -714,7 +729,17 @@ impl RuleEngine {
                 &lines,
                 section_label,
                 &file_name_lower,
-                &matched_lines,
+                &mut matched_lines,
+                &mut findings,
+            );
+        }
+
+        // Stage 3A-2 (Default High-Precision): Explicit paired ID + PW lines in memos/docs
+        if allow_explicit_pair_scan && text_has_prefilter && findings.len() < 64 {
+            self.scan_explicit_id_pw_pairs(
+                &lines,
+                section_label,
+                &mut matched_lines,
                 &mut findings,
             );
         }
@@ -1270,11 +1295,23 @@ impl RuleEngine {
         // Korean password assignment & explicit `PW:` / `P/W:`
         if (mask & B_KO) != 0 {
             let is_code = is_source_code_ext(ext);
+            let file_name_lower = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .map(|n| n.to_ascii_lowercase())
+                .unwrap_or_default();
+            let is_explicit_ko_doc = !is_code
+                && is_explicit_pair_document_ext(ext, section_label)
+                && !is_excluded_doc_filename(&file_name_lower);
             for cap in self.generic_ko_assign.captures_iter(line) {
+                let Some(full_m) = cap.get(0) else {
+                    continue;
+                };
                 let Some(m) = cap.get(1) else {
                     continue;
                 };
-                let matched_head = cap.get(0).map(|full| full.as_str()).unwrap_or_default();
+                let matched_head = full_m.as_str();
+                let head_prefix = &line[full_m.start()..m.start()];
                 let cap0_has_hangul = matched_head
                     .chars()
                     .any(|c| ('\u{AC00}'..='\u{D7A3}').contains(&c));
@@ -1283,6 +1320,33 @@ impl RuleEngine {
                 }
                 let (val, val_start, val_end) = trim_match_with_offsets(line, m.start(), m.end());
                 if overlaps_any(&hits, val_start, val_end) {
+                    continue;
+                }
+                let has_explicit_ko_pw_key = cap0_has_hangul
+                    && (head_prefix.contains(':') || head_prefix.contains('='))
+                    && ["비밀번호", "패스워드", "비번", "접속암호"]
+                        .iter()
+                        .any(|kw| head_prefix.contains(kw));
+                if is_explicit_ko_doc && has_explicit_ko_pw_key {
+                    if is_valid_paired_pw_val(val) {
+                        hits.push(LineHit {
+                            severity: Severity::High,
+                            category: if is_shell_history {
+                                FindingCategory::ShellHistory
+                            } else {
+                                FindingCategory::PasswordDocument
+                            },
+                            rule_id: "secret.generic_ko_password",
+                            rule_name: "비밀번호 기재 패턴 (한글·명시적 할당)",
+                            location_kind: "텍스트",
+                            remediation_hint: "문서에 기록된 비밀번호를 즉시 신규 비밀번호로 교체하고 PC에서 파일을 삭제하세요.",
+                            val_start,
+                            val_end,
+                        });
+                    }
+                    continue;
+                }
+                if val.chars().count() < 6 {
                     continue;
                 }
                 let val_lower = val.to_ascii_lowercase();
@@ -1372,7 +1436,7 @@ impl RuleEngine {
         lines: &[&str],
         section_label: Option<&str>,
         file_name_lower: &str,
-        matched_lines: &[bool],
+        matched_lines: &mut [bool],
         out: &mut Vec<RawFinding>,
     ) {
         let excluded_doc = is_excluded_doc_filename(file_name_lower);
@@ -1434,7 +1498,10 @@ impl RuleEngine {
                         let pw_cell = cells.get(p).copied().unwrap_or("");
                         if is_valid_tabular_account_cell(acc_cell)
                             && self.is_valid_tabular_password_cell(pw_cell)
+                            && !is_dummy_id_pw_pair(acc_cell, pw_cell)
                         {
+                            matched_lines[idx] = true;
+                            matched_lines[row_idx] = true;
                             let first_cell = cells.first().copied().unwrap_or(acc_cell);
                             let masked_row = format!("{first_cell} | **** (총 {}개 열)", cells.len());
                             out.push(RawFinding {
@@ -1466,7 +1533,7 @@ impl RuleEngine {
                     && self.is_password_header_cell(l1)
                 {
                     let end_row = (idx + 7).min(lines.len() - 1);
-                    for row in lines.iter().take(end_row + 1).skip(idx + 2) {
+                    for (r_idx, row) in lines.iter().enumerate().take(end_row + 1).skip(idx + 2) {
                         let rtrim = row.trim();
                         if rtrim.is_empty() || rtrim.len() > 256 {
                             continue;
@@ -1476,6 +1543,8 @@ impl RuleEngine {
                                 .iter()
                                 .any(|c| self.is_valid_tabular_password_cell(c));
                         if hit {
+                            matched_lines[idx] = true;
+                            matched_lines[r_idx] = true;
                             out.push(RawFinding {
                                 severity: Severity::High,
                                 category: FindingCategory::PasswordDocument,
@@ -1492,6 +1561,108 @@ impl RuleEngine {
                             return;
                         }
                     }
+                }
+            }
+        }
+    }
+
+    /// Stage 3A-2 (High-Precision Default): Detects explicit co-occurring `ID` + `PW`
+    /// assignments on the same line or adjacent lines (`abs_diff <= 3`) in user memos/documents,
+    /// including short or low-entropy passwords like `id : dty` + `pw : ww111`.
+    fn scan_explicit_id_pw_pairs(
+        &self,
+        lines: &[&str],
+        section_label: Option<&str>,
+        matched_lines: &mut [bool],
+        out: &mut Vec<RawFinding>,
+    ) {
+        let mut id_candidates: Vec<Vec<(&str, usize, usize)>> = vec![Vec::new(); lines.len()];
+        let mut pw_candidates: Vec<Vec<(&str, usize, usize)>> = vec![Vec::new(); lines.len()];
+
+        for (idx, line) in lines.iter().enumerate() {
+            if line.trim().is_empty() || line.len() > 512 {
+                continue;
+            }
+            for cap in self.explicit_id_assign.captures_iter(line) {
+                if let Some(m) = cap.get(1) {
+                    let (val, s, e) = trim_match_with_offsets(line, m.start(), m.end());
+                    if is_valid_paired_id_val(val) {
+                        id_candidates[idx].push((val, s, e));
+                    }
+                }
+            }
+            for cap in self.explicit_pw_assign.captures_iter(line) {
+                if let Some(m) = cap.get(1) {
+                    let (val, s, e) = trim_match_with_offsets(line, m.start(), m.end());
+                    if is_valid_paired_pw_val(val) {
+                        pw_candidates[idx].push((val, s, e));
+                    }
+                }
+            }
+            if id_candidates[idx].is_empty()
+                && pw_candidates[idx].is_empty()
+                && let Some((key, val, s, e)) = extract_two_token_kv_line(line)
+            {
+                if is_explicit_two_token_id_key(&key) && is_valid_paired_id_val(val) {
+                    id_candidates[idx].push((val, s, e));
+                } else if is_explicit_two_token_pw_key(&key) && is_valid_paired_pw_val(val) {
+                    pw_candidates[idx].push((val, s, e));
+                }
+            }
+        }
+
+        for pw_idx in 0..lines.len() {
+            if out.len() >= 64 {
+                break;
+            }
+            if matched_lines[pw_idx] || pw_candidates[pw_idx].is_empty() {
+                continue;
+            }
+            for &(pw_val, pw_start, pw_end) in &pw_candidates[pw_idx] {
+                let same_line_match = id_candidates[pw_idx].iter().any(|&(id_val, id_s, id_e)| {
+                    (id_e <= pw_start || pw_end <= id_s) && !is_dummy_id_pw_pair(id_val, pw_val)
+                });
+                let nearby_match = if same_line_match {
+                    true
+                } else {
+                    let mut found = false;
+                    'dist_loop: for dist in 1usize..=3 {
+                        for cand_idx in [
+                            pw_idx.checked_sub(dist),
+                            (pw_idx + dist < lines.len()).then_some(pw_idx + dist),
+                        ]
+                        .into_iter()
+                        .flatten()
+                        {
+                            if id_candidates[cand_idx].is_empty()
+                                || !has_clean_pair_gap(lines, &pw_candidates, cand_idx, pw_idx)
+                            {
+                                continue;
+                            }
+                            if id_candidates[cand_idx]
+                                .iter()
+                                .any(|&(id_val, _, _)| !is_dummy_id_pw_pair(id_val, pw_val))
+                            {
+                                found = true;
+                                break 'dist_loop;
+                            }
+                        }
+                    }
+                    found
+                };
+
+                if nearby_match {
+                    matched_lines[pw_idx] = true;
+                    out.push(RawFinding {
+                        severity: Severity::High,
+                        category: FindingCategory::PasswordDocument,
+                        rule_id: "doc.explicit_id_pw_pair",
+                        rule_name: "계정(ID)·비밀번호(PW) 쌍 기재",
+                        location: format_location(section_label, Some(pw_idx + 1), "메모 본문"),
+                        masked_match: mask_context_line(lines[pw_idx], pw_start, pw_end),
+                        remediation_hint: "메모·문서에 계정(ID)과 비밀번호(PW)가 함께 기록되어 있습니다. 실제 계정 비밀번호를 변경한 뒤 PC에서 파일을 삭제하세요.".to_string(),
+                    });
+                    break;
                 }
             }
         }
@@ -1520,38 +1691,7 @@ impl RuleEngine {
 
     fn is_valid_tabular_password_cell(&self, cell: &str) -> bool {
         let pw = trim_trailing_punct(cell.trim());
-        let len = pw.chars().count();
-        if !(6..=48).contains(&len) || pw.contains(char::is_whitespace) {
-            return false;
-        }
-        let lower = pw.to_ascii_lowercase();
-        if matches!(
-            lower.as_str(),
-            "o" | "x"
-                | "y"
-                | "n"
-                | "yes"
-                | "no"
-                | "true"
-                | "false"
-                | "ok"
-                | "pass"
-                | "fail"
-                | "n/a"
-                | "none"
-                | "null"
-                | "-"
-                | "동일"
-                | "없음"
-                | "미사용"
-                | "생략"
-                | "비공개"
-        ) || is_non_secret_value(pw, true)
-            || pw.chars().any(|c| ('\u{AC00}'..='\u{D7A3}').contains(&c))
-        {
-            return false;
-        }
-        self.score_memo_password_candidate(pw, true).is_some()
+        !pw.contains(char::is_whitespace) && pw.chars().count() <= 48 && is_valid_paired_pw_val(pw)
     }
 
     /// Layers A–D: Handles unlabeled plain-text memos (`새 텍스트 문서.txt`, `memo.txt`, etc.)
@@ -2365,6 +2505,326 @@ fn is_document_or_memo_ext(ext: &str, section_label: Option<&str>) -> bool {
                 | "odt"
                 | "ods"
         )
+}
+
+fn is_explicit_pair_document_ext(ext: &str, section_label: Option<&str>) -> bool {
+    section_label.is_some()
+        || ext.is_empty()
+        || matches!(
+            ext,
+            "txt"
+                | "md"
+                | "csv"
+                | "tsv"
+                | "rtf"
+                | "doc"
+                | "docx"
+                | "xls"
+                | "xlsx"
+                | "ppt"
+                | "pptx"
+                | "hwp"
+                | "hwpx"
+                | "pdf"
+                | "odt"
+                | "ods"
+        )
+}
+
+fn has_clean_pair_gap(
+    lines: &[&str],
+    pw_candidates: &[Vec<(&str, usize, usize)>],
+    a: usize,
+    b: usize,
+) -> bool {
+    let lo = a.min(b);
+    let hi = a.max(b);
+    let mut non_empty = 0usize;
+    for i in (lo + 1)..hi {
+        let t = lines[i].trim();
+        if t.is_empty() {
+            continue;
+        }
+        if t.starts_with("---") || t.starts_with("===") || t.starts_with('#') || t.len() > 120 {
+            return false;
+        }
+        if !pw_candidates[i].is_empty() {
+            return false;
+        }
+        non_empty += 1;
+        if non_empty > 1 {
+            return false;
+        }
+    }
+    true
+}
+
+fn extract_two_token_kv_line(line: &str) -> Option<(String, &str, usize, usize)> {
+    let mut spans = [(0usize, 0usize); 3];
+    let mut count = 0usize;
+    let mut in_tok = false;
+    let mut tok_start = 0usize;
+    for (idx, ch) in line.char_indices() {
+        if ch.is_whitespace() {
+            if in_tok {
+                if count < 3 {
+                    spans[count] = (tok_start, idx);
+                }
+                count += 1;
+                in_tok = false;
+            }
+        } else if !in_tok {
+            tok_start = idx;
+            in_tok = true;
+        }
+    }
+    if in_tok {
+        if count < 3 {
+            spans[count] = (tok_start, line.len());
+        }
+        count += 1;
+    }
+    if count != 2 {
+        return None;
+    }
+    let key_raw = &line[spans[0].0..spans[0].1];
+    let key_clean = key_raw
+        .trim_start_matches(['-', '*', '•', '·', '[', '('])
+        .trim_end_matches([':', '=', ')', ']'])
+        .to_ascii_lowercase();
+    if key_clean.is_empty() {
+        return None;
+    }
+    let (val, val_start, val_end) = trim_match_with_offsets(line, spans[1].0, spans[1].1);
+    Some((key_clean, val, val_start, val_end))
+}
+
+fn is_explicit_two_token_id_key(key_lower: &str) -> bool {
+    matches!(
+        key_lower,
+        "아이디"
+            | "계정"
+            | "계정명"
+            | "사용자명"
+            | "사번"
+            | "id"
+            | "userid"
+            | "user_id"
+            | "username"
+            | "user_name"
+            | "login"
+            | "account"
+    )
+}
+
+fn is_explicit_two_token_pw_key(key_lower: &str) -> bool {
+    matches!(
+        key_lower,
+        "비밀번호"
+            | "패스워드"
+            | "초기비번"
+            | "관리자비번"
+            | "접속비번"
+            | "접속암호"
+            | "비번"
+            | "암호"
+            | "pw"
+            | "p/w"
+            | "pwd"
+            | "passwd"
+            | "password"
+            | "passphrase"
+            | "pass"
+    )
+}
+
+fn is_valid_paired_id_val(raw: &str) -> bool {
+    let val = trim_trailing_punct(raw.trim());
+    let char_count = val.chars().count();
+    if !(2..=64).contains(&char_count) {
+        return false;
+    }
+    if val.starts_with(['=', '.', '?', '-', '$', '<']) || val.contains("://") {
+        return false;
+    }
+    if is_templated_secret(val) || is_indirect_reference(val, false, false) {
+        return false;
+    }
+    if val
+        .chars()
+        .all(|c| matches!(c, '*' | '•' | '●' | 'x' | 'X' | '#' | '-' | '_' | '?' | '.'))
+    {
+        return false;
+    }
+    if !val.chars().any(char::is_alphanumeric) {
+        return false;
+    }
+    let lower = val.to_ascii_lowercase();
+    !(matches!(
+        lower.as_str(),
+        "id"
+            | "userid"
+            | "user_id"
+            | "username"
+            | "user_name"
+            | "account"
+            | "login"
+            | "example"
+            | "sample"
+            | "dummy"
+            | "placeholder"
+            | "your_id"
+            | "my_id"
+            | "insert_here"
+            | "required"
+            | "optional"
+            | "none"
+            | "null"
+            | "undefined"
+            | "empty"
+            | "true"
+            | "false"
+            | "string"
+            | "number"
+            | "boolean"
+            | "integer"
+            | "n/a"
+            | "tbd"
+            | "todo"
+            | "unknown"
+            | "아이디"
+            | "계정"
+            | "입력"
+            | "없음"
+            | "미정"
+            | "예시"
+            | "선택"
+    ) || lower.starts_with("your_")
+        || lower.starts_with("example_")
+        || lower.starts_with("dummy_")
+        || lower.ends_with(".."))
+}
+
+fn is_valid_paired_pw_val(raw: &str) -> bool {
+    let val = trim_trailing_punct(raw.trim());
+    let char_count = val.chars().count();
+    let has_ascii_digit = val.bytes().any(|b| b.is_ascii_digit());
+    let len_ok = (4..=64).contains(&char_count) || (char_count == 3 && has_ascii_digit);
+    if !len_ok || !val.chars().any(|c| c.is_ascii_alphanumeric()) {
+        return false;
+    }
+    if val.chars().any(|c| {
+        ('\u{AC00}'..='\u{D7A3}').contains(&c) || ('\u{3131}'..='\u{318E}').contains(&c)
+    }) {
+        return false;
+    }
+    if val
+        .chars()
+        .all(|c| matches!(c, '*' | '•' | '●' | 'x' | 'X' | '#' | '-' | '_' | '?' | '.'))
+    {
+        return false;
+    }
+    if val.starts_with(['=', '.', '?', '-', '$', '<']) || val.contains("://") {
+        return false;
+    }
+    if is_templated_secret(val) || is_indirect_reference(val, false, false) {
+        return false;
+    }
+    let lower = val.to_ascii_lowercase();
+    // CSS hex colors (`#fff`, `#112233`), paths (`/a/b`), CSS/time units (`100px`), and dates/IPs (`2026-12`)
+    if (val.starts_with('#')
+        && matches!(val.len(), 4 | 5 | 7 | 9)
+        && val[1..].bytes().all(|b| b.is_ascii_hexdigit()))
+        || val.starts_with("./")
+        || val.starts_with("../")
+        || val.starts_with('/')
+    {
+        return false;
+    }
+    for unit in ["px", "em", "rem", "vh", "vw", "pt", "ms", "%"] {
+        if let Some(stem) = lower.strip_suffix(unit)
+            && !stem.is_empty()
+            && stem.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+        {
+            return false;
+        }
+    }
+    if val
+        .bytes()
+        .all(|b| b.is_ascii_digit() || b == b'.' || b == b'-' || b == b':')
+        && (val.contains('.') || val.contains('-') || val.contains(':'))
+    {
+        return false;
+    }
+    if has_ignored_filename_or_domain_suffix(&lower) {
+        return false;
+    }
+    !(matches!(
+        lower.as_str(),
+        "password"
+            | "passwd"
+            | "pass"
+            | "pwd"
+            | "secret"
+            | "token"
+            | "apikey"
+            | "api_key"
+            | "changeme"
+            | "change_me"
+            | "example"
+            | "sample"
+            | "dummy"
+            | "placeholder"
+            | "your_password"
+            | "your_pw"
+            | "my_password"
+            | "insert_here"
+            | "required"
+            | "optional"
+            | "none"
+            | "null"
+            | "undefined"
+            | "empty"
+            | "true"
+            | "false"
+            | "string"
+            | "number"
+            | "boolean"
+            | "integer"
+            | "hidden"
+            | "masked"
+            | "default"
+            | "same"
+            | "auto"
+            | "manual"
+            | "unknown"
+            | "todo"
+            | "tbd"
+            | "n/a"
+            | "test"
+            | "fail"
+            | "strict"
+            | "enabled"
+            | "disabled"
+            | "yes"
+            | "no"
+            | "ok"
+    ) || lower.starts_with("your_")
+        || lower.starts_with("example_")
+        || lower.starts_with("dummy_")
+        || lower.ends_with(".."))
+}
+
+fn is_dummy_id_pw_pair(id_val: &str, pw_val: &str) -> bool {
+    let id_lower = trim_trailing_punct(id_val.trim()).to_ascii_lowercase();
+    let pw_lower = trim_trailing_punct(pw_val.trim()).to_ascii_lowercase();
+    matches!(
+        id_lower.as_str(),
+        "test" | "demo" | "foo" | "bar" | "user" | "testuser" | "test_user"
+    ) && matches!(
+        pw_lower.as_str(),
+        "1234" | "12345" | "123456" | "12345678" | "test1234" | "demo" | "bar" | "foo" | "test"
+    )
 }
 
 fn format_location(section_label: Option<&str>, line_no: Option<usize>, fallback: &str) -> String {
@@ -3765,5 +4225,66 @@ font_hash = "sha512-pPWXpBv123456AA=="
                 )
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn explicit_id_pw_pairs_and_short_ko_passwords_work_in_high_precision_default() {
+        let engine = RuleEngine::new();
+        let memo_path = Path::new(r"C:\Users\User\Desktop\새 텍스트 문서.txt");
+
+        // Exact user reproducer: `id : dty` / `pw : ww111`
+        let repro = "id : dty\npw : ww111\n";
+        let hits = engine.scan_text(memo_path, None, repro, repro.len() as u64, false, &[]);
+        assert_eq!(hits.len(), 1, "expected desktop memo hit, got {hits:#?}");
+        assert_eq!(hits[0].rule_id, "doc.explicit_id_pw_pair");
+        assert_eq!(hits[0].category, FindingCategory::PasswordDocument);
+        assert_eq!(hits[0].masked_match, "pw : ****");
+        assert!(!hits[0].masked_match.contains("ww111"));
+
+        // Variations: same-line, 2-token without colon, reversed order, blank line, standalone Korean short pw, tabular
+        for sample in [
+            "id : dty / pw : ww111\n",
+            "id dty\npw ww111\n",
+            "pw : 1234\nid : hong\n",
+            "아이디 : hong\n\n비번 : a12\n",
+            "비번 : ww111\n",
+            "비밀번호 : 4829\n",
+            "ID\tPW\ndty\tww111\n",
+        ] {
+            let sample_hits =
+                engine.scan_text(memo_path, None, sample, sample.len() as u64, false, &[]);
+            assert!(
+                !sample_hits.is_empty(),
+                "expected positive hit for sample {sample:?}, got {sample_hits:#?}"
+            );
+            assert_eq!(sample_hits[0].category, FindingCategory::PasswordDocument);
+            assert!(
+                !sample_hits[0].masked_match.contains("ww111")
+                    && !sample_hits[0].masked_match.contains("1234")
+                    && !sample_hits[0].masked_match.contains("4829")
+                    && !sample_hits[0].masked_match.contains("a12"),
+                "plaintext leaked in {sample_hits:#?}"
+            );
+        }
+
+        // Negative cases MUST stay clean in default high-precision mode
+        for benign in [
+            "pw : ww111\n",
+            "id : example\npw : 123456\n",
+            "id : test\npw : 1234\n",
+            "id : dty\npw : 변경예정\n",
+            "id : dty\npw : ****\n",
+            "id : dty\npw : 100px\n",
+            "id : dty\npw : string\n",
+            "비밀번호 유효기간: 90일\n",
+            "암호 알고리즘: AES-256\n",
+        ] {
+            let neg_hits =
+                engine.scan_text(memo_path, None, benign, benign.len() as u64, false, &[]);
+            assert!(
+                neg_hits.is_empty(),
+                "expected 0 FPs for benign sample {benign:?}, got {neg_hits:#?}"
+            );
+        }
     }
 }

@@ -56,7 +56,7 @@ chmod +x ./local-secret-audit-linux-x86_64
 
 - **사용자 무심코 저장 문서·메모·전 드라이브 탐색**: Windows 실행 시 Win32 API로 연결된 모든 로컬 고정 드라이브(`C:\`, `D:\`, `E:\` 등)와 사용자 폴더·Windows 11 메모장 미저장 임시 탭(`TabState/*.bin`), Notepad++ 백업을 직접 전수 탐색합니다(WSL 리눅스 바이너리 실행 시에만 리눅스 홈과 로컬 `/mnt/c`, `/mnt/d` 마운트를 동시 스캔하며, OS 시스템 폴더·NTFS 순환 링크·게임/브라우저 캐시는 스킵). `.txt`/`.md`/`.csv`/`.tsv`(UTF-8·UTF-16·**한국 Windows CP949/EUC-KR** 자동 해독), Office(`.xlsx`/`.docx`/`.pptx`/구형 BIFF8 `.xls`/`.doc`/`.ppt`), 한글(`.hwp`/`.hwpx`), PDF(kerning 배열·수평 테이블 포함), 무압축해제 `.zip` 내부 아카이브(`zip` 안 `.hwp`/`.xls`/암호화 문서 포함)를 메모리 내에서만 검사합니다.
 - **고정밀 기본 탐지 + 선택형 무단서 메모 정밀 탐색 (`--wide-memo`)**:
-  - **기본 모드(고정밀)**: 명시적 비밀번호·토큰·API 키, `ID/PW` 표 헤더, `.env`·자격증명·암호화 파일을 정확히 탐지하고, 오탐이 잦은 추측성 `문자열 / 문자열` · `문자열 | 문자열` 구분자 패턴 및 일반 코드·설정 `id`/`pw` 노이즈, `.NET PublicKeyToken`, 로컬 IPC Basic Auth 등은 기본 차단합니다.
+  - **기본 모드(고정밀)**: 명시적 비밀번호·토큰·API 키, 인접/같은 줄 `ID`·`PW` 쌍(`id : ...` + `pw : ...` 및 `비번 : ...` 단문/저엔트로피 비밀번호 포함), `ID/PW` 표 헤더, `.env`·자격증명·암호화 파일을 정확히 탐지하고, 오탐이 잦은 추측성 `문자열 / 문자열` · `문자열 | 문자열` 구분자 패턴 및 단독 `pw`/`id` 노이즈, `.NET PublicKeyToken`, 로컬 IPC Basic Auth 등은 기본 차단합니다.
   - **넓은 메모 탐색 (`추가 옵션` 체크 또는 `--wide-memo`)**: 파일명과 키워드 단서 없이 `hong.gildong / Pass2026!`·단독 비밀번호 행 등 추측성 패턴까지 모두 훑어야 할 때 선택적으로 활성화합니다(5단계 무단서 휴리스틱 + 수동 확인 신호).
 - **환경변수·설정·자격증명 파일 정밀 탐지**:
   - `.env`, `.env.*`, `.env_*`, `.env-*`, `*.env`, `.envrc` 내 접두어 변수(`POSTGRES_PASSWORD`, `JWT_SECRET`, `ENCRYPTION_KEY`, `ACCESS_TOKEN` 등), JSON 따옴표/camelCase 키(`"password": ...`, `"clientSecret": ...`, 8KB 초과 단일행 JSON 포함) 및 한 줄 다중 시크릿(인접 시크릿까지 context window 마스킹)

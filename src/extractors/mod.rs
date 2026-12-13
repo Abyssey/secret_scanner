@@ -22,15 +22,42 @@ use zip::ZipArchive;
 use crate::fast_walk::FastFileMeta;
 use crate::model::{FindingCategory, RawFinding};
 use crate::rules::{RuleEngine, check_manual_review_memo};
-use crate::targets::is_test_source_file;
+use crate::targets::{
+    is_test_source_file, path_bytes_contains_ci, with_ascii_lower, with_file_ext_lower,
+};
 
 pub const MAX_TEXT_FILE_BYTES: u64 = 4 * 1024 * 1024;
 pub const MAX_CONTAINER_FILE_BYTES: u64 = 25 * 1024 * 1024;
 pub const MAX_ZIP_ARCHIVE_FILE_BYTES: u64 = 512 * 1024 * 1024;
 pub const MAX_SQLITE_FILE_BYTES: u64 = 16 * 1024 * 1024;
 
+pub(crate) enum ScanFileOutcome {
+    SkippedTest,
+    Hits(Vec<RawFinding>),
+}
+
 thread_local! {
     static SCRATCH_BUF: RefCell<Zeroizing<Vec<u8>>> = RefCell::new(Zeroizing::new(Vec::with_capacity(64 * 1024)));
+}
+
+/// Reads up to `max_bytes` into `buf` strictly through a zeroized stack buffer so
+/// `buf`'s unused spare capacity never contains file bytes.
+pub(crate) fn read_bounded_into_scratch(
+    file: &mut File,
+    buf: &mut Vec<u8>,
+    max_bytes: usize,
+) -> std::io::Result<()> {
+    let mut chunk = Zeroizing::new([0u8; 32 * 1024]);
+    while buf.len() < max_bytes {
+        let want = (max_bytes - buf.len()).min(chunk.len());
+        match file.read(&mut chunk[..want]) {
+            Ok(0) => break,
+            Ok(n) => buf.extend_from_slice(&chunk[..n]),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
 }
 
 fn with_scratch_read<R>(f: impl FnOnce(&mut Vec<u8>) -> R) -> R {
@@ -40,10 +67,7 @@ fn with_scratch_read<R>(f: impl FnOnce(&mut Vec<u8>) -> R) -> R {
         let res = f(&mut guard);
         guard.as_mut_slice().zeroize();
         guard.clear();
-        for slot in guard.spare_capacity_mut() {
-            slot.write(0);
-        }
-        if guard.capacity() > 1024 * 1024 {
+        if guard.capacity() > 256 * 1024 {
             *guard = Zeroizing::new(Vec::with_capacity(64 * 1024));
         }
         res
@@ -55,9 +79,6 @@ pub fn release_thread_local_scratch() {
         if let Ok(mut guard) = cell.try_borrow_mut() {
             guard.as_mut_slice().zeroize();
             guard.clear();
-            for slot in guard.spare_capacity_mut() {
-                slot.write(0);
-            }
             *guard = Zeroizing::new(Vec::new());
         }
     });
@@ -71,31 +92,45 @@ pub fn file_ext_lower(path: &Path) -> String {
 }
 
 pub fn is_target_note_sqlite(path: &Path) -> bool {
-    let name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .map(|n| n.to_ascii_lowercase())
-        .unwrap_or_default();
-    if matches!(
-        name.as_str(),
-        "plum.sqlite" | "plum.sqlite-wal" | "notestore.sqlite" | "notestore.sqlite-wal"
-    ) {
+    let is_db_ext = with_file_ext_lower(path, |ext| {
+        matches!(ext, "sqlite" | "sqlite-wal" | "sqlite3" | "db")
+    });
+    if !is_db_ext {
+        return false;
+    }
+    let Some(name_str) = path.file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+    let exact_note_db = with_ascii_lower(name_str, |name| {
+        matches!(
+            name,
+            "plum.sqlite" | "plum.sqlite-wal" | "notestore.sqlite" | "notestore.sqlite-wal"
+        )
+    });
+    if exact_note_db {
         return true;
     }
+    if !(path_bytes_contains_ci(path, b"microsoftstickynotes_")
+        || path_bytes_contains_ci(path, b"joplin")
+        || path_bytes_contains_ci(path, b"smemo")
+        || path_bytes_contains_ci(path, b"memoit")
+        || path_bytes_contains_ci(path, b"group.com.apple.notes"))
+    {
+        return false;
+    }
     let lower = path.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
-    (lower.contains("/microsoft.microsoftstickynotes_")
+    lower.contains("/microsoft.microsoftstickynotes_")
         || lower.contains("/joplin/")
         || lower.contains("/joplin-desktop/")
         || lower.contains("/smemo/")
         || lower.contains("/memoit/")
-        || lower.contains("/group.com.apple.notes/"))
-        && (name.ends_with(".sqlite")
-            || name.ends_with(".sqlite3")
-            || name.ends_with(".sqlite-wal")
-            || name.ends_with(".db"))
+        || lower.contains("/group.com.apple.notes/")
 }
 
 pub fn is_ide_backup_file(path: &Path) -> bool {
+    if !(path_bytes_contains_ci(path, b"backups") || path_bytes_contains_ci(path, b"scratches")) {
+        return false;
+    }
     let lower = path.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
     lower.contains("/code/backups/")
         || lower.contains("/cursor/backups/")
@@ -113,8 +148,36 @@ pub fn extract_and_scan_file(
     include_test_files: bool,
     include_wide_memo: bool,
 ) -> Vec<RawFinding> {
+    match scan_discovered_file(
+        path,
+        meta,
+        rules,
+        include_encrypted,
+        custom_keywords,
+        include_test_files,
+        include_wide_memo,
+    ) {
+        ScanFileOutcome::SkippedTest => Vec::new(),
+        ScanFileOutcome::Hits(hits) => hits,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn scan_discovered_file(
+    path: &Path,
+    meta: FastFileMeta,
+    rules: &RuleEngine,
+    include_encrypted: bool,
+    custom_keywords: &[String],
+    include_test_files: bool,
+    include_wide_memo: bool,
+) -> ScanFileOutcome {
     if recycle_bin::is_recycle_bin_index_file(path) {
-        return Vec::new();
+        return ScanFileOutcome::Hits(Vec::new());
+    }
+
+    if !include_test_files && is_test_source_file(path) {
+        return ScanFileOutcome::SkippedTest;
     }
 
     let recycle_orig = recycle_bin::resolve_recycle_bin_original_path(path);
@@ -122,38 +185,75 @@ pub fn extract_and_scan_file(
         recycle_orig.as_deref().map(recycle_bin::orig_path_for_matching);
     let logical_path: &Path = logical_path_buf.as_deref().unwrap_or(path);
 
-    if !include_test_files && is_test_source_file(logical_path) {
-        return Vec::new();
-    }
-    let mut results: Vec<RawFinding> = Vec::new();
-
-    // Stage 1: Filename/path rules
-    if let Some(name_finding) = rules.scan_filename(logical_path) {
-        results.push(name_finding);
+    if recycle_orig.is_some() && !include_test_files && is_test_source_file(logical_path) {
+        return ScanFileOutcome::Hits(Vec::new());
     }
 
+    with_file_ext_lower(logical_path, |ext| {
+        let mut results: Vec<RawFinding> = Vec::new();
+
+        // Stage 1: Filename/path rules
+        if let Some(name_finding) = rules.scan_filename(logical_path) {
+            results.push(name_finding);
+        }
+
+        let size_bytes = meta.size_bytes;
+        let header_only_enc_ext = encrypted::is_header_only_encrypted_ext(ext);
+        let is_zip_or_ooxml = matches!(ext, "zip" | "xlsx" | "docx" | "pptx" | "hwpx");
+        let is_note_sqlite = is_target_note_sqlite(logical_path);
+
+        // Pre-open fast skip BEFORE touching disk
+        if size_bytes == 0
+            || (!header_only_enc_ext
+                && !is_zip_or_ooxml
+                && !is_note_sqlite
+                && size_bytes > MAX_CONTAINER_FILE_BYTES)
+            || (is_zip_or_ooxml && size_bytes > MAX_ZIP_ARCHIVE_FILE_BYTES)
+            || (is_note_sqlite && size_bytes > MAX_SQLITE_FILE_BYTES * 4)
+            || meta.is_cloud_placeholder
+            || should_skip_content_open(logical_path, ext, include_encrypted)
+        {
+            return ScanFileOutcome::Hits(finalize_findings(recycle_orig.as_deref(), results));
+        }
+
+        let hits = scan_opened_file(
+            path,
+            logical_path,
+            ext,
+            meta,
+            rules,
+            include_encrypted,
+            custom_keywords,
+            include_test_files,
+            include_wide_memo,
+            header_only_enc_ext,
+            is_zip_or_ooxml,
+            is_note_sqlite,
+            results,
+        );
+        ScanFileOutcome::Hits(finalize_findings(recycle_orig.as_deref(), hits))
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn scan_opened_file(
+    path: &Path,
+    logical_path: &Path,
+    ext: &str,
+    meta: FastFileMeta,
+    rules: &RuleEngine,
+    include_encrypted: bool,
+    custom_keywords: &[String],
+    include_test_files: bool,
+    include_wide_memo: bool,
+    header_only_enc_ext: bool,
+    is_zip_or_ooxml: bool,
+    is_note_sqlite: bool,
+    mut results: Vec<RawFinding>,
+) -> Vec<RawFinding> {
     let size_bytes = meta.size_bytes;
-    let ext = file_ext_lower(logical_path);
-    let header_only_enc_ext = encrypted::is_header_only_encrypted_ext(&ext);
-    let is_zip_or_ooxml = matches!(ext.as_str(), "zip" | "xlsx" | "docx" | "pptx" | "hwpx");
-    let is_note_sqlite = is_target_note_sqlite(logical_path);
-
-    // Pre-open fast skip BEFORE touching disk
-    if size_bytes == 0
-        || (!header_only_enc_ext
-            && !is_zip_or_ooxml
-            && !is_note_sqlite
-            && size_bytes > MAX_CONTAINER_FILE_BYTES)
-        || (is_zip_or_ooxml && size_bytes > MAX_ZIP_ARCHIVE_FILE_BYTES)
-        || (is_note_sqlite && size_bytes > MAX_SQLITE_FILE_BYTES * 4)
-        || meta.is_cloud_placeholder
-        || should_skip_content_open(logical_path, &ext, include_encrypted)
-    {
-        return finalize_findings(recycle_orig.as_deref(), results);
-    }
-
     let Ok(mut file) = File::open(path) else {
-        return finalize_findings(recycle_orig.as_deref(), results);
+        return results;
     };
 
     // 1. Header-only encrypted containers (kdbx, 7z, rar, gpg, pgp, age)
@@ -178,21 +278,24 @@ pub fn extract_and_scan_file(
                 });
             }
         }
-        return finalize_findings(recycle_orig.as_deref(), results);
+        return results;
     }
 
     // 2. Streaming Seek-Based ZIP / OOXML path (handles arbitrarily large archives cleanly)
     if is_zip_or_ooxml {
         let mut hdr = [0u8; 512];
         let Ok(hdr_len) = file.read(&mut hdr) else {
-            return finalize_findings(recycle_orig.as_deref(), results);
+            return results;
         };
         let hdr_slice = &hdr[..hdr_len];
         if encrypted::is_ole2(hdr_slice) {
             if size_bytes <= MAX_CONTAINER_FILE_BYTES {
-                let mut bytes = Zeroizing::new(hdr_slice.to_vec());
-                let rem = MAX_CONTAINER_FILE_BYTES.saturating_sub(hdr_len as u64);
-                if file.take(rem).read_to_end(&mut bytes).is_ok()
+                let mut bytes = Zeroizing::new(Vec::with_capacity(
+                    size_bytes.min(MAX_CONTAINER_FILE_BYTES) as usize,
+                ));
+                bytes.extend_from_slice(hdr_slice);
+                let max_total = MAX_CONTAINER_FILE_BYTES as usize;
+                if read_bounded_into_scratch(&mut file, &mut bytes, max_total).is_ok()
                     && let Some(enc_hit) = encrypted::detect_encrypted(logical_path, &bytes)
                     && include_encrypted
                 {
@@ -208,7 +311,7 @@ pub fn extract_and_scan_file(
                     });
                 }
             }
-            return finalize_findings(recycle_orig.as_deref(), results);
+            return results;
         }
 
         if (encrypted::is_zip(hdr_slice) || ext == "zip")
@@ -216,7 +319,7 @@ pub fn extract_and_scan_file(
             && file.seek(SeekFrom::Start(0)).is_ok()
             && let Ok(mut archive) = ZipArchive::new(BufReader::new(file))
         {
-            if let Some(enc_hit) = encrypted::detect_encrypted_zip_archive(&mut archive, &ext) {
+            if let Some(enc_hit) = encrypted::detect_encrypted_zip_archive(&mut archive, ext) {
                 if include_encrypted {
                     results.push(RawFinding {
                         severity: enc_hit.severity,
@@ -229,7 +332,7 @@ pub fn extract_and_scan_file(
                         remediation_hint: "긴급 공지에 따라 암호화된 파일 내부의 비밀번호를 교체하고 해당 파일도 PC에서 삭제하세요.".to_string(),
                     });
                 }
-                return finalize_findings(recycle_orig.as_deref(), results);
+                return results;
             }
 
             if ext == "zip" {
@@ -242,7 +345,7 @@ pub fn extract_and_scan_file(
                 );
                 results.append(&mut hits);
             } else {
-                ooxml::for_each_ooxml_archive_section(&mut archive, &ext, |label, sec_zero| {
+                ooxml::for_each_ooxml_archive_section(&mut archive, ext, |label, sec_zero| {
                     if results.len() >= 64 {
                         return false;
                     }
@@ -260,13 +363,15 @@ pub fn extract_and_scan_file(
                 });
             }
         }
-        return finalize_findings(recycle_orig.as_deref(), results);
+        return results;
     }
 
     // 3. Target SQLite Note DB / WAL (`plum.sqlite`, `plum.sqlite-wal`, `NoteStore.sqlite`)
     if is_note_sqlite {
         with_scratch_read(|bytes| {
-            let _ = file.take(MAX_SQLITE_FILE_BYTES).read_to_end(bytes);
+            let cap = size_bytes.min(MAX_SQLITE_FILE_BYTES) as usize;
+            bytes.reserve(cap);
+            let _ = read_bounded_into_scratch(&mut file, bytes, MAX_SQLITE_FILE_BYTES as usize);
             if sqlite_strings::is_sqlite_header(bytes) || sqlite_strings::is_wal_header(bytes) {
                 for (label, section_text) in sqlite_strings::extract_sqlite_text_sections(logical_path, bytes) {
                     let sec_zero = Zeroizing::new(section_text);
@@ -283,14 +388,15 @@ pub fn extract_and_scan_file(
                 }
             }
         });
-        return finalize_findings(recycle_orig.as_deref(), results);
+        return results;
     }
 
     // 4. Windows 11 Notepad unsaved tab cache (`TabState/*.bin`)
-    if is_notepad_tabstate_file(logical_path, &ext) {
+    if is_notepad_tabstate_file(logical_path, ext) {
         if size_bytes <= MAX_TEXT_FILE_BYTES {
             with_scratch_read(|bytes| {
-                if file.take(MAX_TEXT_FILE_BYTES).read_to_end(bytes).is_ok()
+                bytes.reserve(size_bytes as usize);
+                if read_bounded_into_scratch(&mut file, bytes, MAX_TEXT_FILE_BYTES as usize).is_ok()
                     && let Some(decoded) = text::decode_notepad_tabstate_bytes(bytes)
                 {
                     let mut hits = rules.scan_text_with_options(
@@ -306,12 +412,12 @@ pub fn extract_and_scan_file(
                 }
             });
         }
-        return finalize_findings(recycle_orig.as_deref(), results);
+        return results;
     }
 
     // 5. Standard containers (.hwp, .xls/.doc/.ppt, .pdf, .eml, .msg, .one) and plain text/configs
     let known_doc_or_mail = matches!(
-        ext.as_str(),
+        ext,
         "hwp" | "xls" | "doc" | "ppt" | "pdf" | "eml" | "msg" | "one"
     );
     let read_limit = if known_doc_or_mail {
@@ -322,24 +428,24 @@ pub fn extract_and_scan_file(
 
     with_scratch_read(|bytes| {
         if !known_doc_or_mail && size_bytes > MAX_TEXT_FILE_BYTES {
-            let mut hdr = [0u8; 4096];
-            let Ok(n) = file.read(&mut hdr) else {
+            let mut hdr = Zeroizing::new([0u8; 4096]);
+            let Ok(n) = file.read(&mut *hdr) else {
                 return;
             };
             let hdr_slice = &hdr[..n];
             if !encrypted::needs_container_inspection(logical_path, hdr_slice) {
                 return;
             }
+            bytes.reserve(size_bytes.min(MAX_CONTAINER_FILE_BYTES) as usize);
             bytes.extend_from_slice(hdr_slice);
-            let rem = MAX_CONTAINER_FILE_BYTES.saturating_sub(n as u64);
-            if file.take(rem).read_to_end(bytes).is_err() {
+            if read_bounded_into_scratch(&mut file, bytes, MAX_CONTAINER_FILE_BYTES as usize).is_err() {
                 return;
             }
         } else {
             if let Ok(cap) = usize::try_from(size_bytes.min(read_limit)) {
                 bytes.reserve(cap + 1);
             }
-            if file.take(read_limit).read_to_end(bytes).is_err() {
+            if read_bounded_into_scratch(&mut file, bytes, read_limit as usize).is_err() {
                 return;
             }
         }
@@ -394,7 +500,7 @@ pub fn extract_and_scan_file(
                 results.append(&mut hits);
                 results.len() < 64
             });
-        } else if matches!(ext.as_str(), "xls" | "doc" | "ppt") {
+        } else if matches!(ext, "xls" | "doc" | "ppt") {
             ole_strings::for_each_ole_office_section(bytes, |label, sec_zero| {
                 if results.len() >= 64 {
                     return false;
@@ -467,8 +573,8 @@ pub fn extract_and_scan_file(
                 );
                 results.append(&mut hits);
             }
-        } else if !is_container && !text::is_likely_binary_header(bytes) {
-            // Raw-Byte SIMD AhoCorasick Fast-Reject BEFORE NUL/UTF-8 check or decoding
+        } else if !is_container && !text::is_likely_binary_header(&bytes[..bytes.len().min(4096)]) {
+            // Raw-Byte SIMD AhoCorasick Fast-Reject BEFORE full NUL/UTF-8 check or decoding
             if !include_wide_memo
                 && custom_keywords.is_empty()
                 && !bytes.starts_with(&[0xFF, 0xFE])
@@ -514,7 +620,7 @@ pub fn extract_and_scan_file(
         }
     });
 
-    finalize_findings(recycle_orig.as_deref(), results)
+    results
 }
 
 fn finalize_findings(recycle_orig: Option<&str>, results: Vec<RawFinding>) -> Vec<RawFinding> {
@@ -546,7 +652,7 @@ pub fn should_skip_content_open(path: &Path, ext: &str, include_encrypted: bool)
 }
 
 pub fn is_notepad_tabstate_file(path: &Path, ext: &str) -> bool {
-    if ext != "bin" {
+    if ext != "bin" || !path_bytes_contains_ci(path, b"tabstate") {
         return false;
     }
     let lower = path.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
@@ -579,38 +685,39 @@ pub fn is_lockfile_or_generated_artifact(path: &Path) -> bool {
     let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
         return false;
     };
-    let lower = name.to_ascii_lowercase();
-    matches!(
-        lower.as_str(),
-        "package-lock.json"
-            | "npm-shrinkwrap.json"
-            | "yarn.lock"
-            | "pnpm-lock.yaml"
-            | "bun.lock"
-            | "bun.lockb"
-            | "cargo.lock"
-            | "poetry.lock"
-            | "uv.lock"
-            | "composer.lock"
-            | "gemfile.lock"
-            | "pipfile.lock"
-            | "flake.lock"
-            | "podfile.lock"
-            | "pubspec.lock"
-            | "gradle.lockfile"
-            | "mix.lock"
-            | "go.sum"
-    ) || lower.ends_with(".min.js")
-        || lower.ends_with(".min.mjs")
-        || lower.ends_with(".min.css")
-        || lower.ends_with(".js.map")
-        || lower.ends_with(".mjs.map")
-        || lower.ends_with(".cjs.map")
-        || lower.ends_with(".css.map")
-        || lower.ends_with(".tsbuildinfo")
-        || lower.ends_with(".d.ts")
-        || lower.ends_with(".d.mts")
-        || lower.ends_with(".d.cts")
+    with_ascii_lower(name, |lower| {
+        matches!(
+            lower,
+            "package-lock.json"
+                | "npm-shrinkwrap.json"
+                | "yarn.lock"
+                | "pnpm-lock.yaml"
+                | "bun.lock"
+                | "bun.lockb"
+                | "cargo.lock"
+                | "poetry.lock"
+                | "uv.lock"
+                | "composer.lock"
+                | "gemfile.lock"
+                | "pipfile.lock"
+                | "flake.lock"
+                | "podfile.lock"
+                | "pubspec.lock"
+                | "gradle.lockfile"
+                | "mix.lock"
+                | "go.sum"
+        ) || lower.ends_with(".min.js")
+            || lower.ends_with(".min.mjs")
+            || lower.ends_with(".min.css")
+            || lower.ends_with(".js.map")
+            || lower.ends_with(".mjs.map")
+            || lower.ends_with(".cjs.map")
+            || lower.ends_with(".css.map")
+            || lower.ends_with(".tsbuildinfo")
+            || lower.ends_with(".d.ts")
+            || lower.ends_with(".d.mts")
+            || lower.ends_with(".d.cts")
+    })
 }
 
 pub fn is_skip_binary_ext(ext: &str) -> bool {

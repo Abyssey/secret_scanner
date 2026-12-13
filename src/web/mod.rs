@@ -1,11 +1,12 @@
 use std::collections::HashMap;
 use std::io::{ErrorKind, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddrV4, TcpListener, TcpStream};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use flate2::read::GzDecoder;
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
@@ -18,9 +19,15 @@ use crate::security::{
 use crate::sha256::compute_self_integrity;
 use crate::targets::{clean_display_path, is_wsl, resolve_targets};
 
-const UI_INDEX_HTML: &str = include_str!("../../frontend/dist/index.html");
-const UI_APP_CSS: &[u8] = include_bytes!("../../frontend/dist/assets/app.css");
-const UI_APP_JS: &[u8] = include_bytes!("../../frontend/dist/assets/app.js");
+const UI_INDEX_HTML_GZ: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/index.html.gz"));
+const UI_APP_CSS_GZ: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/app.css.gz"));
+const UI_APP_JS_GZ: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/app.js.gz"));
+const FONT_PRETENDARD_REGULAR: &[u8] =
+    include_bytes!("../../frontend/dist/assets/Pretendard-Regular.subset.woff2");
+const FONT_PRETENDARD_MEDIUM: &[u8] =
+    include_bytes!("../../frontend/dist/assets/Pretendard-Medium.subset.woff2");
+const FONT_PRETENDARD_SEMIBOLD: &[u8] =
+    include_bytes!("../../frontend/dist/assets/Pretendard-SemiBold.subset.woff2");
 const MAX_HEADER_BYTES: usize = 16 * 1024;
 const MAX_BODY_BYTES: usize = 64 * 1024;
 const MAX_CONCURRENT_HTTP_CONNS: usize = 32;
@@ -74,6 +81,22 @@ struct ApiErr {
     error: String,
 }
 
+fn build_safety_proof(port: u16) -> SafetyProofInfo {
+    let (bin_path, bin_sha256, bin_size) = compute_self_integrity();
+    SafetyProofInfo {
+        binary_path: bin_path,
+        binary_sha256: bin_sha256,
+        binary_size_bytes: bin_size,
+        pid: std::process::id(),
+        bound_address: format!("127.0.0.1:{port}"),
+        outbound_network_compiled: false,
+        file_delete_write_compiled: false,
+        os_vault_access_compiled: false,
+        memory_zeroization: true,
+        direct_dependency_count: 16,
+    }
+}
+
 impl LocalWebServer {
     pub fn start(scanner: Arc<ScannerEngine>) -> Result<Self, String> {
         let token = Zeroizing::new(generate_session_token()?);
@@ -90,19 +113,13 @@ impl LocalWebServer {
             .set_nonblocking(true)
             .map_err(|e| format!("논블로킹 설정 실패: {e}"))?;
 
-        let (bin_path, bin_sha256, bin_size) = compute_self_integrity();
-        let safety_proof = Arc::new(SafetyProofInfo {
-            binary_path: bin_path,
-            binary_sha256: bin_sha256,
-            binary_size_bytes: bin_size,
-            pid: std::process::id(),
-            bound_address: format!("127.0.0.1:{port}"),
-            outbound_network_compiled: false,
-            file_delete_write_compiled: false,
-            os_vault_access_compiled: false,
-            memory_zeroization: true,
-            direct_dependency_count: 23,
-        });
+        let safety_proof: Arc<OnceLock<SafetyProofInfo>> = Arc::new(OnceLock::new());
+        {
+            let sp_bg = Arc::clone(&safety_proof);
+            std::thread::spawn(move || {
+                let _ = sp_bg.get_or_init(|| build_safety_proof(port));
+            });
+        }
 
         let shutdown = Arc::new(AtomicBool::new(false));
         let shutdown_clone = Arc::clone(&shutdown);
@@ -214,7 +231,7 @@ fn handle_connection(
     session_token: &str,
     scanner: &Arc<ScannerEngine>,
     shutdown: &Arc<AtomicBool>,
-    safety_proof: &Arc<SafetyProofInfo>,
+    safety_proof: &Arc<OnceLock<SafetyProofInfo>>,
 ) {
     let _ = stream.set_nonblocking(false);
     let _ = stream.set_nodelay(true);
@@ -330,30 +347,59 @@ fn handle_connection(
     };
 
     // 6. Route Dispatch
+    let accept_encoding = req.headers.get("accept-encoding").map(String::as_str);
     match (req.method.as_str(), path) {
         ("GET", "/") => {
-            send_html(
+            send_gzipped_asset(
                 &mut stream,
-                "200 OK",
-                UI_INDEX_HTML,
+                accept_encoding,
+                "text/html; charset=utf-8",
+                UI_INDEX_HTML_GZ,
                 set_cookie_header.as_deref(),
             );
         }
         ("GET", "/assets/app.css") => {
-            send_response(
+            send_gzipped_asset(
                 &mut stream,
-                "200 OK",
+                accept_encoding,
                 "text/css; charset=utf-8",
-                UI_APP_CSS,
+                UI_APP_CSS_GZ,
                 None,
             );
         }
         ("GET", "/assets/app.js") => {
+            send_gzipped_asset(
+                &mut stream,
+                accept_encoding,
+                "text/javascript; charset=utf-8",
+                UI_APP_JS_GZ,
+                None,
+            );
+        }
+        ("GET", "/assets/Pretendard-Regular.subset.woff2") => {
             send_response(
                 &mut stream,
                 "200 OK",
-                "text/javascript; charset=utf-8",
-                UI_APP_JS,
+                "font/woff2",
+                FONT_PRETENDARD_REGULAR,
+                None,
+            );
+        }
+        ("GET", "/assets/Pretendard-Medium.subset.woff2") => {
+            send_response(
+                &mut stream,
+                "200 OK",
+                "font/woff2",
+                FONT_PRETENDARD_MEDIUM,
+                None,
+            );
+        }
+        ("GET", "/assets/Pretendard-SemiBold.subset.woff2") => {
+            send_response(
+                &mut stream,
+                "200 OK",
+                "font/woff2",
+                FONT_PRETENDARD_SEMIBOLD,
                 None,
             );
         }
@@ -381,6 +427,7 @@ fn handle_connection(
                 })
                 .collect();
 
+            let proof = safety_proof.get_or_init(|| build_safety_proof(port)).clone();
             let info = AppInfo {
                 app_name: "local-secret-audit".to_string(),
                 version: env!("CARGO_PKG_VERSION").to_string(),
@@ -391,7 +438,7 @@ fn handle_connection(
                 offline_only: true,
                 default_custom_hint: default_custom_hint_path(),
                 preset_previews,
-                safety_proof: (**safety_proof).clone(),
+                safety_proof: proof,
             };
             send_json(&mut stream, "200 OK", &info, None);
         }
@@ -714,14 +761,33 @@ fn extract_cookie<'a>(cookie_header: Option<&'a str>, name: &str) -> Option<&'a 
     None
 }
 
-fn send_html(stream: &mut TcpStream, status: &str, body: &str, set_cookie: Option<&str>) {
-    send_response(
-        stream,
-        status,
-        "text/html; charset=utf-8",
-        body.as_bytes(),
-        set_cookie,
-    );
+fn send_gzipped_asset(
+    stream: &mut TcpStream,
+    accept_encoding: Option<&str>,
+    content_type: &str,
+    gz_bytes: &[u8],
+    set_cookie: Option<&str>,
+) {
+    let client_accepts_gzip = accept_encoding
+        .is_some_and(|ae| ae.as_bytes().windows(4).any(|w| w.eq_ignore_ascii_case(b"gzip")));
+    if client_accepts_gzip {
+        send_response_raw(
+            stream,
+            "200 OK",
+            content_type,
+            gz_bytes,
+            set_cookie,
+            true,
+        );
+        return;
+    }
+    let mut plain = Vec::new();
+    let mut dec = GzDecoder::new(gz_bytes);
+    if dec.read_to_end(&mut plain).is_err() {
+        send_response(stream, "500 Internal Server Error", "text/plain; charset=utf-8", b"", None);
+        return;
+    }
+    send_response_raw(stream, "200 OK", content_type, &plain, set_cookie, false);
 }
 
 fn send_json<T: Serialize>(
@@ -747,10 +813,27 @@ fn send_response(
     body: &[u8],
     set_cookie: Option<&str>,
 ) {
+    send_response_raw(stream, status, content_type, body, set_cookie, false);
+}
+
+fn send_response_raw(
+    stream: &mut TcpStream,
+    status: &str,
+    content_type: &str,
+    body: &[u8],
+    set_cookie: Option<&str>,
+    is_gzip: bool,
+) {
+    let encoding_hdr = if is_gzip {
+        "Content-Encoding: gzip\r\nVary: Accept-Encoding\r\n"
+    } else {
+        "Vary: Accept-Encoding\r\n"
+    };
     let mut header = format!(
         "HTTP/1.1 {status}\r\n\
          Content-Type: {content_type}\r\n\
          Content-Length: {}\r\n\
+         {encoding_hdr}\
          Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; font-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'\r\n\
          Cross-Origin-Opener-Policy: same-origin\r\n\
          Cross-Origin-Resource-Policy: same-origin\r\n\

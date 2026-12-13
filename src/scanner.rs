@@ -5,13 +5,11 @@ use std::time::{Duration, Instant};
 
 use zeroize::Zeroizing;
 
-use crate::extractors::{extract_and_scan_file, file_ext_lower, should_skip_content_open};
+use crate::extractors::{ScanFileOutcome, scan_discovered_file};
 use crate::fast_walk::{FastFileMeta, walk_roots_parallel};
 use crate::model::{Finding, ScanPreset, ScanRequest, ScanSnapshot, ScanStatus, Severity};
 use crate::rules::RuleEngine;
-use crate::targets::{
-    clean_display_path, finding_priority_tier, is_test_source_file, resolve_targets,
-};
+use crate::targets::{clean_display_path, finding_priority_tier, resolve_targets};
 
 pub const MAX_TOTAL_FINDINGS: usize = 10_000;
 
@@ -325,36 +323,25 @@ fn execute_scan(
                 if cancel_flag.load(Ordering::Relaxed) {
                     return;
                 }
-                if !include_test_files && is_test_source_file(path) {
-                    skipped_files.fetch_add(1, Ordering::Relaxed);
-                    return;
-                }
-
-                let ext = file_ext_lower(path);
-                let fast_skipped = should_skip_content_open(path, &ext, include_encrypted);
-                if fast_skipped && rules.scan_filename(path).is_none() {
-                    let count = scanned_files.fetch_add(1, Ordering::Relaxed) + 1;
-                    if (count & 0x7F) == 0 && live_state.is_some() {
-                        if let Ok(mut cur) = current_path_holder.try_lock() {
-                            *cur = clean_display_path(path);
-                        }
-                        maybe_publish_progress(
-                            live_state,
-                            seq_guard,
-                            target_roots,
-                            &started,
-                            &scanned_files,
-                            &skipped_files,
-                            &current_path_holder,
-                            &findings_acc,
-                            &publish_gate,
-                        );
+                let raw_hits = match scan_discovered_file(
+                    path,
+                    meta,
+                    rules,
+                    include_encrypted,
+                    custom_keywords,
+                    include_test_files,
+                    include_wide_memo,
+                ) {
+                    ScanFileOutcome::SkippedTest => {
+                        skipped_files.fetch_add(1, Ordering::Relaxed);
+                        return;
                     }
-                    return;
-                }
+                    ScanFileOutcome::Hits(hits) => hits,
+                };
 
                 let count = scanned_files.fetch_add(1, Ordering::Relaxed) + 1;
-                if (count & 0x3F) == 0 && live_state.is_some() {
+                let progress_stride = if raw_hits.is_empty() { 0x7F } else { 0x1F };
+                if (count & progress_stride) == 0 && live_state.is_some() {
                     if let Ok(mut cur) = current_path_holder.try_lock() {
                         *cur = clean_display_path(path);
                     }
@@ -371,15 +358,6 @@ fn execute_scan(
                     );
                 }
 
-                let raw_hits = extract_and_scan_file(
-                    path,
-                    meta,
-                    rules,
-                    include_encrypted,
-                    custom_keywords,
-                    include_test_files,
-                    include_wide_memo,
-                );
                 if raw_hits.is_empty() {
                     return;
                 }

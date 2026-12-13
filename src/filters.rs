@@ -3,21 +3,35 @@
 //! - Gitleaks (`[[allowlists]]` stopwords & entropy/boundary heuristics)
 //! - TruffleHog (`IsKnownFalsePositive` local dummy credentials)
 
+use crate::targets::with_ascii_lower;
+
 pub fn is_sequential_string(s: &str) -> bool {
     let trimmed = s.trim();
     if trimmed.chars().count() < 6 || !trimmed.is_ascii() {
         return false;
     }
 
-    let lower = trimmed.to_ascii_lowercase();
-    let bytes = lower.as_bytes();
+    let bytes = trimmed.as_bytes();
 
-    // Repeated 1-3 character cycle (e.g., "123123123", "ababab")
+    // Repeated 1-3 character cycle (e.g., "123123123", "ababab") without heap allocation
     for unit in 1..=3usize {
-        if bytes.len() >= unit * 2 && bytes.chunks(unit).all(|c| c == &bytes[..unit][..c.len()]) {
+        if bytes.len() >= unit * 2
+            && bytes
+                .chunks(unit)
+                .all(|c| c.eq_ignore_ascii_case(&bytes[..unit][..c.len()]))
+        {
             return true;
         }
     }
+
+    if bytes.len() > 26 {
+        return false;
+    }
+    let mut lower_buf = [0u8; 26];
+    for (dst, &src) in lower_buf[..bytes.len()].iter_mut().zip(bytes) {
+        *dst = src.to_ascii_lowercase();
+    }
+    let lower = std::str::from_utf8(&lower_buf[..bytes.len()]).unwrap_or("");
 
     const SEQUENCES: &[&str] = &[
         "01234567890",
@@ -31,7 +45,7 @@ pub fn is_sequential_string(s: &str) -> bool {
         "zxcvbnm",
         "mnbvcxz",
     ];
-    SEQUENCES.iter().any(|seq| seq.contains(lower.as_str()))
+    SEQUENCES.iter().any(|seq| seq.contains(lower))
 }
 
 pub fn is_templated_secret(s: &str) -> bool {
@@ -140,41 +154,42 @@ pub fn is_likely_id_string(s: &str) -> bool {
     {
         return false;
     }
-    let parts: Vec<&str> = trimmed.split(['-', '_']).collect();
-    let all_lower_alpha = parts.len() >= 2
-        && parts
-            .iter()
-            .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_lowercase()));
-    if !all_lower_alpha {
+    let mut part_count = 0usize;
+    let mut last_part = "";
+    for part in trimmed.split(['-', '_']) {
+        if part.is_empty() || !part.bytes().all(|b| b.is_ascii_lowercase()) {
+            return false;
+        }
+        part_count += 1;
+        last_part = part;
+    }
+    if part_count < 2 {
         return false;
     }
-    parts.len() <= 3
+    part_count <= 3
         || trimmed.contains('_')
         || matches!(
-            parts.last().copied(),
-            Some(
-                "key"
-                    | "id"
-                    | "token"
-                    | "secret"
-                    | "name"
-                    | "type"
-                    | "header"
-                    | "mode"
-                    | "code"
-                    | "field"
-                    | "slug"
-                    | "ref"
-                    | "path"
-                    | "url"
-                    | "uri"
-            )
+            last_part,
+            "key"
+                | "id"
+                | "token"
+                | "secret"
+                | "name"
+                | "type"
+                | "header"
+                | "mode"
+                | "code"
+                | "field"
+                | "slug"
+                | "ref"
+                | "path"
+                | "url"
+                | "uri"
         )
 }
 
 pub fn is_indirect_reference(val: &str, was_quoted: bool, is_source_code: bool) -> bool {
     let trimmed = val.trim();
-    let lower = trimmed.to_ascii_lowercase();
 
     if let Some((before, _)) = trimmed.split_once('(')
         && !before.is_empty()
@@ -205,44 +220,68 @@ pub fn is_indirect_reference(val: &str, was_quoted: bool, is_source_code: bool) 
                 || trimmed.starts_with('!')
                 || trimmed.contains("&&")
                 || trimmed.contains("||")))
-        || lower.starts_with("process.env.")
-        || lower.starts_with("os.environ")
-        || lower.starts_with("os.getenv")
-        || lower.starts_with("env.")
-        || lower.starts_with("getenv")
-        || lower.starts_with("config.")
-        || lower.starts_with("document.")
-        || lower.starts_with("this.")
-        || lower.starts_with("self.")
-        || lower.starts_with("settings.")
-        || lower.starts_with("creds.")
-        || lower.starts_with("cfg.")
-        || lower.starts_with("opts.")
-        || lower.starts_with("params.")
-        || lower.starts_with("req.")
-        || lower.starts_with("ctx.")
-        || lower.starts_with("args.")
-        || lower.starts_with("props.")
-        || lower.starts_with("state.")
-        || (!was_quoted
-            && matches!(
-                lower.as_str(),
-                "function"
-                    | "return"
-                    | "const"
-                    | "let"
-                    | "var"
-                    | "class"
-                    | "async"
-                    | "await"
-                    | "typeof"
-                    | "new"
-            ))
-        || matches!(
-            lower.as_str(),
-            "true" | "false" | "null" | "none" | "undefined" | "string" | "number" | "boolean"
-        )
     {
+        return true;
+    }
+
+    let matched_lower_ref = with_ascii_lower(trimmed, |lower| {
+        lower.starts_with("process.env.")
+            || lower.starts_with("os.environ")
+            || lower.starts_with("os.getenv")
+            || lower.starts_with("env.")
+            || lower.starts_with("getenv")
+            || lower.starts_with("config.")
+            || lower.starts_with("document.")
+            || lower.starts_with("this.")
+            || lower.starts_with("self.")
+            || lower.starts_with("settings.")
+            || lower.starts_with("creds.")
+            || lower.starts_with("cfg.")
+            || lower.starts_with("opts.")
+            || lower.starts_with("params.")
+            || lower.starts_with("req.")
+            || lower.starts_with("ctx.")
+            || lower.starts_with("args.")
+            || lower.starts_with("props.")
+            || lower.starts_with("state.")
+            || (!was_quoted
+                && matches!(
+                    lower,
+                    "function"
+                        | "return"
+                        | "const"
+                        | "let"
+                        | "var"
+                        | "class"
+                        | "async"
+                        | "await"
+                        | "typeof"
+                        | "new"
+                ))
+            || matches!(
+                lower,
+                "true" | "false" | "null" | "none" | "undefined" | "string" | "number" | "boolean"
+            )
+            || (!was_quoted
+                && is_source_code
+                && matches!(
+                    lower,
+                    "str"
+                        | "int"
+                        | "float"
+                        | "bool"
+                        | "bytes"
+                        | "any"
+                        | "unknown"
+                        | "object"
+                        | "dict"
+                        | "list"
+                        | "vec"
+                        | "option"
+                        | "result"
+                ))
+    });
+    if matched_lower_ref {
         return true;
     }
 
@@ -253,25 +292,27 @@ pub fn is_indirect_reference(val: &str, was_quoted: bool, is_source_code: bool) 
             && prefix
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'.')
-            && matches!(
-                attr.to_ascii_lowercase().as_str(),
-                "key"
-                    | "api_key"
-                    | "apikey"
-                    | "secret"
-                    | "secret_key"
-                    | "secretkey"
-                    | "password"
-                    | "passwd"
-                    | "pwd"
-                    | "pass"
-                    | "token"
-                    | "auth_token"
-                    | "access_token"
-                    | "access_key"
-                    | "private_key"
-                    | "client_secret"
-            )
+            && with_ascii_lower(attr, |attr_lower| {
+                matches!(
+                    attr_lower,
+                    "key"
+                        | "api_key"
+                        | "apikey"
+                        | "secret"
+                        | "secret_key"
+                        | "secretkey"
+                        | "password"
+                        | "passwd"
+                        | "pwd"
+                        | "pass"
+                        | "token"
+                        | "auth_token"
+                        | "access_token"
+                        | "access_key"
+                        | "private_key"
+                        | "client_secret"
+                )
+            })
         {
             return true;
         }
@@ -279,24 +320,6 @@ pub fn is_indirect_reference(val: &str, was_quoted: bool, is_source_code: bool) 
 
     if !was_quoted && is_source_code {
         if trimmed.starts_with('&') || trimmed.starts_with('*') {
-            return true;
-        }
-        if matches!(
-            lower.as_str(),
-            "str"
-                | "int"
-                | "float"
-                | "bool"
-                | "bytes"
-                | "any"
-                | "unknown"
-                | "object"
-                | "dict"
-                | "list"
-                | "vec"
-                | "option"
-                | "result"
-        ) {
             return true;
         }
         return !trimmed.is_empty()
@@ -310,7 +333,6 @@ pub fn is_indirect_reference(val: &str, was_quoted: bool, is_source_code: bool) 
 }
 
 pub fn has_gitleaks_stopword(secret: &str) -> bool {
-    let lower = secret.to_ascii_lowercase();
     const STOPWORDS: &[&str] = &[
         "example",
         "placeholder",
@@ -353,13 +375,15 @@ pub fn has_gitleaks_stopword(secret: &str) -> bool {
         "utf-16",
         "hmac-sha256",
     ];
-    lower.starts_with("your-")
-        || lower.starts_with("your_")
-        || lower.starts_with("123456:abc")
-        || lower.starts_with("canary")
-        || lower.ends_with("-here")
-        || lower.ends_with("_here")
-        || STOPWORDS.iter().any(|w| lower.contains(w))
+    with_ascii_lower(secret, |lower| {
+        lower.starts_with("your-")
+            || lower.starts_with("your_")
+            || lower.starts_with("123456:abc")
+            || lower.starts_with("canary")
+            || lower.ends_with("-here")
+            || lower.ends_with("_here")
+            || STOPWORDS.iter().any(|w| lower.contains(w))
+    })
 }
 
 pub fn is_local_dummy_db_uri(user: &str, pw: &str, host: &str) -> bool {

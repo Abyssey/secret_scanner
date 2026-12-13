@@ -1,8 +1,49 @@
 use std::collections::HashSet;
 use std::fs::Metadata;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+
+use aho_corasick::AhoCorasick;
 
 use crate::model::{FindingCategory, ScanPreset};
+
+#[inline]
+pub(crate) fn with_ascii_lower<R>(s: &str, f: impl FnOnce(&str) -> R) -> R {
+    if s.is_ascii() {
+        if !s.bytes().any(|b| b.is_ascii_uppercase()) {
+            return f(s);
+        }
+        if s.len() <= 64 {
+            let mut buf = [0u8; 64];
+            for (dst, &src) in buf[..s.len()].iter_mut().zip(s.as_bytes()) {
+                *dst = src.to_ascii_lowercase();
+            }
+            let lowered = std::str::from_utf8(&buf[..s.len()]).unwrap_or("");
+            return f(lowered);
+        }
+    }
+    let owned = s.to_ascii_lowercase();
+    f(&owned)
+}
+
+#[inline]
+pub(crate) fn path_bytes_contains_ci(path: &Path, needle_lower_ascii: &[u8]) -> bool {
+    let hay = path.as_os_str().as_encoded_bytes();
+    let n = needle_lower_ascii.len();
+    if n == 0 || hay.len() < n {
+        return false;
+    }
+    hay.windows(n)
+        .any(|w| w.eq_ignore_ascii_case(needle_lower_ascii))
+}
+
+#[inline]
+pub(crate) fn with_file_ext_lower<R>(path: &Path, f: impl FnOnce(&str) -> R) -> R {
+    let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+        return f("");
+    };
+    with_ascii_lower(ext, f)
+}
 
 pub fn is_wsl() -> bool {
     if std::env::var_os("WSL_INTEROP").is_some() || std::env::var_os("WSL_DISTRO_NAME").is_some() {
@@ -569,136 +610,189 @@ pub fn should_skip_dir(path: &Path) -> bool {
     let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
         return false;
     };
-    let lower = name.to_ascii_lowercase();
-    if matches!(
-        lower.as_str(),
-        "system volume information"
-            | "windows"
-            | "windows.old"
-            | "recovery"
-            | "perflogs"
-            | "msocache"
-            | "config.msi"
-            | "$windows.~bt"
-            | "$windows.~ws"
-            | "$winreagent"
-            | "$sysreset"
-            | "onedrivetemp"
-            | "boot"
-            | "documents and settings"
-            | "application data"
-            | "local settings"
-            | "my documents"
-            | "nethood"
-            | "printhood"
-            | "sendto"
-            | "templates"
-            | "cookies"
-            | "recent"
-            | "start menu"
-            | "시작 메뉴"
-            | "program files"
-            | "program files (x86)"
-            | "windowsapps"
-            | "cef"
-            | "ebwebview"
-            | "squirreltemp"
-            | "crashdumps"
-            | "crashreportclient"
-            | "d3dscache"
-            | "temporary internet files"
-            | "package cache"
-            | "softwaredistribution"
-            | "usoshared"
-            | "usoprivate"
-            | "ahnlab"
-            | "nprotect"
-            | "wizvera"
-            | "signkorea"
-            | "node_modules"
-            | "target"
-            | ".venv"
-            | "venv"
-            | "virtualenv"
-            | "__pycache__"
-            | ".pytest_cache"
-            | ".mypy_cache"
-            | ".ruff_cache"
-            | ".tox"
-            | ".next"
-            | ".nuxt"
-            | ".turbo"
-            | ".svelte-kit"
-            | ".parcel-cache"
-            | ".angular"
-            | "dist"
-            | "out"
-            | ".cache"
-            | "cache"
-            | "caches"
-            | "code cache"
-            | "gpucache"
-            | "dawnwebgpucache"
-            | "dawngraphitecache"
-            | "crashpad"
-            | "workspacestorage"
-            | "globalstorage"
-            | "indexeddb"
-            | "service worker"
-            | "local storage"
-            | "session storage"
-            | "blob_storage"
-            | "partitions"
-            | "browser-profile"
-            | "browser_profile"
-            | ".system_generated"
-            | "code_tracker"
-            | "crashreports"
-            | ".terraform"
-            | ".svn"
-            | ".hg"
-            | ".zig-cache"
-            | "zig-out"
-            | "coverage"
-            | "htmlcov"
-            | ".rustup"
-            | ".npm"
-            | ".pnpm-store"
-            | ".yarn"
-            | ".nuget"
-            | "pods"
-            | "deriveddata"
-            | ".vscode-server"
-            | ".cursor-server"
-            | ".windsurf-server"
-            | ".pyenv"
-            | ".nvm"
-            | ".fnm"
-            | ".asdf"
-            | ".rbenv"
-            | ".sdkman"
-            | ".conda"
-            | "miniconda3"
-            | "anaconda3"
-            | ".volta"
-            | ".bun"
-            | ".deno"
-            | ".pub-cache"
-            | ".dartserver"
-            | ".mix"
-            | ".hex"
-            | ".ivy2"
-            | ".sbt"
-            | ".npm-cache"
-            | "npm-cache"
-            | "pnpm-store"
-            | "ms-playwright"
-            | "site-packages"
-            | "dist-packages"
-    ) || lower.ends_with(".egg-info")
-        || lower.ends_with(".dist-info")
-    {
+    let mut name_has_skip_match = false;
+    let mut is_uwp_cache_name = false;
+    with_ascii_lower(name, |lower| {
+        name_has_skip_match = matches!(
+            lower,
+            "system volume information"
+                | "windows"
+                | "windows.old"
+                | "recovery"
+                | "perflogs"
+                | "msocache"
+                | "config.msi"
+                | "$windows.~bt"
+                | "$windows.~ws"
+                | "$winreagent"
+                | "$sysreset"
+                | "onedrivetemp"
+                | "boot"
+                | "documents and settings"
+                | "application data"
+                | "local settings"
+                | "my documents"
+                | "nethood"
+                | "printhood"
+                | "sendto"
+                | "templates"
+                | "cookies"
+                | "recent"
+                | "start menu"
+                | "시작 메뉴"
+                | "program files"
+                | "program files (x86)"
+                | "windowsapps"
+                | "cef"
+                | "ebwebview"
+                | "squirreltemp"
+                | "crashdumps"
+                | "crashreportclient"
+                | "d3dscache"
+                | "temporary internet files"
+                | "package cache"
+                | "softwaredistribution"
+                | "usoshared"
+                | "usoprivate"
+                | "ahnlab"
+                | "nprotect"
+                | "wizvera"
+                | "signkorea"
+                | "node_modules"
+                | "target"
+                | ".venv"
+                | "venv"
+                | "virtualenv"
+                | "__pycache__"
+                | ".pytest_cache"
+                | ".mypy_cache"
+                | ".ruff_cache"
+                | ".tox"
+                | ".next"
+                | ".nuxt"
+                | ".turbo"
+                | ".svelte-kit"
+                | ".parcel-cache"
+                | ".angular"
+                | "dist"
+                | "out"
+                | ".cache"
+                | "cache"
+                | "caches"
+                | "code cache"
+                | "gpucache"
+                | "dawnwebgpucache"
+                | "dawngraphitecache"
+                | "crashpad"
+                | "workspacestorage"
+                | "globalstorage"
+                | "indexeddb"
+                | "service worker"
+                | "local storage"
+                | "session storage"
+                | "blob_storage"
+                | "partitions"
+                | "browser-profile"
+                | "browser_profile"
+                | ".system_generated"
+                | "code_tracker"
+                | "crashreports"
+                | ".terraform"
+                | ".svn"
+                | ".hg"
+                | ".zig-cache"
+                | "zig-out"
+                | "coverage"
+                | "htmlcov"
+                | ".rustup"
+                | ".npm"
+                | ".pnpm-store"
+                | ".yarn"
+                | ".nuget"
+                | "pods"
+                | "deriveddata"
+                | ".vscode-server"
+                | ".cursor-server"
+                | ".windsurf-server"
+                | ".pyenv"
+                | ".nvm"
+                | ".fnm"
+                | ".asdf"
+                | ".rbenv"
+                | ".sdkman"
+                | ".conda"
+                | "miniconda3"
+                | "anaconda3"
+                | ".volta"
+                | ".bun"
+                | ".deno"
+                | ".pub-cache"
+                | ".dartserver"
+                | ".mix"
+                | ".hex"
+                | ".ivy2"
+                | ".sbt"
+                | ".npm-cache"
+                | "npm-cache"
+                | "pnpm-store"
+                | "ms-playwright"
+                | "site-packages"
+                | "dist-packages"
+        ) || lower.ends_with(".egg-info")
+            || lower.ends_with(".dist-info");
+        if !name_has_skip_match {
+            is_uwp_cache_name = matches!(
+                lower,
+                "localcache"
+                    | "tempstate"
+                    | "roamingstate"
+                    | "ac"
+                    | "settings"
+                    | "systemappdata"
+            );
+        }
+    });
+    if name_has_skip_match {
         return true;
+    }
+
+    // Zero-allocation fast-reject before normalizing full path string.
+    static DIR_PATH_AC: OnceLock<AhoCorasick> = OnceLock::new();
+    let dir_ac = DIR_PATH_AC.get_or_init(|| {
+        AhoCorasick::builder()
+            .ascii_case_insensitive(true)
+            .build([
+                "appdata",
+                ".gemini",
+                ".claude",
+                ".codex",
+                ".cursor",
+                ".windsurf",
+                ".git",
+                ".cargo",
+                ".m2",
+                ".gradle",
+                "windows",
+                "history",
+                "programdata",
+                "users",
+                "library",
+                ".vscode",
+                ".local",
+                "pkg",
+                "/proc",
+                "/sys",
+                "/dev",
+                "/run",
+                "/usr",
+                "/snap",
+                "/tmp",
+                "/var",
+            ])
+            .expect("valid dir path AhoCorasick")
+    });
+    if !dir_ac.is_match(path.as_os_str().as_encoded_bytes()) {
+        return false;
     }
 
     let raw_norm = path.to_string_lossy().replace('\\', "/");
@@ -837,10 +931,7 @@ pub fn should_skip_dir(path: &Path) -> bool {
         if !is_target_uwp {
             return true;
         }
-        if matches!(
-            lower.as_str(),
-            "localcache" | "tempstate" | "roamingstate" | "ac" | "settings" | "systemappdata"
-        ) {
+        if is_uwp_cache_name {
             return true;
         }
     }
@@ -937,6 +1028,30 @@ pub fn should_skip_dir(path: &Path) -> bool {
 }
 
 pub fn is_manual_memo_priority_dir(path: &Path) -> bool {
+    static PRIORITY_DIR_AC: OnceLock<AhoCorasick> = OnceLock::new();
+    let ac = PRIORITY_DIR_AC.get_or_init(|| {
+        AhoCorasick::builder()
+            .ascii_case_insensitive(true)
+            .build([
+                "desktop",
+                "documents",
+                "downloads",
+                "onedrive",
+                "tabstate",
+                "notepad++",
+                "stickynotes",
+                "onenote",
+                "backups",
+                "scratches",
+                "바탕 화면",
+                "문서",
+                "다운로드",
+            ])
+            .expect("valid priority dir AhoCorasick")
+    });
+    if !ac.is_match(path.as_os_str().as_encoded_bytes()) {
+        return false;
+    }
     let lower = path.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
     lower.contains("/desktop/")
         || lower.contains("/documents/")
@@ -958,44 +1073,68 @@ pub fn is_manual_memo_priority_dir(path: &Path) -> bool {
 /// `.txt`, `.md`, `.env`, archives, or config files), so developer test suites can be excluded
 /// by default without hiding plain-text memos or credential files placed inside test trees.
 pub fn is_test_source_file(path: &Path) -> bool {
-    let ext = path
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(|e| e.to_ascii_lowercase())
-        .unwrap_or_default();
-    let is_code_ext = matches!(
-        ext.as_str(),
-        "py" | "rs"
-            | "js"
-            | "ts"
-            | "tsx"
-            | "jsx"
-            | "mjs"
-            | "cjs"
-            | "java"
-            | "go"
-            | "kt"
-            | "cs"
-            | "rb"
-            | "php"
-            | "c"
-            | "cpp"
-            | "h"
-            | "hpp"
-            | "swift"
-            | "scala"
-    );
+    let is_code_ext = with_file_ext_lower(path, |ext| {
+        matches!(
+            ext,
+            "py" | "rs"
+                | "js"
+                | "ts"
+                | "tsx"
+                | "jsx"
+                | "mjs"
+                | "cjs"
+                | "java"
+                | "go"
+                | "kt"
+                | "cs"
+                | "rb"
+                | "php"
+                | "c"
+                | "cpp"
+                | "h"
+                | "hpp"
+                | "swift"
+                | "scala"
+        )
+    });
     if !is_code_ext {
         return false;
     }
 
-    let norm_path = path.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
-    let file_name_lower = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .map(|n| n.to_ascii_lowercase())
-        .unwrap_or_default();
+    if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+        let name_hit = with_ascii_lower(name, |lower| {
+            lower.starts_with("test_")
+                || lower == "conftest.py"
+                || lower.contains("_test.")
+                || lower.contains(".test.")
+                || lower.contains(".spec.")
+        });
+        if name_hit {
+            return true;
+        }
+    }
 
+    static TEST_SEG_AC: OnceLock<AhoCorasick> = OnceLock::new();
+    let seg_ac = TEST_SEG_AC.get_or_init(|| {
+        AhoCorasick::builder()
+            .ascii_case_insensitive(true)
+            .build([
+                "tests",
+                "test",
+                "__tests__",
+                "spec",
+                "specs",
+                "fixtures",
+                "testdata",
+                "e2e",
+            ])
+            .expect("valid test dir AhoCorasick")
+    });
+    if !seg_ac.is_match(path.as_os_str().as_encoded_bytes()) {
+        return false;
+    }
+
+    let norm_path = path.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
     [
         "/tests/",
         "/test/",
@@ -1008,11 +1147,6 @@ pub fn is_test_source_file(path: &Path) -> bool {
     ]
     .iter()
     .any(|seg| norm_path.contains(seg))
-        || file_name_lower.starts_with("test_")
-        || file_name_lower == "conftest.py"
-        || file_name_lower.contains("_test.")
-        || file_name_lower.contains(".test.")
-        || file_name_lower.contains(".spec.")
 }
 
 /// 6-tier priority for result triage ordering:

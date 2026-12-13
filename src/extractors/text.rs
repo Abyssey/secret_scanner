@@ -21,7 +21,9 @@ impl Deref for DecodedText<'_> {
 /// Fast pre-check on initial 4 KB header before reading remaining megabytes of an extensionless
 /// or non-container file: non-UTF16 binaries always contain NUL bytes early.
 pub fn is_likely_binary_header(header: &[u8]) -> bool {
-    !header.starts_with(&[0xFF, 0xFE]) && !header.starts_with(&[0xFE, 0xFF]) && header.contains(&0)
+    !header.starts_with(&[0xFF, 0xFE])
+        && !header.starts_with(&[0xFE, 0xFF])
+        && memchr::memchr(0, header).is_some()
 }
 
 /// Decodes UTF-8, UTF-16LE/BE (with BOM), or Korean CP949/EUC-KR plain text bytes.
@@ -50,7 +52,7 @@ pub fn decode_text_bytes(bytes: &[u8]) -> Option<DecodedText<'_>> {
     let payload = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
 
     // Reject binary blobs containing NUL bytes
-    if payload.contains(&0) {
+    if memchr::memchr(0, payload).is_some() {
         return None;
     }
 

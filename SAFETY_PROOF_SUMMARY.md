@@ -23,21 +23,22 @@
 | **네트워크 엔진** | 발견된 비밀번호·`.env`를 외부 서버로 몰래 전송하지 않나? | HTTP 클라이언트(`reqwest` 등)·TLS(`openssl`/`rustls`) 미사용. 표준 라이브러리 `127.0.0.1` 루프백 리스너만 사용 | Windows `.exe`(`WS2_32.dll`) 및 Linux ELF 심볼 검사 결과 **`connect` / `sendto` / `getaddrinfo`(DNS 조회) 심볼 0건** |
 | **파일 시스템** | 내 업무 파일이나 시스템 파일을 멋대로 지우거나 변조하지 않나? | 파일 쓰기·삭제 API를 소스코드 전체에서 배제하고 **`파일 열기`**(`.env`·스크립트는 실행 없이 `notepad.exe`/텍스트 편집기, 문서는 기본 뷰어) 및 **`폴더 열기`**(Windows Win32 Shell COM `SHOpenFolderAndSelectItems` / WSL `explorer /select`)만 호출 | 바이너리 내 **`DeleteFile` / `RemoveDirectory` / `unlink` 심볼 0건** + `src/` 정적 감사 테스트 강제 |
 | **메모리·리포트** | 스캔 결과 자체가 해커의 '비밀번호 보물지도' 파일로 남지 않나? | 디스크에 로그·리포트 파일 생성 0건. 파일 원문·TLS·HTTP 요청 본문·세션 토큰 버퍼를 `zeroize::Zeroizing`으로 즉시 소거하고 화면·API에는 마스킹만 전달(ID/PW 동시 노출 시 `paired_id`만 안전 필터 거쳐 표시) | DOM 전수 검사 **원문 시크릿 노출 0글자**, `Cache-Control: no-store` 적용, 스캔당 `10,000`건 상한 및 `Drop` 즉시 소거 |
-| **로컬 웹 UI** | 로컬 화면이 열릴 때 외부 악성 사이트(CSRF/DNS Rebinding/Slowloris)나 폰트 CDN 요청·시각 결함이 발생하지 않나? | 256-bit `Zeroizing` 일회용 토큰 → `HttpOnly; SameSite=Strict` 쿠키, `Host`·`Origin`·`X-LSA-Client` 3중 검증, 동시 연결 `32`개 상한(`503`), 요청 제한시간 `10초`(`408`), 외부 차단 `CSP`, `Pretendard` 서브셋 `.woff2` CSS 인라인 내장, Apple HIG WCAG `4.5:1+` 대비 & OS 외관·동작 감소 자동 추종 | 외부 URL(`http://`/`https://`) 요청 **0건**, HTTP 4xx/5xx 폰트 누락 **0건**, 라이트/다크 전 토큰 WCAG **4.5:1 이상**(다크 선택 행 **5.91:1**), 비인가·교차출처(`401`/`403`) 및 Slowloris(`408`/`503`) 실측 통과 |
+| **로컬 웹 UI** | 로컬 화면이 열릴 때 외부 악성 사이트(CSRF/DNS Rebinding/Slowloris)나 폰트 CDN 요청·시각 결함이 발생하지 않나? | 256-bit `Zeroizing` 일회용 토큰 → `HttpOnly; SameSite=Strict` 쿠키, `Host`·`Origin`·`X-LSA-Client` 3중 검증, 동시 연결 `32`개 상한(`503`), 요청 제한시간 `10초`(`408`), 외부 차단 `CSP`, 빌드타임 gzip UI + 세션 쿠키 인증 오프라인 `Pretendard` 서브셋 `.woff2` 내장, Apple HIG WCAG `4.5:1+` 대비 & OS 외관·동작 감소 자동 추종 | 외부 URL(`http://`/`https://`) 요청 **0건**, HTTP 4xx/5xx 폰트 누락 **0건**, `Content-Encoding: gzip` 서빙, 라이트/다크 전 토큰 WCAG **4.5:1 이상**, 비인가·교차출처(`401`/`403`) 및 Slowloris(`408`/`503`) 실측 통과 |
 | **백신 / EDR 호환** | 사내 백신이나 EDR이 해킹툴(인포스틸러)로 오탐해 경보가 울리지 않나? | OS 자격증명 금고나 Windows DPAPI(`CryptUnprotectData`) 복호화 없이 순수 로컬 파일만 읽기 전용으로 스캔 | 바이너리 내 **`CryptUnprotectData` / 자격증명 덤프 심볼 0건** |
-| **오픈소스 공급망** | 출처 불명 라이브러리 수백 개가 섞여 백도어가 들어있지 않나? | 감사가 완료된 공개 크레이트 **23개**만 직접 사용 (`Cargo.lock` 버전 고정, 네트워크/TLS/브라우저·OS금고/외부 DLL 의존 0개) | `cargo tree` 및 `tests/security_audit.rs` 자동 감사 매 빌드 강제 통과 |
+| **오픈소스 공급망** | 출처 불명 라이브러리 수백 개가 섞여 백도어가 들어있지 않나? | 감사가 완료된 Pure-Rust 공개 크레이트 **16개**만 직접 사용 (`Cargo.lock` 버전 고정, C/C++ 파서·네트워크/TLS/브라우저·OS금고/외부 DLL 의존 0개) | `cargo tree` 및 `tests/security_audit.rs` 자동 감사 매 빌드 강제 통과 |
 
 ---
 
-## 3. 포함된 직접 의존 크레이트 전수 목록 (총 23개)
+## 3. 포함된 직접 의존 크레이트 전수 목록 (총 16개 · 100% Pure Rust)
 
-| 분류 | 사용 크레이트 | 용도 (네트워크·삭제 기능 없음) |
+| 분류 | 사용 크레이트 | 용도 (C 바인딩·네트워크·삭제 기능 없음) |
 | :--- | :--- | :--- |
-| 고속 탐색·패턴 (4개) | `rayon`, `memchr`, `regex`, `aho-corasick` | Win32 `FindFirstFileExW` 병렬 팬아웃 탐색 및 SIMD 바이트 프리필터·패턴 매칭 |
-| 구문 정밀 필터 (7개) | `tree-sitter`, `tree-sitter-{javascript,typescript,python,rust,go,bash}` | 소스 코드 주석·타입·함수 호출 오탐 제거용 오프라인 정적 구문 파서(6개, `ParseOptions` 타임아웃·TLS 재사용 적용) |
-| 문서·압축·인코딩·설정 (6개) | `zip`, `flate2`(`miniz_oxide`), `cfb`, `quick-xml`, `encoding_rs`, `toml` | Office(`.xlsx`/`.docx`/`.xls`), 한글(`.hwp`/`.hwpx`), PDF, ZIP, EML/MSG(`/10130102` HTML 포함), OneNote, SQLite B-tree/WAL, CP949, TOML 룰 팩 메모리 내 읽기 |
-| 보안·암호학 보조 (3개) | `zeroize`, `getrandom`, `crc32fast` | 메모리 민감정보·HTTP 토큰/본문·TLS 버퍼 0 소거, 256-bit 로컬 세션 난수, GitHub 토큰 오프라인 체크섬 |
-| 직렬화·경로 (3개) | `serde`, `serde_json`, `dirs` | 로컬 UI JSON 직렬화 및 OS별 기본 문서/설정 폴더 경로 확인 |
+| 고속 탐색·패턴 (4개) | `rayon`, `memchr`, `regex`, `aho-corasick` | Win32 `FindFirstFileExW` 병렬 팬아웃 탐색, `u64` 비트마스크 & SIMD 바이트 프리필터·라인 인덱스 매칭 |
+| 문서·압축·인코딩·설정 (7개) | `zip`, `flate2`(`rust_backend`), `cfb`, `quick-xml`, `encoding_rs`, `toml`, `serde_json` | Office(`.xlsx`/`.docx`/`.xls`), 한글(`.hwp`/`.hwpx`), PDF, ZIP, EML/MSG(`/10130102` HTML 포함), OneNote, SQLite B-tree/WAL, CP949, 스트리밍 JSON(`DeserializeSeed`), TOML 룰 팩 메모리 내 읽기 |
+| 보안·암호학 보조 (3개) | `zeroize`, `getrandom`, `crc32fast` | 메모리 민감정보·스택 버퍼·HTTP 토큰/본문 0 소거, 256-bit 로컬 세션 난수, GitHub 토큰 오프라인 체크섬 |
+| 직렬화·경로 (2개) | `serde`, `dirs` | 로컬 UI JSON 직렬화 및 OS별 기본 문서/설정 폴더 경로 확인 |
+
+*(JS/TS/TSX/Python·`.pyi`/Rust/Go/Bash 6개 언어 구문·스코프 오탐 필터는 외부 C 크레이트 없이 `src/ast_filter.rs` 내 Pure-Rust 단일 패스 렉서로 내장 구현했습니다.)*
 
 ---
 
@@ -53,24 +54,22 @@
 
 ---
 
-## 5. 최신 검증 및 공식 릴리스 바이너리 SHA-256 해시 (`v2.3.0`)
+## 5. 최신 검증 및 바이너리 요약 (`v2.4.0`)
 
-- **자동화 테스트 (`cargo test --all-targets`)**: 총 **76개 테스트 통과** (단위 41 + 통합 31 + 보안감사 4, 실패 0건) + **`npx astryx doctor --built .`** (`28 pass, 0 warn, 0 fail`) + **`impeccable detect`** (`[]`) + **Apple `contrast.mjs`** (라이트/다크 전 쌍 `4.5:1+` 통과)
+- **바이너리 경량화 & 100% Pure Rust (`v2.3.0 → v2.4.0`)**:
+  - Linux ELF `dist/local-secret-audit`: `12,787,392 B → 4,015,240 B` (**-68.6%**)
+  - Windows PE32+ `dist/local-secret-audit.exe`: `12,464,128 B → 3,725,312 B` (**-70.1%**, `opt-level = "s"`, Fat LTO, 빌드타임 gzip UI + `Pretendard` 바이너리 임베딩)
+- **자동화 테스트 (`cargo test --all-targets`)**: 총 **78개 테스트 통과** (단위 43 + 통합 31 + 보안감사 4, 실패 0건 — `gzip`·`.woff2` 인증 라우트, 스트리밍 JSON `DeserializeSeed`, Pure-Rust 6개 언어 엣지케이스 포함) + **`npx astryx doctor --built .`** (`28 pass, 0 warn, 0 fail`) + **`impeccable detect`** (`[]`)
 - **정적 린트 (`cargo clippy --all-targets -- -D warnings`)**: 경고 **0건**
-- **UI·접근성 E2E (`Playwright` 7개 화면 실측)**: OS `prefers-color-scheme` 자동 추종, 균일한 2행 사이드바(`56–57px`), `암호화 파일` 단일 경고 배너(`1건`), `1024×768` 가로 넘침 `0건`, 외부 네트워크 요청 **`0`건**, 콘솔/페이지 오류 `0/0`
-- **메모리·FD·종료 스트레스 검증 (`v2.2.0` 스캐너·웹 코어 10회 연속 스캔 기준, Linux ELF `12,774,976` B)**: `VmRSS 10,260 kB → 20,608 kB` 수렴(`VmHWM 20,608 kB`), 열려 있는 FD **`4`개 유지**, `/api/shutdown` 종료 코드 `0`, 잔류 좀비 프로세스 **`0`건**
-- **ELF / PE32+ 기계어 심볼 감사**: GitHub Releases `v2.3.0` 공식 `local-secret-audit.exe` (`12,148,224` B, `objdump -p`) 및 로컬 빌드 ELF/PE32+ 모두 아웃바운드 `connect`·`WSAConnect`·`sendto`·DNS(`getaddrinfo`)·파일삭제(`DeleteFileW`/`RemoveDirectoryW`/`unlink`)·DPAPI(`CryptUnprotectData`) 심볼 **0건**
-- **스캔 엔진 실측 벤치마크 (`v2.2.0` 로컬 크로스 빌드 `.exe` `12,451,840` B, `v2.3.0` 탐지 코어 동일)**:
-  - **`전체 검사` (`C:\` + `D:\` 22,905개 파일)**: **14,650 ms**, 스티커 메모(`plum.sqlite-wal` ID/PW 쌍)·Desktop `새 텍스트 문서.txt`(`paired_id: "dty"`) `Critical` 최상위 배치, 탐지 **181건 / 39개 파일**
-  - **`WSL 환경 검사` (`\\wsl.localhost\Ubuntu\home` 7,642개 파일)**: **42,417 ms**, 리눅스 홈 `.env`·세션 토큰 **18건 / 8개 파일** 탐지
-- **공식 배포 SHA-256 ([GitHub Releases `v2.3.0`](https://github.com/Abyssey/secret_scanner/releases/tag/v2.3.0) · [`SHA256SUMS.txt`](https://github.com/Abyssey/secret_scanner/releases/latest/download/SHA256SUMS.txt))**:
+- **UI · 폰트 · 압축 E2E (`Playwright`, `v2.4.0`)**: `/`·`app.css`·`app.js` **`Content-Encoding: gzip`**, `Pretendard` `.woff2`(400/500/600) **`HTTP 200 font/woff2`** 및 로드 확인, 외부 네트워크 요청 **`0`건**, 4xx/5xx **`0`건**, 콘솔/페이지 오류 **`0/0`**, 평문 시크릿 DOM 노출 **`0`건**
+- **메모리 · FD · 종료 스트레스 검증 (`v2.4.0` Linux ELF 10회 연속 스캔, `/home/abyss/projects`)**: 초기 `VmRSS 9,480 kB` → 10회 연속 스캔 `28,892–30,972 kB` 안정 수렴 (`VmHWM 30,972 kB`), 열려 있는 FD **`4`개 고정**, `/api/shutdown` 종료 코드 `0`
+- **ELF / PE32+ 기계어 심볼 감사**: 로컬 빌드 `dist/local-secret-audit`(`4,015,240` B, `nm -D`) 및 `dist/local-secret-audit.exe`(`3,725,312` B, `objdump -p`) 모두 아웃바운드 `connect`·`WSAConnect`·`sendto`·DNS(`getaddrinfo`)·파일삭제(`DeleteFileW`/`RemoveDirectoryW`/`unlink`)·DPAPI(`CryptUnprotectData`) 심볼 **0건**
+- **스캔 엔진 실측 벤치마크 (`v2.4.0`)**:
+  - **Windows `.exe` `전체 검사` (Native NTFS `C:\`+`D:\` 22,905개 파일)**: **`2,587–2,922 ms`** (`v2.3.0` `14,695 ms` 대비 **5.0–5.7배 가속**, 178건 탐지 · Desktop `801–835 ms`)
+  - **Linux / WSL2 `WSL 환경 검사` (`7,808`개 파일)**: **`181–197 ms` (중앙값 `194 ms`)** (`v2.3.0` `4,120 ms` 대비 **21.2배 가속**, Windows UNC 9P 경유 시 `35,664 ms`, `.env`·세션 파일 17건 탐지)
+- **로컬 빌드 산출물 SHA-256 (`dist/SHA256SUMS.txt` 기준 · 공식 GitHub Actions Release 해시는 [`v2.4.0` Release `SHA256SUMS.txt`](https://github.com/Abyssey/secret_scanner/releases/latest/download/SHA256SUMS.txt) 참고)**:
 
 ```text
-e914604b165678fcf302e25f2614acf5eca578902bee08eb3752212b8f9ff085  local-secret-audit.exe
-e914604b165678fcf302e25f2614acf5eca578902bee08eb3752212b8f9ff085  local-secret-audit-windows-x86_64.exe
-c7ea7328a9962f97a1caf26da3e852bfae45af474e50aa2e8b4733d5dfeb350f  local-secret-audit-macos-arm64
-2abe9030869457a88c7c05c2d958ab5675a665fdcd540c98dec57487af80359c  local-secret-audit-macos-x86_64
-c7537bc9857aaa55233be8a935430b1c65ef9c9b7d432930c712c952efd93c38  local-secret-audit-linux-x86_64
+7a5f247dd3efc773b113751003fe4379b2b4d2fcf042f9362547cb674c0a0b02  local-secret-audit
+636147612784ea33094f2d79424b6ad3b30b9e6a9ffb1d59f5643f6f343b84c4  local-secret-audit.exe
 ```
-
-*(참고: WSL2 로컬 `./scripts/build-release.sh` 크로스 컴파일 `dist/` 산출물 해시는 환경 차이로 `local-secret-audit` `6057d307e93cdf74aff65a355c3e57bcf196601ca441e09026db404a886064c8`, `local-secret-audit.exe` `98766707872c19ac198bd26f2892d4fa6bb921bf7b391b14fc26d6c2ca4d3683`입니다.)*

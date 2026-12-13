@@ -6,20 +6,23 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 pub fn is_recycle_bin_path(path: &Path) -> bool {
+    if !crate::targets::path_bytes_contains_ci(path, b"recycle.bin") {
+        return false;
+    }
     let lower = path.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
     lower.contains("/$recycle.bin/") || lower.starts_with("$recycle.bin/")
 }
 
 pub fn is_recycle_bin_index_file(path: &Path) -> bool {
-    if !is_recycle_bin_path(path) {
+    let Some(name_bytes) = path.file_name().map(|n| n.as_encoded_bytes()) else {
+        return false;
+    };
+    if !matches!(name_bytes.first(), Some(b'$'))
+        || !matches!(name_bytes.get(1), Some(b'i' | b'I'))
+    {
         return false;
     }
-    let name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .map(|s| s.to_ascii_lowercase())
-        .unwrap_or_default();
-    name.starts_with("$i")
+    is_recycle_bin_path(path)
 }
 
 /// Resolves a `$Recycle.Bin` file's original path — handling both top-level deleted `$R<id>`

@@ -106,13 +106,12 @@ pub fn english_word_likeness(value: &str) -> f32 {
         return 0.1;
     }
 
-    let lower: Vec<u8> = bytes.iter().map(|b| b.to_ascii_lowercase()).collect();
     let mut letter_pairs = 0usize;
     let mut bigram_hits = 0usize;
-    for win in lower.windows(2) {
+    for win in bytes.windows(2) {
         if win[0].is_ascii_alphabetic() && win[1].is_ascii_alphabetic() {
             letter_pairs += 1;
-            let pair = [win[0], win[1]];
+            let pair = [win[0].to_ascii_lowercase(), win[1].to_ascii_lowercase()];
             if let Ok(pair_str) = std::str::from_utf8(&pair)
                 && TOP_BIGRAMS.binary_search(&pair_str).is_ok()
             {
@@ -158,36 +157,46 @@ pub fn is_natural_language_identifier(value: &str) -> bool {
         return false;
     }
 
-    // Split on common code identifier boundaries (`_`, `-`, `.`, `/`) and camelCase transitions.
-    let mut segments: Vec<String> = Vec::new();
-    let mut current = String::new();
+    // Split on common code identifier boundaries (`_`, `-`, `.`, `/`) and camelCase transitions
+    // strictly by slicing offsets without heap allocations.
+    let mut seg_count = 0usize;
+    let mut valid_words = 0usize;
+    let mut seg_start = 0usize;
     let mut prev_lower = false;
-    for ch in trimmed.chars() {
-        if matches!(ch, '_' | '-' | '.' | '/' | ' ') {
-            if !current.is_empty() {
-                segments.push(std::mem::take(&mut current));
+    let bytes = trimmed.as_bytes();
+    for (idx, &b) in bytes.iter().enumerate() {
+        if matches!(b, b'_' | b'-' | b'.' | b'/' | b' ') {
+            if idx > seg_start {
+                let seg = &trimmed[seg_start..idx];
+                seg_count += 1;
+                if seg.len() >= 4 && english_word_likeness(seg) >= 0.55 {
+                    valid_words += 1;
+                }
             }
+            seg_start = idx + 1;
             prev_lower = false;
             continue;
         }
-        if ch.is_ascii_uppercase() && prev_lower && current.len() >= 2 {
-            segments.push(std::mem::take(&mut current));
+        if b.is_ascii_uppercase() && prev_lower && idx - seg_start >= 2 {
+            let seg = &trimmed[seg_start..idx];
+            seg_count += 1;
+            if seg.len() >= 4 && english_word_likeness(seg) >= 0.55 {
+                valid_words += 1;
+            }
+            seg_start = idx;
         }
-        prev_lower = ch.is_ascii_lowercase();
-        current.push(ch);
+        prev_lower = b.is_ascii_lowercase();
     }
-    if !current.is_empty() {
-        segments.push(current);
+    if bytes.len() > seg_start {
+        let seg = &trimmed[seg_start..];
+        seg_count += 1;
+        if seg.len() >= 4 && english_word_likeness(seg) >= 0.55 {
+            valid_words += 1;
+        }
     }
 
-    if segments.len() >= 2 {
-        let valid_words = segments
-            .iter()
-            .filter(|seg| seg.len() >= 4 && english_word_likeness(seg) >= 0.55)
-            .count();
-        if valid_words * 2 >= segments.len() && valid_words >= 2 {
-            return true;
-        }
+    if seg_count >= 2 && valid_words * 2 >= seg_count && valid_words >= 2 {
+        return true;
     }
 
     // Single long alphabetic camel/lowercase identifier without digits or symbols

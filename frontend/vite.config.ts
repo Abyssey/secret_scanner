@@ -13,12 +13,16 @@ export default defineConfig({
     outDir: "dist",
     emptyOutDir: true,
     cssCodeSplit: false,
-    assetsInlineLimit: 524288,
+    assetsInlineLimit: 0,
     rollupOptions: {
       output: {
         inlineDynamicImports: true,
         entryFileNames: "assets/app.js",
-        assetFileNames: "assets/app.[ext]",
+        assetFileNames: (assetInfo) => {
+          const name = assetInfo.names?.[0] ?? assetInfo.name ?? "";
+          if (name.endsWith(".css")) return "assets/app.css";
+          return "assets/[name][extname]";
+        },
       },
     },
   },

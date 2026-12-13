@@ -187,6 +187,58 @@ fn live_local_web_server_enforces_security_and_masking() {
 
     let cookie_header = format!("audit_sid={token}");
 
+    // 4b. Pre-compressed gzip assets + fallback + offline Pretendard font route enforce auth
+    let (status, _, _) = send_raw_http_bytes(
+        port,
+        &format!(
+            "GET /assets/Pretendard-Regular.subset.woff2 HTTP/1.1\r\n\
+             Host: 127.0.0.1:{port}\r\n\r\n"
+        ),
+    );
+    assert!(
+        status.starts_with("401 "),
+        "expected 401 on unauthenticated font asset, got {status}"
+    );
+
+    let (status, gz_headers, gz_body) = send_raw_http_bytes(
+        port,
+        &format!(
+            "GET /assets/app.js HTTP/1.1\r\n\
+             Host: 127.0.0.1:{port}\r\n\
+             Cookie: {cookie_header}\r\n\
+             Accept-Encoding: gzip, deflate\r\n\r\n"
+        ),
+    );
+    assert!(status.starts_with("200 "), "expected 200 gzipped app.js, got {status}");
+    let gz_hdr_lower = gz_headers.to_ascii_lowercase();
+    assert!(gz_hdr_lower.contains("content-encoding: gzip"));
+    assert!(gz_hdr_lower.contains("vary: accept-encoding"));
+    assert!(gz_body.starts_with(&[0x1f, 0x8b]), "expected gzip magic header on /assets/app.js");
+
+    let (status, plain_headers, plain_body) = send_raw_http_bytes(
+        port,
+        &format!(
+            "GET /assets/app.js HTTP/1.1\r\n\
+             Host: 127.0.0.1:{port}\r\n\
+             Cookie: {cookie_header}\r\n\r\n"
+        ),
+    );
+    assert!(status.starts_with("200 "), "expected 200 plain app.js, got {status}");
+    assert!(!plain_headers.to_ascii_lowercase().contains("content-encoding: gzip"));
+    assert!(plain_body.len() > gz_body.len());
+
+    let (status, font_headers, font_body) = send_raw_http_bytes(
+        port,
+        &format!(
+            "GET /assets/Pretendard-Regular.subset.woff2 HTTP/1.1\r\n\
+             Host: 127.0.0.1:{port}\r\n\
+             Cookie: {cookie_header}\r\n\r\n"
+        ),
+    );
+    assert!(status.starts_with("200 "), "expected 200 font asset, got {status}");
+    assert!(font_headers.to_ascii_lowercase().contains("content-type: font/woff2"));
+    assert!(font_body.starts_with(b"wOF2"), "expected WOFF2 magic bytes");
+
     // 5. Missing X-LSA-Client custom header on /api/* -> 403 even with valid cookie!
     let (status, _, _) = send_raw_http(
         port,
@@ -337,6 +389,15 @@ fn collect_rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
 }
 
 fn send_raw_http(port: u16, raw_req: &str) -> (String, String, String) {
+    let (status, headers, body_bytes) = send_raw_http_bytes(port, raw_req);
+    (
+        status,
+        headers,
+        String::from_utf8_lossy(&body_bytes).into_owned(),
+    )
+}
+
+fn send_raw_http_bytes(port: u16, raw_req: &str) -> (String, String, Vec<u8>) {
     let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("connect local server");
     stream
         .set_read_timeout(Some(Duration::from_secs(5)))
@@ -344,14 +405,21 @@ fn send_raw_http(port: u16, raw_req: &str) -> (String, String, String) {
     stream.write_all(raw_req.as_bytes()).unwrap();
     stream.flush().unwrap();
 
-    let mut resp = String::new();
-    stream.read_to_string(&mut resp).unwrap();
+    let mut resp = Vec::new();
+    stream.read_to_end(&mut resp).unwrap();
 
-    let (head, body) = resp.split_once("\r\n\r\n").unwrap_or((&resp, ""));
-    let (status_line, headers) = head.split_once("\r\n").unwrap_or((head, ""));
+    let split_idx = resp
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n");
+    let (head_bytes, body) = match split_idx {
+        Some(idx) => (&resp[..idx], resp[idx + 4..].to_vec()),
+        None => (resp.as_slice(), Vec::new()),
+    };
+    let head = String::from_utf8_lossy(head_bytes);
+    let (status_line, headers) = head.split_once("\r\n").unwrap_or((&head, ""));
     let status = status_line
         .strip_prefix("HTTP/1.1 ")
         .unwrap_or(status_line)
         .to_string();
-    (status, headers.to_string(), body.to_string())
+    (status, headers.to_string(), body)
 }

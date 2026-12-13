@@ -77,7 +77,7 @@ impl LocalWebServer {
             file_delete_write_compiled: false,
             os_vault_access_compiled: false,
             memory_zeroization: true,
-            direct_dependency_count: 15,
+            direct_dependency_count: 24,
         });
 
         let shutdown = Arc::new(AtomicBool::new(false));

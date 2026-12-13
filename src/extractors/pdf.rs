@@ -1,24 +1,33 @@
 use std::io::Read;
+use std::sync::OnceLock;
 
+use aho_corasick::AhoCorasick;
 use flate2::read::ZlibDecoder;
+use memchr::memmem;
 
-const MAX_PDF_STREAM_BYTES: u64 = 2 * 1024 * 1024;
-const MAX_TOTAL_PDF_TEXT: usize = 4 * 1024 * 1024;
+const MAX_PDF_STREAM_BYTES: u64 = 512 * 1024;
+const MAX_PDF_COMPRESSED_STREAM_BYTES: usize = 256 * 1024;
+const MAX_TOTAL_PDF_TEXT: usize = 512 * 1024;
 const MAX_PDF_FALLBACK_BYTES: usize = 65_536;
 
 pub fn extract_pdf_sections(bytes: &[u8]) -> Vec<(String, String)> {
     let mut collected = String::new();
+    let stream_finder = memmem::Finder::new(b"stream");
+    let endstream_finder = memmem::Finder::new(b"endstream");
+    let flate_finder = memmem::Finder::new(b"/FlateDecode");
+    let mut decompressed = Vec::new();
 
-    // Extract text from uncompressed / FlateDecode PDF streams
+    // Extract text from uncompressed / FlateDecode PDF streams while skipping images/fonts/xref
     let mut pos = 0usize;
     while pos < bytes.len() && collected.len() < MAX_TOTAL_PDF_TEXT {
-        let Some(rel_start) = find_subslice(&bytes[pos..], b"stream") else {
+        let Some(rel_start) = stream_finder.find(&bytes[pos..]) else {
             break;
         };
         let stream_kw = pos + rel_start;
-        let dict_start = stream_kw.saturating_sub(256);
-        let dict_slice = &bytes[dict_start..stream_kw];
-        let is_flate = find_subslice(dict_slice, b"/FlateDecode").is_some();
+        let window_start = stream_kw.saturating_sub(1024);
+        let window = &bytes[window_start..stream_kw];
+        let dict_rel = memmem::rfind(window, b"<<").unwrap_or(0);
+        let dict_slice = &window[dict_rel..];
 
         let mut data_start = stream_kw + b"stream".len();
         if bytes.get(data_start) == Some(&b'\r') {
@@ -31,20 +40,25 @@ pub fn extract_pdf_sections(bytes: &[u8]) -> Vec<(String, String)> {
             continue;
         }
 
-        let Some(rel_end) = find_subslice(&bytes[data_start..], b"endstream") else {
+        let Some(rel_end) = endstream_finder.find(&bytes[data_start..]) else {
             break;
         };
         let data_end = data_start + rel_end;
         let stream_data = &bytes[data_start..data_end];
 
-        if is_flate {
-            let mut dec = ZlibDecoder::new(stream_data).take(MAX_PDF_STREAM_BYTES);
-            let mut decompressed = Vec::new();
-            if dec.read_to_end(&mut decompressed).is_ok() || !decompressed.is_empty() {
-                extract_pdf_text_literals(&decompressed, &mut collected);
+        if !is_non_text_pdf_stream(dict_slice) && stream_data.len() <= MAX_PDF_COMPRESSED_STREAM_BYTES
+        {
+            if flate_finder.find(dict_slice).is_some() {
+                decompressed.clear();
+                let mut dec = ZlibDecoder::new(stream_data).take(MAX_PDF_STREAM_BYTES);
+                if (dec.read_to_end(&mut decompressed).is_ok() || !decompressed.is_empty())
+                    && has_pdf_text_operator(&decompressed)
+                {
+                    extract_pdf_text_literals(&decompressed, &mut collected);
+                }
+            } else if has_pdf_text_operator(stream_data) {
+                extract_pdf_text_literals(stream_data, &mut collected);
             }
-        } else {
-            extract_pdf_text_literals(stream_data, &mut collected);
         }
 
         pos = data_end + b"endstream".len();
@@ -63,8 +77,50 @@ pub fn extract_pdf_sections(bytes: &[u8]) -> Vec<(String, String)> {
     }
 }
 
-fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-    haystack.windows(needle.len()).position(|w| w == needle)
+#[inline]
+fn has_pdf_text_operator(buf: &[u8]) -> bool {
+    memmem::find(buf, b"Tj").is_some()
+        || memmem::find(buf, b"TJ").is_some()
+        || memmem::find(buf, b"BT").is_some()
+}
+
+fn is_non_text_pdf_stream(dict: &[u8]) -> bool {
+    static SKIP_AC: OnceLock<AhoCorasick> = OnceLock::new();
+    let ac = SKIP_AC.get_or_init(|| {
+        AhoCorasick::new([
+            b"/Subtype /Image".as_slice(),
+            b"/Subtype/Image".as_slice(),
+            b"/Width ".as_slice(),
+            b"/Height ".as_slice(),
+            b"/BitsPerComponent".as_slice(),
+            b"/ColorSpace".as_slice(),
+            b"/SMask".as_slice(),
+            b"/ImageMask".as_slice(),
+            b"/DecodeParms".as_slice(),
+            b"/Length1".as_slice(),
+            b"/Length2".as_slice(),
+            b"/Length3".as_slice(),
+            b"/Type1C".as_slice(),
+            b"/CIDFontType0C".as_slice(),
+            b"/OpenType".as_slice(),
+            b"/FontFile".as_slice(),
+            b"/Type /Metadata".as_slice(),
+            b"/Type/Metadata".as_slice(),
+            b"/Subtype /XML".as_slice(),
+            b"/Subtype/XML".as_slice(),
+            b"/Type /ObjStm".as_slice(),
+            b"/Type/ObjStm".as_slice(),
+            b"/Type /XRef".as_slice(),
+            b"/Type/XRef".as_slice(),
+            b"/DCTDecode".as_slice(),
+            b"/JPXDecode".as_slice(),
+            b"/JBIG2Decode".as_slice(),
+            b"/CCITTFaxDecode".as_slice(),
+            b"/ICCProfile".as_slice(),
+        ])
+        .expect("valid PDF non-text marker AhoCorasick")
+    });
+    ac.is_match(dict)
 }
 
 fn extract_pdf_text_literals(stream: &[u8], out: &mut String) {

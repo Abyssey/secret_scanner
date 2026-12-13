@@ -1,24 +1,50 @@
+pub mod email;
 pub mod encrypted;
 pub mod hwp;
 pub mod ole_strings;
 pub mod ooxml;
 pub mod pdf;
+pub mod recycle_bin;
+pub mod sqlite_strings;
+pub mod structured;
 pub mod text;
 pub mod zip_scan;
 
+use std::cell::RefCell;
 use std::collections::HashSet;
-use std::fs::{File, Metadata};
-use std::io::Read;
+use std::fs::File;
+use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
 
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
+use zip::ZipArchive;
 
+use crate::fast_walk::FastFileMeta;
 use crate::model::{FindingCategory, RawFinding};
 use crate::rules::{RuleEngine, check_manual_review_memo};
-use crate::targets::{is_cloud_placeholder_file, is_test_source_file};
+use crate::targets::is_test_source_file;
 
 pub const MAX_TEXT_FILE_BYTES: u64 = 4 * 1024 * 1024;
 pub const MAX_CONTAINER_FILE_BYTES: u64 = 25 * 1024 * 1024;
+pub const MAX_SQLITE_FILE_BYTES: u64 = 16 * 1024 * 1024;
+
+thread_local! {
+    static SCRATCH_BUF: RefCell<Zeroizing<Vec<u8>>> = RefCell::new(Zeroizing::new(Vec::with_capacity(64 * 1024)));
+}
+
+fn with_scratch_read<R>(f: impl FnOnce(&mut Vec<u8>) -> R) -> R {
+    SCRATCH_BUF.with(|cell| {
+        let mut guard = cell.borrow_mut();
+        guard.clear();
+        let res = f(&mut guard);
+        guard.as_mut_slice().zeroize();
+        guard.clear();
+        if guard.capacity() > 1024 * 1024 {
+            guard.shrink_to(64 * 1024);
+        }
+        res
+    })
+}
 
 pub fn file_ext_lower(path: &Path) -> String {
     path.extension()
@@ -27,11 +53,43 @@ pub fn file_ext_lower(path: &Path) -> String {
         .unwrap_or_default()
 }
 
+pub fn is_target_note_sqlite(path: &Path) -> bool {
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(|n| n.to_ascii_lowercase())
+        .unwrap_or_default();
+    if matches!(
+        name.as_str(),
+        "plum.sqlite" | "plum.sqlite-wal" | "notestore.sqlite" | "notestore.sqlite-wal"
+    ) {
+        return true;
+    }
+    let lower = path.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
+    (lower.contains("/microsoft.microsoftstickynotes_")
+        || lower.contains("/joplin/")
+        || lower.contains("/joplin-desktop/")
+        || lower.contains("/smemo/")
+        || lower.contains("/memoit/")
+        || lower.contains("/group.com.apple.notes/"))
+        && (name.ends_with(".sqlite")
+            || name.ends_with(".sqlite3")
+            || name.ends_with(".sqlite-wal")
+            || name.ends_with(".db"))
+}
+
+pub fn is_ide_backup_file(path: &Path) -> bool {
+    let lower = path.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
+    lower.contains("/code/backups/")
+        || lower.contains("/cursor/backups/")
+        || lower.contains("/windsurf/backups/")
+        || (lower.contains("/jetbrains/") && lower.contains("/scratches/"))
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn extract_and_scan_file(
     path: &Path,
-    meta: &Metadata,
-    modified_epoch: Option<u64>,
+    meta: FastFileMeta,
     rules: &RuleEngine,
     include_encrypted: bool,
     custom_keywords: &[String],
@@ -48,217 +106,399 @@ pub fn extract_and_scan_file(
         results.push(name_finding);
     }
 
-    let size_bytes = meta.len();
+    let size_bytes = meta.size_bytes;
     let ext = file_ext_lower(path);
     let header_only_enc_ext = encrypted::is_header_only_encrypted_ext(&ext);
+    let is_zip_or_ooxml = matches!(ext.as_str(), "zip" | "xlsx" | "docx" | "pptx" | "hwpx");
+    let is_note_sqlite = is_target_note_sqlite(path);
 
-    // Pre-open fast skip BEFORE touching disk: avoids thousands of wasted open()/read() syscalls
-    // on binary/media/compiled/lockfile artifacts and dehydrated OneDrive cloud placeholders.
+    // Pre-open fast skip BEFORE touching disk
     if size_bytes == 0
-        || (!header_only_enc_ext && size_bytes > MAX_CONTAINER_FILE_BYTES)
-        || is_cloud_placeholder_file(meta)
+        || (!header_only_enc_ext
+            && !is_zip_or_ooxml
+            && !is_note_sqlite
+            && size_bytes > MAX_CONTAINER_FILE_BYTES)
+        || (is_note_sqlite && size_bytes > MAX_SQLITE_FILE_BYTES * 4)
+        || meta.is_cloud_placeholder
         || should_skip_content_open(path, &ext, include_encrypted)
     {
-        return deduplicate_findings(results);
+        return finalize_findings(path, results);
     }
 
     let Ok(mut file) = File::open(path) else {
-        return deduplicate_findings(results);
+        return finalize_findings(path, results);
     };
 
-    let mut header = Zeroizing::new([0u8; 4096]);
-    let Ok(hdr_len) = file.read(&mut *header) else {
-        return deduplicate_findings(results);
-    };
-    let header_slice = &header[..hdr_len];
-
-    // Header-only encrypted containers (kdbx, 7z, rar, gpg, pgp, age): inspect header (+7z footer seek)
-    // without allocating or reading 25 MB of opaque ciphertext.
-    if header_only_enc_ext || encrypted::is_magic_header_only_encrypted(header_slice) {
-        if include_encrypted
-            && let Some(enc_hit) = encrypted::detect_7z_encrypted_seek(&mut file, header_slice, size_bytes)
-                .or_else(|| encrypted::detect_encrypted(path, header_slice))
-        {
-            results.push(RawFinding {
-                severity: enc_hit.severity,
-                category: FindingCategory::EncryptedFile,
-                rule_id: enc_hit.rule_id,
-                rule_name: enc_hit.rule_name,
-                location: "파일 헤더(암호화됨)".to_string(),
-                masked_match: enc_hit.detail,
-                remediation_hint: "긴급 공지에 따라 암호화된 파일 내부의 비밀번호를 교체하고 해당 파일도 PC에서 삭제하세요.".to_string(),
-            });
+    // 1. Header-only encrypted containers (kdbx, 7z, rar, gpg, pgp, age)
+    if header_only_enc_ext {
+        let mut header = Zeroizing::new([0u8; 4096]);
+        if let Ok(hdr_len) = file.read(&mut *header) {
+            let header_slice = &header[..hdr_len];
+            if include_encrypted
+                && let Some(enc_hit) =
+                    encrypted::detect_7z_encrypted_seek(&mut file, header_slice, size_bytes)
+                        .or_else(|| encrypted::detect_encrypted(path, header_slice))
+            {
+                results.push(RawFinding {
+                    severity: enc_hit.severity,
+                    category: FindingCategory::EncryptedFile,
+                    rule_id: enc_hit.rule_id.to_string(),
+                    rule_name: enc_hit.rule_name.to_string(),
+                    location: "파일 헤더(암호화됨)".to_string(),
+                    masked_match: enc_hit.detail,
+                    remediation_hint: "긴급 공지에 따라 암호화된 파일 내부의 비밀번호를 교체하고 해당 파일도 PC에서 삭제하세요.".to_string(),
+                });
+            }
         }
-        return deduplicate_findings(results);
+        return finalize_findings(path, results);
     }
 
-    // Windows 11 Notepad unsaved tab cache (`TabState/*.bin`)
-    if is_notepad_tabstate_file(path, &ext) {
-        if size_bytes <= MAX_TEXT_FILE_BYTES {
-            let mut bytes = Zeroizing::new(header_slice.to_vec());
-            if size_bytes as usize > hdr_len {
-                let rem = MAX_TEXT_FILE_BYTES.saturating_sub(hdr_len as u64);
-                if file.take(rem).read_to_end(&mut bytes).is_err() {
-                    return deduplicate_findings(results);
+    // 2. Streaming Seek-Based ZIP / OOXML path (handles arbitrarily large archives cleanly)
+    if is_zip_or_ooxml {
+        let mut hdr = [0u8; 512];
+        let Ok(hdr_len) = file.read(&mut hdr) else {
+            return finalize_findings(path, results);
+        };
+        let hdr_slice = &hdr[..hdr_len];
+        if encrypted::is_ole2(hdr_slice) {
+            if size_bytes <= MAX_CONTAINER_FILE_BYTES {
+                let mut bytes = Zeroizing::new(hdr_slice.to_vec());
+                let rem = MAX_CONTAINER_FILE_BYTES.saturating_sub(hdr_len as u64);
+                if file.take(rem).read_to_end(&mut bytes).is_ok()
+                    && let Some(enc_hit) = encrypted::detect_encrypted(path, &bytes)
+                    && include_encrypted
+                {
+                    results.push(RawFinding {
+                        severity: enc_hit.severity,
+                        category: FindingCategory::EncryptedFile,
+                        rule_id: enc_hit.rule_id.to_string(),
+                        rule_name: enc_hit.rule_name.to_string(),
+                        location: "파일 헤더(암호화됨)".to_string(),
+                        masked_match: enc_hit.detail,
+                        remediation_hint: "긴급 공지에 따라 암호화된 파일 내부의 비밀번호를 교체하고 해당 파일도 PC에서 삭제하세요.".to_string(),
+                    });
                 }
             }
-            if let Some(decoded) = text::decode_notepad_tabstate_bytes(&bytes) {
-                let mut hits = rules.scan_text(
-                    path,
-                    Some("메모장 임시탭"),
-                    &decoded,
-                    size_bytes,
-                    include_wide_memo,
+            return finalize_findings(path, results);
+        }
+
+        if (encrypted::is_zip(hdr_slice) || ext == "zip")
+            && file.seek(SeekFrom::Start(0)).is_ok()
+            && let Ok(mut archive) = ZipArchive::new(BufReader::new(file))
+        {
+            if let Some(enc_hit) = encrypted::detect_encrypted_zip_archive(&mut archive, &ext) {
+                if include_encrypted {
+                    results.push(RawFinding {
+                        severity: enc_hit.severity,
+                        category: FindingCategory::EncryptedFile,
+                        rule_id: enc_hit.rule_id.to_string(),
+                        rule_name: enc_hit.rule_name.to_string(),
+                        location: "파일 헤더(암호화됨)".to_string(),
+                        masked_match: enc_hit.detail,
+                        remediation_hint: "긴급 공지에 따라 암호화된 파일 내부의 비밀번호를 교체하고 해당 파일도 PC에서 삭제하세요.".to_string(),
+                    });
+                }
+                return finalize_findings(path, results);
+            }
+
+            if ext == "zip" {
+                let mut hits = zip_scan::scan_zip_archive(
+                    &mut archive,
+                    rules,
+                    include_encrypted,
                     custom_keywords,
+                    include_wide_memo,
                 );
                 results.append(&mut hits);
+            } else {
+                for (label, section_text) in ooxml::extract_ooxml_archive(&mut archive, &ext) {
+                    let sec_zero = Zeroizing::new(section_text);
+                    let mut hits = rules.scan_text_with_options(
+                        path,
+                        Some(&label),
+                        &sec_zero,
+                        size_bytes,
+                        false,
+                        custom_keywords,
+                        include_test_files,
+                    );
+                    results.append(&mut hits);
+                }
             }
         }
-        return deduplicate_findings(results);
+        return finalize_findings(path, results);
     }
 
-    let is_container = encrypted::needs_container_inspection(path, header_slice);
-
-    if !is_container
-        && (size_bytes > MAX_TEXT_FILE_BYTES || text::is_likely_binary_header(header_slice))
-    {
-        return deduplicate_findings(results);
+    // 3. Target SQLite Note DB / WAL (`plum.sqlite`, `plum.sqlite-wal`, `NoteStore.sqlite`)
+    if is_note_sqlite {
+        with_scratch_read(|bytes| {
+            let _ = file.take(MAX_SQLITE_FILE_BYTES).read_to_end(bytes);
+            if sqlite_strings::is_sqlite_header(bytes) || sqlite_strings::is_wal_header(bytes) {
+                for (label, section_text) in sqlite_strings::extract_sqlite_text_sections(path, bytes) {
+                    let sec_zero = Zeroizing::new(section_text);
+                    let mut hits = rules.scan_text_with_options(
+                        path,
+                        Some(&label),
+                        &sec_zero,
+                        size_bytes,
+                        include_wide_memo,
+                        custom_keywords,
+                        include_test_files,
+                    );
+                    results.append(&mut hits);
+                }
+            }
+        });
+        return finalize_findings(path, results);
     }
 
-    let limit = if is_container {
+    // 4. Windows 11 Notepad unsaved tab cache (`TabState/*.bin`)
+    if is_notepad_tabstate_file(path, &ext) {
+        if size_bytes <= MAX_TEXT_FILE_BYTES {
+            with_scratch_read(|bytes| {
+                if file.take(MAX_TEXT_FILE_BYTES).read_to_end(bytes).is_ok()
+                    && let Some(decoded) = text::decode_notepad_tabstate_bytes(bytes)
+                {
+                    let mut hits = rules.scan_text_with_options(
+                        path,
+                        Some("메모장 임시탭"),
+                        &decoded,
+                        size_bytes,
+                        include_wide_memo,
+                        custom_keywords,
+                        include_test_files,
+                    );
+                    results.append(&mut hits);
+                }
+            });
+        }
+        return finalize_findings(path, results);
+    }
+
+    // 5. Standard containers (.hwp, .xls/.doc/.ppt, .pdf, .eml, .msg, .one) and plain text/configs
+    let known_doc_or_mail = matches!(
+        ext.as_str(),
+        "hwp" | "xls" | "doc" | "ppt" | "pdf" | "eml" | "msg" | "one"
+    );
+    let read_limit = if known_doc_or_mail {
         MAX_CONTAINER_FILE_BYTES
     } else {
         MAX_TEXT_FILE_BYTES
     };
-    let mut bytes = Zeroizing::new(header_slice.to_vec());
-    if size_bytes as usize > hdr_len {
-        let rem = limit.saturating_sub(hdr_len as u64);
-        if file.take(rem).read_to_end(&mut bytes).is_err() {
-            return deduplicate_findings(results);
-        }
-    }
 
-    // Encrypted file check (Notice Mandatory Action #2)
-    if let Some(enc_hit) = encrypted::detect_encrypted(path, &bytes) {
-        if include_encrypted {
-            results.push(RawFinding {
-                severity: enc_hit.severity,
-                category: FindingCategory::EncryptedFile,
-                rule_id: enc_hit.rule_id,
-                rule_name: enc_hit.rule_name,
-                location: "파일 헤더(암호화됨)".to_string(),
-                masked_match: enc_hit.detail,
-                remediation_hint: "긴급 공지에 따라 암호화된 파일 내부의 비밀번호를 교체하고 해당 파일도 PC에서 삭제하세요.".to_string(),
-            });
-        }
-        return deduplicate_findings(results);
-    }
-
-    // Dispatch content extraction based on container/file type (all buffers zeroized on drop)
-    if matches!(ext.as_str(), "xlsx" | "docx" | "pptx" | "hwpx") {
-        let sections = ooxml::extract_ooxml_sections(&bytes, &ext);
-        for (label, section_text) in sections {
-            let sec_zero = Zeroizing::new(section_text);
-            let mut hits = rules.scan_text(
-                path,
-                Some(&label),
-                &sec_zero,
-                size_bytes,
-                false,
-                custom_keywords,
-            );
-            results.append(&mut hits);
-        }
-    } else if ext == "hwp" {
-        let sections = hwp::extract_hwp_sections(&bytes);
-        for (label, section_text) in sections {
-            let sec_zero = Zeroizing::new(section_text);
-            let mut hits = rules.scan_text(
-                path,
-                Some(&label),
-                &sec_zero,
-                size_bytes,
-                false,
-                custom_keywords,
-            );
-            results.append(&mut hits);
-        }
-    } else if matches!(ext.as_str(), "xls" | "doc" | "ppt") {
-        let sections = ole_strings::extract_ole_office_sections(&bytes);
-        for (label, section_text) in sections {
-            let sec_zero = Zeroizing::new(section_text);
-            let mut hits = rules.scan_text(
-                path,
-                Some(&label),
-                &sec_zero,
-                size_bytes,
-                false,
-                custom_keywords,
-            );
-            results.append(&mut hits);
-        }
-    } else if ext == "pdf" {
-        let sections = pdf::extract_pdf_sections(&bytes);
-        for (label, section_text) in sections {
-            let sec_zero = Zeroizing::new(section_text);
-            let mut hits = rules.scan_text(
-                path,
-                Some(&label),
-                &sec_zero,
-                size_bytes,
-                false,
-                custom_keywords,
-            );
-            results.append(&mut hits);
-        }
-    } else if ext == "zip" {
-        let mut hits = zip_scan::scan_zip_in_memory(
-            &bytes,
-            rules,
-            include_encrypted,
-            custom_keywords,
-            include_wide_memo,
-        );
-        results.append(&mut hits);
-    } else if let Some(decoded) = text::decode_text_bytes(&bytes) {
-        let scan_body: &str = if ext == "rs" && !include_test_files {
-            strip_rust_cfg_test_block(&decoded)
+    with_scratch_read(|bytes| {
+        if !known_doc_or_mail && size_bytes > MAX_TEXT_FILE_BYTES {
+            let mut hdr = [0u8; 4096];
+            let Ok(n) = file.read(&mut hdr) else {
+                return;
+            };
+            let hdr_slice = &hdr[..n];
+            if !encrypted::needs_container_inspection(path, hdr_slice) {
+                return;
+            }
+            bytes.extend_from_slice(hdr_slice);
+            let rem = MAX_CONTAINER_FILE_BYTES.saturating_sub(n as u64);
+            if file.take(rem).read_to_end(bytes).is_err() {
+                return;
+            }
         } else {
-            &decoded
-        };
-        let mut hits = rules.scan_text(
-            path,
-            None,
-            scan_body,
-            size_bytes,
-            include_wide_memo,
-            custom_keywords,
-        );
-        let has_actionable = !results.is_empty() || !hits.is_empty();
-        results.append(&mut hits);
+            if let Ok(cap) = usize::try_from(size_bytes.min(read_limit)) {
+                bytes.reserve(cap + 1);
+            }
+            if file.take(read_limit).read_to_end(bytes).is_err() {
+                return;
+            }
+        }
 
-        // Layer E: Unlabeled small text memo manual-review bucket (opt-in wide memo mode only)
-        if include_wide_memo
-            && let Some(memo_hit) = check_manual_review_memo(
-                path,
-                size_bytes,
-                modified_epoch,
-                scan_body,
-                has_actionable,
-            )
-        {
-            results.push(memo_hit);
+        if encrypted::is_magic_header_only_encrypted(bytes) {
+            if include_encrypted && let Some(enc_hit) = encrypted::detect_encrypted(path, bytes) {
+                results.push(RawFinding {
+                    severity: enc_hit.severity,
+                    category: FindingCategory::EncryptedFile,
+                    rule_id: enc_hit.rule_id.to_string(),
+                    rule_name: enc_hit.rule_name.to_string(),
+                    location: "파일 헤더(암호화됨)".to_string(),
+                    masked_match: enc_hit.detail,
+                    remediation_hint: "긴급 공지에 따라 암호화된 파일 내부의 비밀번호를 교체하고 해당 파일도 PC에서 삭제하세요.".to_string(),
+                });
+            }
+            return;
+        }
+
+        let is_container = encrypted::needs_container_inspection(path, bytes);
+        if is_container && let Some(enc_hit) = encrypted::detect_encrypted(path, bytes) {
+            if include_encrypted {
+                results.push(RawFinding {
+                    severity: enc_hit.severity,
+                    category: FindingCategory::EncryptedFile,
+                    rule_id: enc_hit.rule_id.to_string(),
+                    rule_name: enc_hit.rule_name.to_string(),
+                    location: "파일 헤더(암호화됨)".to_string(),
+                    masked_match: enc_hit.detail,
+                    remediation_hint: "긴급 공지에 따라 암호화된 파일 내부의 비밀번호를 교체하고 해당 파일도 PC에서 삭제하세요.".to_string(),
+                });
+            }
+            return;
+        }
+
+        if ext == "hwp" {
+            for (label, section_text) in hwp::extract_hwp_sections(bytes) {
+                let sec_zero = Zeroizing::new(section_text);
+                let mut hits = rules.scan_text_with_options(
+                    path,
+                    Some(&label),
+                    &sec_zero,
+                    size_bytes,
+                    false,
+                    custom_keywords,
+                    include_test_files,
+                );
+                results.append(&mut hits);
+            }
+        } else if matches!(ext.as_str(), "xls" | "doc" | "ppt") {
+            for (label, section_text) in ole_strings::extract_ole_office_sections(bytes) {
+                let sec_zero = Zeroizing::new(section_text);
+                let mut hits = rules.scan_text_with_options(
+                    path,
+                    Some(&label),
+                    &sec_zero,
+                    size_bytes,
+                    false,
+                    custom_keywords,
+                    include_test_files,
+                );
+                results.append(&mut hits);
+            }
+        } else if ext == "one" {
+            for (label, section_text) in ole_strings::extract_onenote_sections(bytes) {
+                let sec_zero = Zeroizing::new(section_text);
+                let mut hits = rules.scan_text_with_options(
+                    path,
+                    Some(&label),
+                    &sec_zero,
+                    size_bytes,
+                    include_wide_memo,
+                    custom_keywords,
+                    include_test_files,
+                );
+                results.append(&mut hits);
+            }
+        } else if ext == "eml" {
+            for (label, section_text) in email::extract_eml_sections(bytes) {
+                let sec_zero = Zeroizing::new(section_text);
+                let mut hits = rules.scan_text_with_options(
+                    path,
+                    Some(&label),
+                    &sec_zero,
+                    size_bytes,
+                    include_wide_memo,
+                    custom_keywords,
+                    include_test_files,
+                );
+                results.append(&mut hits);
+            }
+        } else if ext == "msg" {
+            for (label, section_text) in email::extract_msg_sections(bytes) {
+                let sec_zero = Zeroizing::new(section_text);
+                let mut hits = rules.scan_text_with_options(
+                    path,
+                    Some(&label),
+                    &sec_zero,
+                    size_bytes,
+                    include_wide_memo,
+                    custom_keywords,
+                    include_test_files,
+                );
+                results.append(&mut hits);
+            }
+        } else if ext == "pdf" {
+            for (label, section_text) in pdf::extract_pdf_sections(bytes) {
+                let sec_zero = Zeroizing::new(section_text);
+                let mut hits = rules.scan_text_with_options(
+                    path,
+                    Some(&label),
+                    &sec_zero,
+                    size_bytes,
+                    false,
+                    custom_keywords,
+                    include_test_files,
+                );
+                results.append(&mut hits);
+            }
+        } else if !is_container && !text::is_likely_binary_header(bytes) {
+            // Raw-Byte SIMD AhoCorasick Fast-Reject BEFORE NUL/UTF-8 check or decoding
+            if !include_wide_memo
+                && custom_keywords.is_empty()
+                && !bytes.starts_with(&[0xFF, 0xFE])
+                && !bytes.starts_with(&[0xFE, 0xFF])
+                && !rules.prefilter_matches_bytes(bytes)
+                && memchr::memchr(0, bytes).is_none()
+                && (bytes.is_ascii() || std::str::from_utf8(bytes).is_ok())
+            {
+                return;
+            }
+
+            if let Some(decoded) = text::decode_text_bytes(bytes) {
+                let scan_body: &str = if ext == "rs" && !include_test_files {
+                    strip_rust_cfg_test_block(&decoded)
+                } else {
+                    &decoded
+                };
+                let sec_label = is_ide_backup_file(path).then_some("IDE 미저장 백업");
+                let mut hits = rules.scan_text_with_options(
+                    path,
+                    sec_label,
+                    scan_body,
+                    size_bytes,
+                    include_wide_memo,
+                    custom_keywords,
+                    include_test_files,
+                );
+                let has_actionable = !results.is_empty() || !hits.is_empty();
+                results.append(&mut hits);
+
+                if include_wide_memo
+                    && let Some(memo_hit) = check_manual_review_memo(
+                        path,
+                        size_bytes,
+                        meta.modified_epoch,
+                        scan_body,
+                        has_actionable,
+                    )
+                {
+                    results.push(memo_hit);
+                }
+            }
+        }
+    });
+
+    finalize_findings(path, results)
+}
+
+fn finalize_findings(path: &Path, results: Vec<RawFinding>) -> Vec<RawFinding> {
+    let mut deduped = deduplicate_findings(results);
+    if !deduped.is_empty()
+        && recycle_bin::is_recycle_bin_path(path)
+        && let Some(orig) = recycle_bin::parse_recycle_bin_orig_path(path)
+    {
+        for item in &mut deduped {
+            item.location = format!("휴지통(원래 위치: {orig}) · {}", item.location);
         }
     }
-
-    deduplicate_findings(results)
+    deduped
 }
 
 pub fn should_skip_content_open(path: &Path, ext: &str, include_encrypted: bool) -> bool {
+    if recycle_bin::is_recycle_bin_index_file(path) {
+        return true;
+    }
     if is_lockfile_or_generated_artifact(path) {
         return true;
     }
-    if is_notepad_tabstate_file(path, ext) {
+    if is_notepad_tabstate_file(path, ext)
+        || is_target_note_sqlite(path)
+        || is_ide_backup_file(path)
+    {
         return false;
     }
     is_skip_binary_ext(ext) || (!include_encrypted && encrypted::is_header_only_encrypted_ext(ext))
@@ -466,11 +706,11 @@ pub fn is_skip_binary_ext(ext: &str) -> bool {
 }
 
 fn deduplicate_findings(items: Vec<RawFinding>) -> Vec<RawFinding> {
-    let mut seen: HashSet<(&'static str, String, String)> = HashSet::new();
+    let mut seen: HashSet<(String, String, String)> = HashSet::new();
     let mut deduped = Vec::with_capacity(items.len());
     for item in items {
         let key = (
-            item.rule_id,
+            item.rule_id.clone(),
             item.location.clone(),
             item.masked_match.clone(),
         );

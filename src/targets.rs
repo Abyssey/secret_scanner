@@ -240,8 +240,13 @@ fn push_app_config_roots(raw: &mut Vec<PathBuf>) {
             "Bruno",
             "Claude",
             "Cursor/User",
+            "Cursor/Backups",
             "Code/User",
+            "Code/Backups",
             "Windsurf/User",
+            "Windsurf/Backups",
+            "JetBrains",
+            "Joplin",
             "gcloud",
             "gh",
             "GitHub CLI",
@@ -270,6 +275,10 @@ fn push_app_config_roots(raw: &mut Vec<PathBuf>) {
         raw.push(data_local.join("DBeaverData"));
         raw.push(data_local.join("Packages/Microsoft.WindowsTerminal_8wekyb3d8bbwe/LocalState"));
         raw.push(data_local.join("Packages/Microsoft.WindowsNotepad_8wekyb3d8bbwe/LocalState/TabState"));
+        raw.push(data_local.join("Packages/Microsoft.MicrosoftStickyNotes_8wekyb3d8bbwe/LocalState"));
+        raw.push(data_local.join("Microsoft/OneNote"));
+        raw.push(data_local.join("SMemo"));
+        raw.push(data_local.join("MemoIt"));
     }
     if let Some(data_dir) = dirs::data_dir() {
         raw.push(data_dir.join("DBeaverData"));
@@ -289,8 +298,13 @@ fn push_windows_roaming_configs(user_dir: &Path, raw: &mut Vec<PathBuf>) {
         "AppData/Roaming/Bruno",
         "AppData/Roaming/Claude",
         "AppData/Roaming/Cursor/User",
+        "AppData/Roaming/Cursor/Backups",
         "AppData/Roaming/Code/User",
+        "AppData/Roaming/Code/Backups",
         "AppData/Roaming/Windsurf/User",
+        "AppData/Roaming/Windsurf/Backups",
+        "AppData/Roaming/JetBrains",
+        "AppData/Roaming/Joplin",
         "AppData/Roaming/gcloud",
         "AppData/Roaming/GitHub CLI",
         "AppData/Roaming/rclone",
@@ -303,6 +317,8 @@ fn push_windows_roaming_configs(user_dir: &Path, raw: &mut Vec<PathBuf>) {
         "AppData/Roaming/Microsoft/Windows/PowerShell/PSReadLine",
         "AppData/Roaming/WinSCP.ini",
         "AppData/Local/Packages/Microsoft.WindowsNotepad_8wekyb3d8bbwe/LocalState/TabState",
+        "AppData/Local/Packages/Microsoft.MicrosoftStickyNotes_8wekyb3d8bbwe/LocalState",
+        "AppData/Local/Microsoft/OneNote",
         "OpenVPN/config",
     ] {
         raw.push(user_dir.join(sub));
@@ -370,7 +386,13 @@ fn push_config_only_root(user_root: &Path, out: &mut Vec<PathBuf>) {
         ".env.local",
         "OpenVPN/config",
         ".local/share/DBeaverData",
+        ".config/joplin-desktop",
+        ".config/Code/Backups",
+        ".config/Cursor/Backups",
+        ".config/JetBrains",
         "Library/DBeaverData",
+        "Library/Group Containers/group.com.apple.notes",
+        "Library/Containers/com.apple.Stickies/Data/Library/Stickies",
     ] {
         out.push(user_root.join(rel));
     }
@@ -482,8 +504,7 @@ pub fn should_skip_dir(path: &Path) -> bool {
     let lower = name.to_ascii_lowercase();
     if matches!(
         lower.as_str(),
-        "$recycle.bin"
-            | "system volume information"
+        "system volume information"
             | "windows"
             | "windows.old"
             | "recovery"
@@ -642,7 +663,8 @@ pub fn should_skip_dir(path: &Path) -> bool {
     // browser/updater/driver caches, and keep AppData/Local/Temp/<sub..> untouched when a test
     // explicitly sets its scan root inside %TEMP%.
     if let Some((_, after)) = path_lower.split_once("/appdata/local/") {
-        let top = after.split('/').next().unwrap_or("");
+        let mut parts = after.split('/');
+        let top = parts.next().unwrap_or("");
         if !top.is_empty()
             && top != "temp"
             && !matches!(
@@ -671,7 +693,17 @@ pub fn should_skip_dir(path: &Path) -> bool {
                     | "notepad++"
                     | "winscp"
                     | "packages"
+                    | "microsoft"
+                    | "smemo"
+                    | "memoit"
+                    | "joplin"
             )
+        {
+            return true;
+        }
+        if top == "microsoft"
+            && let Some(sub) = parts.next()
+            && sub != "onenote"
         {
             return true;
         }
@@ -718,6 +750,8 @@ pub fn should_skip_dir(path: &Path) -> bool {
                     | "aws"
                     | "azure"
                     | "microsoft"
+                    | "jetbrains"
+                    | "joplin"
             );
             if !allowed_roaming {
                 return true;
@@ -741,19 +775,20 @@ pub fn should_skip_dir(path: &Path) -> bool {
             }
             if matches!(top, "code" | "cursor" | "windsurf")
                 && let Some(sub) = parts.next()
-                && sub != "user"
+                && !matches!(sub, "user" | "backups")
             {
                 return true;
             }
         }
     }
 
-    // Inside AppData/Local/Packages, keep ONLY Windows 11 Notepad TabState and Windows Terminal,
-    // skipping heavy UWP caches inside those two and skipping all other UWP app packages.
+    // Inside AppData/Local/Packages, keep Windows 11 Notepad TabState, Windows Terminal,
+    // and Sticky Notes (`plum.sqlite`), skipping heavy UWP caches and all unrelated UWP apps.
     if let Some((_, after)) = path_lower.split_once("/appdata/local/packages/") {
         let pkg = after.split('/').next().unwrap_or("");
         let is_target_uwp = pkg.starts_with("microsoft.windowsnotepad_")
-            || pkg.starts_with("microsoft.windowsterminal_");
+            || pkg.starts_with("microsoft.windowsterminal_")
+            || pkg.starts_with("microsoft.microsoftstickynotes_");
         if !is_target_uwp {
             return true;
         }
@@ -853,7 +888,6 @@ pub fn should_skip_dir(path: &Path) -> bool {
         || path_lower.ends_with("/go/pkg")
         || path_lower.ends_with("/appdata/local/programs")
         || path_lower.ends_with("/appdata/local/google")
-        || path_lower.ends_with("/appdata/local/microsoft")
         || path_lower.ends_with("/appdata/local/mozilla")
         || path_lower.ends_with("/appdata/local/bravesoftware")
         || path_lower.ends_with("/appdata/local/docker")
@@ -887,6 +921,10 @@ pub fn is_manual_memo_priority_dir(path: &Path) -> bool {
         || lower.contains("/onedrive - ")
         || lower.contains("/tabstate/")
         || lower.contains("/notepad++/backup/")
+        || lower.contains("/microsoft.microsoftstickynotes_")
+        || lower.contains("/microsoft/onenote/")
+        || lower.contains("/backups/")
+        || lower.contains("/scratches/")
         || lower.contains("/바탕 화면/")
         || lower.contains("/문서/")
         || lower.contains("/다운로드/")
@@ -999,7 +1037,11 @@ pub fn document_priority_tier(path: &Path, category: FindingCategory) -> u8 {
             | "rtf"
             | "odt"
             | "ods"
-    ) {
+            | "eml"
+            | "msg"
+            | "one"
+    ) || norm.contains("/microsoft.microsoftstickynotes_")
+        || norm.contains("/backups/") {
         return 2;
     }
 
@@ -1098,9 +1140,9 @@ mod tests {
         assert!(!should_skip_dir(Path::new("/home/user/Downloads/tmp")));
         assert!(!should_skip_dir(Path::new("/home/user/.cargo")));
 
-        // Full-drive OS/recovery vs user directories & UWP Notepad TabState restoration
+        // Full-drive OS/recovery vs user directories, StickyNotes, Backups, OneNote & Recycle Bin
         assert!(should_skip_dir(Path::new("/mnt/c/Recovery")));
-        assert!(should_skip_dir(Path::new("/mnt/d/$Recycle.Bin")));
+        assert!(!should_skip_dir(Path::new("/mnt/d/$Recycle.Bin")));
         assert!(should_skip_dir(Path::new("/mnt/d/System Volume Information")));
         assert!(should_skip_dir(Path::new("/mnt/c/Windows.old")));
         assert!(should_skip_dir(Path::new(
@@ -1111,6 +1153,18 @@ mod tests {
         )));
         assert!(!should_skip_dir(Path::new(
             "/mnt/c/Users/User/AppData/Local/Packages/Microsoft.WindowsNotepad_8wekyb3d8bbwe"
+        )));
+        assert!(!should_skip_dir(Path::new(
+            "/mnt/c/Users/User/AppData/Local/Packages/Microsoft.MicrosoftStickyNotes_8wekyb3d8bbwe/LocalState"
+        )));
+        assert!(!should_skip_dir(Path::new(
+            "/mnt/c/Users/User/AppData/Roaming/Code/Backups"
+        )));
+        assert!(!should_skip_dir(Path::new(
+            "/mnt/c/Users/User/AppData/Local/Microsoft/OneNote/16.0/Backup"
+        )));
+        assert!(should_skip_dir(Path::new(
+            "/mnt/c/Users/User/AppData/Local/Microsoft/Edge"
         )));
         assert!(!should_skip_dir(Path::new(
             "/mnt/c/Users/User/AppData/Local/Packages/Microsoft.WindowsNotepad_8wekyb3d8bbwe/LocalState/TabState"

@@ -30,7 +30,9 @@ echo "[5/7] Cross-compiling Windows x86_64 .exe..."
 WIN_BUILT=0
 if command -v zig >/dev/null 2>&1; then
   rustup target add x86_64-pc-windows-gnullvm >/dev/null 2>&1 || true
-  if CARGO_TARGET_X86_64_PC_WINDOWS_GNULLVM_LINKER="${ROOT_DIR}/scripts/zig-cc-win.sh" \
+  if CC_x86_64_pc_windows_gnullvm="${ROOT_DIR}/scripts/zig-cc-win.sh" \
+     AR_x86_64_pc_windows_gnullvm="${ROOT_DIR}/scripts/zig-ar.sh" \
+     CARGO_TARGET_X86_64_PC_WINDOWS_GNULLVM_LINKER="${ROOT_DIR}/scripts/zig-cc-win.sh" \
      cargo build --release --target x86_64-pc-windows-gnullvm; then
     cp target/x86_64-pc-windows-gnullvm/release/local-secret-audit.exe dist/local-secret-audit.exe
     WIN_BUILT=1

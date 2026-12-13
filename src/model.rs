@@ -62,8 +62,8 @@ impl FindingCategory {
 pub struct RawFinding {
     pub severity: Severity,
     pub category: FindingCategory,
-    pub rule_id: &'static str,
-    pub rule_name: &'static str,
+    pub rule_id: String,
+    pub rule_name: String,
     pub location: String,
     pub masked_match: String,
     pub remediation_hint: String,

@@ -114,6 +114,18 @@ fn carve_printable_strings(data: &[u8]) -> String {
     lines
 }
 
+/// Carves printable UTF-16LE and ASCII/UTF-8 text runs from Microsoft OneNote `.one`
+/// binary section/backup files purely in memory.
+pub fn extract_onenote_sections(bytes: &[u8]) -> Vec<(String, String)> {
+    let slice = &bytes[..bytes.len().min(2 * 1024 * 1024)];
+    let carved = carve_printable_strings(slice);
+    if carved.trim().is_empty() {
+        Vec::new()
+    } else {
+        vec![("OneNote 백업".to_string(), carved)]
+    }
+}
+
 fn is_hangul_char(ch: char) -> bool {
     ('\u{AC00}'..='\u{D7A3}').contains(&ch) || ('\u{3131}'..='\u{318E}').contains(&ch)
 }

@@ -9,7 +9,7 @@
 1. **외부 네트워크 송신 0% (컴파일/기계어 레벨 차단)**
    - `Cargo.toml`에 HTTP 클라이언트(`reqwest`, `ureq`, `hyper` 등), TLS(`rustls`, `openssl`, `native-tls`), 비동기 네트워크 런타임(`tokio`) 크레이트를 단 하나도 포함하지 않습니다.
    - `src/` 전체에서 아웃바운드 소켓(`TcpStream::connect`, `UdpSocket`) 호출이 0건이며, `127.0.0.1:0` 직결 바인딩으로 DNS 조회(`getaddrinfo`) 심볼까지 제거했습니다.
-   - 내장 웹 UI HTML(`src/web/ui.html`)에는 `http://` 또는 `https://` 외부 URL/CDN/폰트 요청이 0건입니다.
+   - 내장 웹 UI 번들(`frontend/dist/{index.html,assets/app.css,assets/app.js}`)에는 `http://` 또는 `https://` 외부 URL/CDN/폰트 요청이 0건입니다.
 
 2. **엄격한 읽기 전용 (Read-Only 100%)**
    - `src/` 전체에서 파일 삭제(`remove_file`, `remove_dir`, `remove_dir_all`) 및 디스크 쓰기(`fs::write`, `File::create`, `OpenOptions`) 호출이 0건입니다.
@@ -34,7 +34,7 @@
 ## 2. 보안팀 직접 검증 명령
 
 ```bash
-# 1) 의존성 트리 확인 (외부 HTTP/TLS/C 바인딩 크레이트 0건)
+# 1) 의존성 트리 확인 (외부 HTTP/TLS/네트워크·DPAPI 크레이트 0건, 정적 오프라인 내장)
 cargo tree --edges normal
 
 # 2) 공급망·읽기전용·마스킹·로컬 서버 보안 테스트 실행

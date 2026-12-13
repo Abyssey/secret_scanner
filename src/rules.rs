@@ -1,14 +1,20 @@
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use aho_corasick::AhoCorasick;
 use regex::Regex;
 
+use crate::ast_filter::AstContextMap;
+use crate::bpe_efficiency::{is_natural_language_token, token_efficiency};
+use crate::extractors::structured::{extract_structured_entries, is_structured_config_ext};
 use crate::filters::{
     has_gitleaks_stopword, is_indirect_reference, is_likely_id_string, is_local_dummy_db_uri,
     is_sequential_string, is_templated_secret,
 };
+use crate::ml_scorer::{AstContext, CandidateFeatures, KeySignal, SurfaceKind, score_candidate};
 use crate::model::{FindingCategory, RawFinding, Severity};
+use crate::rule_pack::RulePack;
 use crate::security::{mask_context_line, mask_context_line_with_spans, mask_secret};
 use crate::targets::is_manual_memo_priority_dir;
 
@@ -18,19 +24,21 @@ const B_VENDOR: u32 = 1 << 2;
 const B_STRUCT: u32 = 1 << 3;
 const B_EN: u32 = 1 << 4;
 const B_KO: u32 = 1 << 5;
+const B_PACK: u32 = 1 << 6;
 
 struct LineHit {
     severity: Severity,
     category: FindingCategory,
-    rule_id: &'static str,
-    rule_name: &'static str,
+    rule_id: String,
+    rule_name: String,
     location_kind: &'static str,
-    remediation_hint: &'static str,
+    remediation_hint: String,
     val_start: usize,
     val_end: usize,
 }
 
 pub struct RuleEngine {
+    pack: RulePack,
     prefilter: AhoCorasick,
     prefilter_masks: Vec<u32>,
     aws_access_key: Regex,
@@ -96,6 +104,10 @@ impl Default for RuleEngine {
 
 impl RuleEngine {
     pub fn new() -> Self {
+        Self::with_rule_pack(RulePack::builtin_default())
+    }
+
+    pub fn with_rule_pack(pack: RulePack) -> Self {
         let keyword_specs: &[(&str, u32)] = &[
             ("akia", B_AWS),
             ("asia", B_AWS),
@@ -179,15 +191,27 @@ impl RuleEngine {
             ("pw", B_KO | B_EN),
             ("p/w", B_KO),
             ("pass", B_EN),
+            ("service_account", B_STRUCT),
+            ("private_key_id", B_STRUCT),
+            ("connectionstring", B_EN),
+            ("connstr", B_EN),
         ];
-        let keywords: Vec<&str> = keyword_specs.iter().map(|(k, _)| *k).collect();
-        let prefilter_masks: Vec<u32> = keyword_specs.iter().map(|(_, m)| *m).collect();
+        let mut kw_map: BTreeMap<String, u32> = BTreeMap::new();
+        for &(k, m) in keyword_specs {
+            *kw_map.entry(k.to_ascii_lowercase()).or_insert(0) |= m;
+        }
+        for kw in pack.all_keywords() {
+            *kw_map.entry(kw).or_insert(0) |= B_PACK;
+        }
+        let keywords: Vec<String> = kw_map.keys().cloned().collect();
+        let prefilter_masks: Vec<u32> = kw_map.values().copied().collect();
         let prefilter = AhoCorasick::builder()
             .ascii_case_insensitive(true)
-            .build(keywords)
+            .build(&keywords)
             .expect("valid prefilter keywords");
 
         Self {
+            pack,
             prefilter,
             prefilter_masks,
             aws_access_key: Regex::new(
@@ -362,6 +386,10 @@ impl RuleEngine {
         }
     }
 
+    pub fn prefilter_matches_bytes(&self, bytes: &[u8]) -> bool {
+        self.prefilter.is_match(bytes)
+    }
+
     /// Stage 1: Attacker-style filename/path classification before reading content.
     pub fn scan_filename(&self, path: &Path) -> Option<RawFinding> {
         let name = path.file_name()?.to_string_lossy();
@@ -384,8 +412,8 @@ impl RuleEngine {
             return Some(RawFinding {
                 severity: Severity::High,
                 category: FindingCategory::CredentialFile,
-                rule_id: "file.env",
-                rule_name: "환경변수 자격증명 파일 (.env)",
+                rule_id: "file.env".to_string(),
+                rule_name: "환경변수 자격증명 파일 (.env)".to_string(),
                 location: "파일명".to_string(),
                 masked_match: name.into_owned(),
                 remediation_hint: "사용 중인 API 키·DB 비밀번호를 폐기/재발급한 뒤 파일 내 민감값을 제거하세요.".to_string(),
@@ -439,8 +467,8 @@ impl RuleEngine {
                 return Some(RawFinding {
                     severity: Severity::High,
                     category: FindingCategory::CredentialFile,
-                    rule_id: "file.credential_config",
-                    rule_name: "CLI·클라우드·DB 자격증명 설정 파일",
+                    rule_id: "file.credential_config".to_string(),
+                    rule_name: "CLI·클라우드·DB 자격증명 설정 파일".to_string(),
                     location: "파일명".to_string(),
                     masked_match: name.into_owned(),
                     remediation_hint: "저장된 액세스 키/토큰/DB 비밀번호를 재발급하고 불필요한 평문 자격증명 파일을 정리하세요.".to_string(),
@@ -466,8 +494,8 @@ impl RuleEngine {
             return Some(RawFinding {
                 severity: Severity::Critical,
                 category: FindingCategory::PrivateKeyCert,
-                rule_id: "file.private_key",
-                rule_name: "SSH 개인키 / 인증서 파일",
+                rule_id: "file.private_key".to_string(),
+                rule_name: "SSH 개인키 / 인증서 파일".to_string(),
                 location: "파일명".to_string(),
                 masked_match: name.into_owned(),
                 remediation_hint: "서버/서비스에 등록된 기존 SSH 키·인증서를 폐기하고 신규 발급 후 교체하세요.".to_string(),
@@ -491,8 +519,8 @@ impl RuleEngine {
             return Some(RawFinding {
                 severity: Severity::Critical,
                 category: FindingCategory::RemoteDbTool,
-                rule_id: "file.remote_db_tool",
-                rule_name: "원격·DB·API 툴 저장 자격증명 파일",
+                rule_id: "file.remote_db_tool".to_string(),
+                rule_name: "원격·DB·API 툴 저장 자격증명 파일".to_string(),
                 location: "파일명".to_string(),
                 masked_match: name.into_owned(),
                 remediation_hint: "Xshell/FileZilla/DBeaver/RDP 등에 저장된 접속 비밀번호를 삭제하고 해당 서버·DB 계정을 즉시 변경하세요.".to_string(),
@@ -559,8 +587,8 @@ impl RuleEngine {
                     return Some(RawFinding {
                         severity: Severity::High,
                         category: FindingCategory::PasswordDocument,
-                        rule_id: "file.password_filename",
-                        rule_name: "비밀번호·계정 정보 의심 파일명",
+                        rule_id: "file.password_filename".to_string(),
+                        rule_name: "비밀번호·계정 정보 의심 파일명".to_string(),
                         location: "파일명".to_string(),
                         masked_match: name.into_owned(),
                         remediation_hint: "파일 내 기록된 비밀번호를 변경한 뒤 보안 공지에 따라 PC에서 영구 삭제하세요.".to_string(),
@@ -581,6 +609,28 @@ impl RuleEngine {
         file_size: u64,
         allow_wide_memo: bool,
         custom_keywords: &[String],
+    ) -> Vec<RawFinding> {
+        self.scan_text_with_options(
+            path,
+            section_label,
+            text,
+            file_size,
+            allow_wide_memo,
+            custom_keywords,
+            true,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn scan_text_with_options(
+        &self,
+        path: &Path,
+        section_label: Option<&str>,
+        text: &str,
+        file_size: u64,
+        allow_wide_memo: bool,
+        custom_keywords: &[String],
+        include_test_files: bool,
     ) -> Vec<RawFinding> {
         let mut findings = Vec::new();
         let ext = path
@@ -612,8 +662,8 @@ impl RuleEngine {
             findings.push(RawFinding {
                 severity: Severity::Critical,
                 category: FindingCategory::CredentialFile,
-                rule_id: "secret.gcp_service_account",
-                rule_name: "GCP 서비스 계정 개인키 JSON",
+                rule_id: "secret.gcp_service_account".to_string(),
+                rule_name: "GCP 서비스 계정 개인키 JSON".to_string(),
                 location: format_location(section_label, None, "JSON 전체"),
                 masked_match: "\"type\": \"service_account\", \"private_key\": \"****\"".to_string(),
                 remediation_hint: "GCP IAM에서 서비스 계정 키를 즉시 폐기/재발급하고 JSON 파일을 삭제하세요.".to_string(),
@@ -653,11 +703,13 @@ impl RuleEngine {
             return findings;
         }
 
-        let lines: Vec<&str> = text.lines().collect();
+        let line_slices = split_lines_with_offsets(text);
+        let lines: Vec<&str> = line_slices.iter().map(|&(l, _)| l).collect();
         let mut matched_lines: Vec<bool> = vec![false; lines.len()];
+        let mut ast_cache: Option<Option<AstContextMap>> = None;
 
         if text_has_prefilter {
-            for (idx, line) in lines.iter().enumerate() {
+            for (idx, &(line, line_byte_offset)) in line_slices.iter().enumerate() {
                 if findings.len() >= 64 {
                     break;
                 }
@@ -684,6 +736,10 @@ impl RuleEngine {
                                     0,
                                     window,
                                     line_no,
+                                    text,
+                                    line_byte_offset + ws,
+                                    &mut ast_cache,
+                                    include_test_files,
                                     section_label,
                                     is_shell_history,
                                     is_remote_tool,
@@ -709,6 +765,10 @@ impl RuleEngine {
                         idx,
                         line,
                         line_no,
+                        text,
+                        line_byte_offset,
+                        &mut ast_cache,
+                        include_test_files,
                         section_label,
                         is_shell_history,
                         is_remote_tool,
@@ -720,6 +780,83 @@ impl RuleEngine {
                         matched_lines[idx] = true;
                     }
                 }
+            }
+        }
+
+        // Structured config AST / key-path pass (JSON, XML/.config, TOML, YAML, INI)
+        if is_structured_config_ext(&ext) && text_has_prefilter && findings.len() < 64 {
+            let surface = surface_kind_for(path, &ext, is_shell_history, is_remote_tool);
+            let mut seen_structured = Vec::new();
+            for entry in extract_structured_entries(&ext, text) {
+                if findings.len() >= 64 {
+                    break;
+                }
+                let line_idx = entry.line_no.saturating_sub(1);
+                if line_idx < matched_lines.len() && matched_lines[line_idx] {
+                    continue;
+                }
+                if !is_structured_secret_key(&entry.leaf_key, &entry.key_path) {
+                    continue;
+                }
+                let val = trim_trailing_punct(entry.value.trim());
+                let leaf_lower = entry.leaf_key.to_ascii_lowercase();
+                let is_conn_str = leaf_lower.contains("connection");
+                let val_lower = val.to_ascii_lowercase();
+                if is_conn_str {
+                    if !(val_lower.contains("password=") || val_lower.contains("pwd=")) {
+                        continue;
+                    }
+                } else if val.contains(char::is_whitespace) {
+                    continue;
+                }
+                if val.chars().count() < 6
+                    || is_placeholder(val)
+                    || is_templated_secret(val)
+                    || is_sequential_string(val)
+                    || is_indirect_reference(val, true, false)
+                    || is_likely_id_string(val)
+                    || has_gitleaks_stopword(val)
+                    || has_ignored_filename_or_domain_suffix(&val_lower)
+                    || is_non_secret_value(val, true)
+                    || is_natural_language_token(val)
+                {
+                    continue;
+                }
+                let ent = shannon_entropy(val);
+                if ent < 2.5 || (!has_mixed_secret_classes(val) && ent < 3.2) {
+                    continue;
+                }
+                let verdict = score_candidate(&CandidateFeatures {
+                    value: val,
+                    shannon_entropy: ent as f32,
+                    bpe_efficiency: token_efficiency(val),
+                    surface,
+                    key_signal: KeySignal::ExplicitSecretKey,
+                    ast_context: AstContext::StructuredCredentialNode,
+                    has_id_anchor: false,
+                    has_service_anchor: false,
+                    was_quoted: true,
+                });
+                if !verdict.is_secret {
+                    continue;
+                }
+                if line_idx < matched_lines.len() {
+                    matched_lines[line_idx] = true;
+                }
+                let dedup_key = format!("{}:{}", entry.line_no, entry.key_path);
+                if seen_structured.contains(&dedup_key) {
+                    continue;
+                }
+                seen_structured.push(dedup_key);
+                findings.push(RawFinding {
+                    severity: Severity::High,
+                    category: FindingCategory::CredentialFile,
+                    rule_id: "secret.structured_config".to_string(),
+                    rule_name: "구조화 설정 파일 자격증명 노드".to_string(),
+                    location: format_location(section_label, Some(entry.line_no), &entry.key_path),
+                    masked_match: format!("{} = {}", entry.key_path, mask_secret(val)),
+                    remediation_hint: "설정 파일(JSON/XML/TOML/YAML/INI)에 평문 저장된 자격증명을 제거하고 시크릿 값을 교체하세요.".to_string(),
+                });
             }
         }
 
@@ -807,6 +944,10 @@ impl RuleEngine {
         idx: usize,
         line: &str,
         line_no: usize,
+        full_text: &str,
+        line_byte_offset: usize,
+        ast_cache: &mut Option<Option<AstContextMap>>,
+        include_test_files: bool,
         section_label: Option<&str>,
         is_shell_history: bool,
         is_remote_tool: bool,
@@ -835,10 +976,10 @@ impl RuleEngine {
                     hits.push(LineHit {
                         severity: Severity::Critical,
                         category: base_cat,
-                        rule_id: "secret.aws_access_key",
-                        rule_name: "AWS Access Key ID",
+                        rule_id: "secret.aws_access_key".to_string(),
+                        rule_name: "AWS Access Key ID".to_string(),
                         location_kind: "텍스트",
-                        remediation_hint: "AWS IAM에서 해당 Access Key를 즉시 비활성화/폐기하고 신규 발급하세요.",
+                        remediation_hint: "AWS IAM에서 해당 Access Key를 즉시 비활성화/폐기하고 신규 발급하세요.".to_string(),
                         val_start: m.start(),
                         val_end: m.end(),
                     });
@@ -858,10 +999,10 @@ impl RuleEngine {
                         hits.push(LineHit {
                             severity: Severity::Critical,
                             category: base_cat,
-                            rule_id: "secret.aws_secret_key",
-                            rule_name: "AWS Secret Access Key",
+                            rule_id: "secret.aws_secret_key".to_string(),
+                            rule_name: "AWS Secret Access Key".to_string(),
                             location_kind: "텍스트",
-                            remediation_hint: "AWS IAM Secret Access Key를 즉시 폐기하고 파일에서 제거하세요.",
+                            remediation_hint: "AWS IAM Secret Access Key를 즉시 폐기하고 파일에서 제거하세요.".to_string(),
                             val_start: m.start(),
                             val_end: m.end(),
                         });
@@ -879,10 +1020,10 @@ impl RuleEngine {
                     hits.push(LineHit {
                         severity: Severity::Critical,
                         category: base_cat,
-                        rule_id: "secret.github_token",
-                        rule_name: "GitHub Access Token (CRC32 검증됨)",
+                        rule_id: "secret.github_token".to_string(),
+                        rule_name: "GitHub Access Token (CRC32 검증됨)".to_string(),
                         location_kind: "텍스트",
-                        remediation_hint: "GitHub Developer Settings에서 해당 토큰을 즉시 Revoke하고 재발급하세요.",
+                        remediation_hint: "GitHub Developer Settings에서 해당 토큰을 즉시 Revoke하고 재발급하세요.".to_string(),
                         val_start: m.start(),
                         val_end: m.end(),
                     });
@@ -901,10 +1042,10 @@ impl RuleEngine {
                     hits.push(LineHit {
                         severity: Severity::Critical,
                         category: FindingCategory::CredentialFile,
-                        rule_id: "secret.npm_auth_token",
-                        rule_name: "NPM 레지스트리 인증 토큰 (.npmrc)",
+                        rule_id: "secret.npm_auth_token".to_string(),
+                        rule_name: "NPM 레지스트리 인증 토큰 (.npmrc)".to_string(),
                         location_kind: "설정",
-                        remediation_hint: "npm 계정에서 해당 Access Token을 즉시 폐기하고 .npmrc의 평문 토큰을 제거하세요.",
+                        remediation_hint: "npm 계정에서 해당 Access Token을 즉시 폐기하고 .npmrc의 평문 토큰을 제거하세요.".to_string(),
                         val_start: m.start(),
                         val_end: m.end(),
                     });
@@ -963,10 +1104,10 @@ impl RuleEngine {
                         hits.push(LineHit {
                             severity: Severity::Critical,
                             category: base_cat,
-                            rule_id,
-                            rule_name,
+                            rule_id: rule_id.to_string(),
+                            rule_name: rule_name.to_string(),
                             location_kind: "텍스트",
-                            remediation_hint: "해당 API 키·토큰을 공급자 콘솔에서 즉시 폐기(Revoke)하고 신규 발급한 뒤 파일에서 삭제하세요.",
+                            remediation_hint: "해당 API 키·토큰을 공급자 콘솔에서 즉시 폐기(Revoke)하고 신규 발급한 뒤 파일에서 삭제하세요.".to_string(),
                             val_start: m.start(),
                             val_end: m.end(),
                         });
@@ -985,10 +1126,10 @@ impl RuleEngine {
                     hits.push(LineHit {
                         severity: Severity::High,
                         category: base_cat,
-                        rule_id: "secret.discord_webhook",
-                        rule_name: "Discord Webhook 시크릿 URL",
+                        rule_id: "secret.discord_webhook".to_string(),
+                        rule_name: "Discord Webhook 시크릿 URL".to_string(),
                         location_kind: "텍스트",
-                        remediation_hint: "노출된 웹훅 URL을 재생성하거나 폐기하고 파일에서 제거하세요.",
+                        remediation_hint: "노출된 웹훅 URL을 재생성하거나 폐기하고 파일에서 제거하세요.".to_string(),
                         val_start: m.start(),
                         val_end: m.end(),
                     });
@@ -1003,10 +1144,10 @@ impl RuleEngine {
                 hits.push(LineHit {
                     severity: Severity::Critical,
                     category: FindingCategory::PrivateKeyCert,
-                    rule_id: "secret.wireguard_private_key",
-                    rule_name: "WireGuard VPN 개인키",
+                    rule_id: "secret.wireguard_private_key".to_string(),
+                    rule_name: "WireGuard VPN 개인키".to_string(),
                     location_kind: "설정",
-                    remediation_hint: "노출된 WireGuard 개인키를 폐기하고 새 키 쌍으로 재발급하세요.",
+                    remediation_hint: "노출된 WireGuard 개인키를 폐기하고 새 키 쌍으로 재발급하세요.".to_string(),
                     val_start: m.start(),
                     val_end: m.end(),
                 });
@@ -1023,10 +1164,10 @@ impl RuleEngine {
                 hits.push(LineHit {
                     severity: Severity::Critical,
                     category: FindingCategory::PrivateKeyCert,
-                    rule_id: "secret.private_key_block",
-                    rule_name: "개인키 블록 (PEM/PuTTY)",
+                    rule_id: "secret.private_key_block".to_string(),
+                    rule_name: "개인키 블록 (PEM/PuTTY)".to_string(),
                     location_kind: "텍스트",
-                    remediation_hint: "해당 개인키를 교체하고 평문으로 노출된 키 파일을 정리하세요.",
+                    remediation_hint: "해당 개인키를 교체하고 평문으로 노출된 키 파일을 정리하세요.".to_string(),
                     val_start: m.start(),
                     val_end: m.end(),
                 });
@@ -1046,10 +1187,10 @@ impl RuleEngine {
                         hits.push(LineHit {
                             severity: Severity::Critical,
                             category: base_cat,
-                            rule_id: "secret.azure_account_key",
-                            rule_name: "Azure Storage AccountKey",
+                            rule_id: "secret.azure_account_key".to_string(),
+                            rule_name: "Azure Storage AccountKey".to_string(),
                             location_kind: "텍스트",
-                            remediation_hint: "Azure Portal에서 스토리지 액세스 키를 재발급(Rotate)하고 파일에서 삭제하세요.",
+                            remediation_hint: "Azure Portal에서 스토리지 액세스 키를 재발급(Rotate)하고 파일에서 삭제하세요.".to_string(),
                             val_start: m.start(),
                             val_end: m.end(),
                         });
@@ -1080,10 +1221,10 @@ impl RuleEngine {
                             hits.push(LineHit {
                                 severity: Severity::Critical,
                                 category: base_cat,
-                                rule_id: "secret.db_connection_uri",
-                                rule_name: "DB/서비스 접속 문자열 내 비밀번호",
+                                rule_id: "secret.db_connection_uri".to_string(),
+                                rule_name: "DB/서비스 접속 문자열 내 비밀번호".to_string(),
                                 location_kind: "텍스트",
-                                remediation_hint: "연결 문자열에 포함된 계정 비밀번호를 즉시 변경하고 설정 파일을 정리하세요.",
+                                remediation_hint: "연결 문자열에 포함된 계정 비밀번호를 즉시 변경하고 설정 파일을 정리하세요.".to_string(),
                                 val_start: pw_start,
                                 val_end: pw_end,
                             });
@@ -1104,10 +1245,10 @@ impl RuleEngine {
                             hits.push(LineHit {
                                 severity: Severity::Critical,
                                 category: base_cat,
-                                rule_id: "secret.http_basic_auth_url",
-                                rule_name: "Git/HTTP URL 내 포함된 토큰·비밀번호",
+                                rule_id: "secret.http_basic_auth_url".to_string(),
+                                rule_name: "Git/HTTP URL 내 포함된 토큰·비밀번호".to_string(),
                                 location_kind: "URL",
-                                remediation_hint: ".git/config 또는 스크립트 URL에 박힌 토큰·비밀번호를 폐기하고 Credential Manager 방식으로 전환하세요.",
+                                remediation_hint: ".git/config 또는 스크립트 URL에 박힌 토큰·비밀번호를 폐기하고 Credential Manager 방식으로 전환하세요.".to_string(),
                                 val_start: pw_start,
                                 val_end: pw_end,
                             });
@@ -1124,10 +1265,10 @@ impl RuleEngine {
                     hits.push(LineHit {
                         severity: Severity::Critical,
                         category: FindingCategory::RemoteDbTool,
-                        rule_id: "tool.filezilla_pass",
-                        rule_name: "FileZilla 저장 비밀번호",
+                        rule_id: "tool.filezilla_pass".to_string(),
+                        rule_name: "FileZilla 저장 비밀번호".to_string(),
                         location_kind: "XML",
-                        remediation_hint: "FileZilla 사이트 관리자 저장 비밀번호를 제거하고 원격 FTP/SFTP 계정을 변경하세요.",
+                        remediation_hint: "FileZilla 사이트 관리자 저장 비밀번호를 제거하고 원격 FTP/SFTP 계정을 변경하세요.".to_string(),
                         val_start: m.start(),
                         val_end: m.end(),
                     });
@@ -1146,10 +1287,10 @@ impl RuleEngine {
                 hits.push(LineHit {
                     severity: Severity::Critical,
                     category: FindingCategory::RemoteDbTool,
-                    rule_id: "tool.remote_saved_password",
-                    rule_name: "원격 접속 툴 저장 비밀번호",
+                    rule_id: "tool.remote_saved_password".to_string(),
+                    rule_name: "원격 접속 툴 저장 비밀번호".to_string(),
                     location_kind: "설정",
-                    remediation_hint: "Xshell/WinSCP 세션에 저장된 비밀번호를 지우고 원격 서버 계정 비밀번호를 변경하세요.",
+                    remediation_hint: "Xshell/WinSCP 세션에 저장된 비밀번호를 지우고 원격 서버 계정 비밀번호를 변경하세요.".to_string(),
                     val_start: m.start(),
                     val_end: m.end(),
                 });
@@ -1165,10 +1306,10 @@ impl RuleEngine {
                         hits.push(LineHit {
                             severity: Severity::High,
                             category: FindingCategory::CredentialFile,
-                            rule_id: "secret.ai_cli_session_token",
-                            rule_name: "AI CLI 로컬 로그인 세션 토큰 (실제 평문 자격증명)",
+                            rule_id: "secret.ai_cli_session_token".to_string(),
+                            rule_name: "AI CLI 로컬 로그인 세션 토큰 (실제 평문 자격증명)".to_string(),
                             location_kind: "인증 파일",
-                            remediation_hint: "실제 로그인된 AI CLI 세션 토큰(JWT/OAuth)이 평문으로 저장된 파일입니다. 해당 도구 사용 중이라면 정상 생성 파일이나, 유출 우려 시 로그아웃·재로그인(토큰 갱신) 후 불필요한 PC에서는 삭제하세요.",
+                            remediation_hint: "실제 로그인된 AI CLI 세션 토큰(JWT/OAuth)이 평문으로 저장된 파일입니다. 해당 도구 사용 중이라면 정상 생성 파일이나, 유출 우려 시 로그아웃·재로그인(토큰 갱신) 후 불필요한 PC에서는 삭제하세요.".to_string(),
                             val_start: m.start(),
                             val_end: m.end(),
                         });
@@ -1176,14 +1317,85 @@ impl RuleEngine {
                         hits.push(LineHit {
                             severity: Severity::High,
                             category: base_cat,
-                            rule_id: "secret.jwt_token",
-                            rule_name: "JWT 인증 토큰",
+                            rule_id: "secret.jwt_token".to_string(),
+                            rule_name: "JWT 인증 토큰".to_string(),
                             location_kind: "텍스트",
-                            remediation_hint: "장기 유효 JWT 토큰이거나 서명키 노출 우려가 있다면 세션을 만료하고 파일에서 제거하세요.",
+                            remediation_hint: "장기 유효 JWT 토큰이거나 서명키 노출 우려가 있다면 세션을 만료하고 파일에서 제거하세요.".to_string(),
                             val_start: m.start(),
                             val_end: m.end(),
                         });
                     }
+                }
+            }
+        }
+
+        // Declarative TOML rule pack (builtin_default + `--rules <TOML>`) runs BEFORE generic English assignment
+        if (mask & B_PACK) != 0 && !self.pack.rules.is_empty() {
+            let line_lower = line.to_ascii_lowercase();
+            for rule in &self.pack.rules {
+                if !rule.keywords.is_empty()
+                    && !rule.keywords.iter().any(|kw| line_lower.contains(kw.as_str()))
+                {
+                    continue;
+                }
+                for cap in rule.regex.captures_iter(line) {
+                    let Some(m) = cap.get(rule.group).or_else(|| cap.get(0)) else {
+                        continue;
+                    };
+                    let (val, val_start, val_end) =
+                        trim_match_with_offsets(line, m.start(), m.end());
+                    if val.is_empty() || overlaps_any(&hits, val_start, val_end) {
+                        continue;
+                    }
+                    if is_placeholder(val)
+                        || has_gitleaks_stopword(val)
+                        || is_templated_secret(val)
+                        || is_sequential_string(val)
+                    {
+                        continue;
+                    }
+                    if let Some(min_ent) = rule.require_entropy
+                        && (shannon_entropy(val) as f32) < min_ent
+                    {
+                        continue;
+                    }
+                    if let Some(max_bpe) = rule.bpe_max_efficiency
+                        && token_efficiency(val) > max_bpe
+                    {
+                        continue;
+                    }
+                    let ast_ctx = classify_ast_context(
+                        ext,
+                        section_label,
+                        full_text,
+                        line_byte_offset,
+                        val_start,
+                        val_end,
+                        include_test_files,
+                        ast_cache,
+                    );
+                    if !include_test_files && ast_ctx == AstContext::TestScope {
+                        continue;
+                    }
+                    if rule.require_entropy.is_some()
+                        && matches!(ast_ctx, AstContext::Comment | AstContext::NonLiteralCode)
+                    {
+                        continue;
+                    }
+                    hits.push(LineHit {
+                        severity: rule.severity,
+                        category: if is_shell_history {
+                            FindingCategory::ShellHistory
+                        } else {
+                            rule.category
+                        },
+                        rule_id: rule.id.clone(),
+                        rule_name: rule.name.clone(),
+                        location_kind: "텍스트",
+                        remediation_hint: rule.remediation.clone(),
+                        val_start,
+                        val_end,
+                    });
                 }
             }
         }
@@ -1255,7 +1467,9 @@ impl RuleEngine {
                 let ent_ok = if is_bare_ambiguous {
                     shannon_entropy(val) >= 2.9 && has_mixed_secret_classes(val)
                 } else if is_code {
-                    (was_quoted && shannon_entropy(val) >= 2.8 && has_mixed_secret_classes(val))
+                    ((was_quoted || matches!(ext, "sh" | "bash" | "zsh"))
+                        && shannon_entropy(val) >= 2.8
+                        && has_mixed_secret_classes(val))
                         || shannon_entropy(val) >= 3.5
                 } else {
                     (shannon_entropy(val) >= 2.6 && has_mixed_secret_classes(val))
@@ -1272,6 +1486,47 @@ impl RuleEngine {
                     && !has_ignored_filename_or_domain_suffix(&val_lower)
                     && ent_ok
                 {
+                    let ast_ctx = classify_ast_context(
+                        ext,
+                        section_label,
+                        full_text,
+                        line_byte_offset,
+                        val_start,
+                        val_end,
+                        include_test_files,
+                        ast_cache,
+                    );
+                    if matches!(ast_ctx, AstContext::Comment | AstContext::NonLiteralCode)
+                        || (!include_test_files && ast_ctx == AstContext::TestScope)
+                    {
+                        continue;
+                    }
+                    if (is_code || is_bare_ambiguous)
+                        && (is_natural_language_token(val)
+                            || !score_candidate(&CandidateFeatures {
+                                value: val,
+                                shannon_entropy: shannon_entropy(val) as f32,
+                                bpe_efficiency: token_efficiency(val),
+                                surface: surface_kind_for(
+                                    path,
+                                    ext,
+                                    is_shell_history,
+                                    is_remote_tool,
+                                ),
+                                key_signal: if is_bare_ambiguous {
+                                    KeySignal::AmbiguousKey
+                                } else {
+                                    KeySignal::ExplicitSecretKey
+                                },
+                                ast_context: ast_ctx,
+                                has_id_anchor: false,
+                                has_service_anchor: false,
+                                was_quoted,
+                            })
+                            .is_secret)
+                    {
+                        continue;
+                    }
                     hits.push(LineHit {
                         severity: Severity::High,
                         category: if is_shell_history {
@@ -1281,10 +1536,10 @@ impl RuleEngine {
                         } else {
                             FindingCategory::SecretPattern
                         },
-                        rule_id: "secret.generic_en_password",
-                        rule_name: "비밀번호·API 키 할당 패턴 (영문)",
+                        rule_id: "secret.generic_en_password".to_string(),
+                        rule_name: "비밀번호·API 키 할당 패턴 (영문)".to_string(),
                         location_kind: "텍스트",
-                        remediation_hint: "실제 비밀번호·키가 맞다면 즉시 새 비밀번호로 변경한 뒤 파일을 삭제하세요.",
+                        remediation_hint: "실제 비밀번호·키가 맞다면 즉시 새 비밀번호로 변경한 뒤 파일을 삭제하세요.".to_string(),
                         val_start,
                         val_end,
                     });
@@ -1336,10 +1591,10 @@ impl RuleEngine {
                             } else {
                                 FindingCategory::PasswordDocument
                             },
-                            rule_id: "secret.generic_ko_password",
-                            rule_name: "비밀번호 기재 패턴 (한글·명시적 할당)",
+                            rule_id: "secret.generic_ko_password".to_string(),
+                            rule_name: "비밀번호 기재 패턴 (한글·명시적 할당)".to_string(),
                             location_kind: "텍스트",
-                            remediation_hint: "문서에 기록된 비밀번호를 즉시 신규 비밀번호로 교체하고 PC에서 파일을 삭제하세요.",
+                            remediation_hint: "문서에 기록된 비밀번호를 즉시 신규 비밀번호로 교체하고 PC에서 파일을 삭제하세요.".to_string(),
                             val_start,
                             val_end,
                         });
@@ -1396,10 +1651,10 @@ impl RuleEngine {
                         } else {
                             FindingCategory::PasswordDocument
                         },
-                        rule_id: "secret.generic_ko_password",
-                        rule_name: "비밀번호 기재 패턴 (한글·명시적 할당)",
+                        rule_id: "secret.generic_ko_password".to_string(),
+                        rule_name: "비밀번호 기재 패턴 (한글·명시적 할당)".to_string(),
                         location_kind: "텍스트",
-                        remediation_hint: "문서에 기록된 비밀번호를 즉시 신규 비밀번호로 교체하고 PC에서 파일을 삭제하세요.",
+                        remediation_hint: "문서에 기록된 비밀번호를 즉시 신규 비밀번호로 교체하고 PC에서 파일을 삭제하세요.".to_string(),
                         val_start,
                         val_end,
                     });
@@ -1423,7 +1678,7 @@ impl RuleEngine {
                         h.val_end,
                         &all_spans,
                     ),
-                    remediation_hint: h.remediation_hint.to_string(),
+                    remediation_hint: h.remediation_hint,
                 });
             }
         }
@@ -1507,8 +1762,8 @@ impl RuleEngine {
                             out.push(RawFinding {
                                 severity: Severity::High,
                                 category: FindingCategory::PasswordDocument,
-                                rule_id: "doc.tabular_password_header",
-                                rule_name: "표 형식 계정·비밀번호 목록 감지",
+                                rule_id: "doc.tabular_password_header".to_string(),
+                                rule_name: "표 형식 계정·비밀번호 목록 감지".to_string(),
                                 location: format_location(
                                     section_label,
                                     Some(idx + 1),
@@ -1548,8 +1803,8 @@ impl RuleEngine {
                             out.push(RawFinding {
                                 severity: Severity::High,
                                 category: FindingCategory::PasswordDocument,
-                                rule_id: "doc.tabular_password_header",
-                                rule_name: "표 형식 계정·비밀번호 목록 감지",
+                                rule_id: "doc.tabular_password_header".to_string(),
+                                rule_name: "표 형식 계정·비밀번호 목록 감지".to_string(),
                                 location: format_location(
                                     section_label,
                                     Some(idx + 1),
@@ -1656,8 +1911,8 @@ impl RuleEngine {
                     out.push(RawFinding {
                         severity: Severity::High,
                         category: FindingCategory::PasswordDocument,
-                        rule_id: "doc.explicit_id_pw_pair",
-                        rule_name: "계정(ID)·비밀번호(PW) 쌍 기재",
+                        rule_id: "doc.explicit_id_pw_pair".to_string(),
+                        rule_name: "계정(ID)·비밀번호(PW) 쌍 기재".to_string(),
                         location: format_location(section_label, Some(pw_idx + 1), "메모 본문"),
                         masked_match: mask_context_line(lines[pw_idx], pw_start, pw_end),
                         remediation_hint: "메모·문서에 계정(ID)과 비밀번호(PW)가 함께 기록되어 있습니다. 실제 계정 비밀번호를 변경한 뒤 PC에서 파일을 삭제하세요.".to_string(),
@@ -1746,8 +2001,8 @@ impl RuleEngine {
                     out.push(RawFinding {
                         severity: Severity::Medium,
                         category: FindingCategory::PasswordDocument,
-                        rule_id: "memo.custom_keyword_credential",
-                        rule_name: "사용자 지정 키워드 인접 비밀번호 추정",
+                        rule_id: "memo.custom_keyword_credential".to_string(),
+                        rule_name: "사용자 지정 키워드 인접 비밀번호 추정".to_string(),
                         location: format_location(section_label, Some(ci + 1), "메모 본문"),
                         masked_match: mask_context_line(lines[ci], start, end),
                         remediation_hint: "입력한 사내 시스템/계정 키워드 주변에서 비밀번호 형태 문자열이 발견되었습니다. 실제 비밀번호라면 변경 후 삭제하세요.".to_string(),
@@ -1778,8 +2033,8 @@ impl RuleEngine {
                 out.push(RawFinding {
                     severity: Severity::Medium,
                     category: FindingCategory::PasswordDocument,
-                    rule_id: "memo.adjacent_credential",
-                    rule_name: "메모 내 서비스·계정 인접 비밀번호 추정",
+                    rule_id: "memo.adjacent_credential".to_string(),
+                    rule_name: "메모 내 서비스·계정 인접 비밀번호 추정".to_string(),
                     location: format_location(section_label, Some(ci + 1), "메모 본문"),
                     masked_match: mask_context_line(lines[ci], start, end),
                     remediation_hint: "서비스명·IP·이메일·계정 주변에 비밀번호 형태 문자열이 발견되었습니다. 실제 비밀번호라면 교체 후 삭제하세요.".to_string(),
@@ -1793,8 +2048,8 @@ impl RuleEngine {
                 out.push(RawFinding {
                     severity: Severity::Medium,
                     category: FindingCategory::PasswordDocument,
-                    rule_id: "memo.delimited_id_password",
-                    rule_name: "단서 없는 아이디/비밀번호 쌍 추정 패턴",
+                    rule_id: "memo.delimited_id_password".to_string(),
+                    rule_name: "단서 없는 아이디/비밀번호 쌍 추정 패턴".to_string(),
                     location: format_location(section_label, Some(idx + 1), "메모 본문"),
                     masked_match: mask_context_line(lines[idx], start, end),
                     remediation_hint: "키워드 없이 `아이디 / 비밀번호` 형태로 기록된 항목으로 추정됩니다. 확인 후 비밀번호 변경 및 파일 삭제를 권장합니다.".to_string(),
@@ -1810,8 +2065,8 @@ impl RuleEngine {
                 out.push(RawFinding {
                     severity: Severity::Medium,
                     category: FindingCategory::PasswordDocument,
-                    rule_id: "memo.standalone_password_line",
-                    rule_name: "단서 없는 소형 메모 내 단독 비밀번호 형태 문자열",
+                    rule_id: "memo.standalone_password_line".to_string(),
+                    rule_name: "단서 없는 소형 메모 내 단독 비밀번호 형태 문자열".to_string(),
                     location: format_location(section_label, Some(idx + 1), "메모 본문"),
                     masked_match: mask_secret(tok),
                     remediation_hint: "제목·키워드 없이 비밀번호 규칙(영문·숫자·특수문자 조합)에 부합하는 단독 문자열이 발견되었습니다. 비밀번호 메모라면 교체 후 삭제하세요.".to_string(),
@@ -2325,6 +2580,198 @@ impl RuleEngine {
     }
 }
 
+fn split_lines_with_offsets(text: &str) -> Vec<(&str, usize)> {
+    let mut out = Vec::new();
+    let mut offset = 0usize;
+    for chunk in text.split_inclusive('\n') {
+        let no_lf = chunk.strip_suffix('\n').unwrap_or(chunk);
+        let line = no_lf.strip_suffix('\r').unwrap_or(no_lf);
+        out.push((line, offset));
+        offset += chunk.len();
+    }
+    if out.is_empty() && !text.is_empty() {
+        out.push((text, 0));
+    }
+    out
+}
+
+fn surface_kind_for(
+    path: &Path,
+    ext: &str,
+    is_shell_history: bool,
+    is_remote_tool: bool,
+) -> SurfaceKind {
+    if is_shell_history {
+        return SurfaceKind::ShellHistory;
+    }
+    if is_remote_tool {
+        return SurfaceKind::RemoteTool;
+    }
+    let name_lower = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(|n| n.to_ascii_lowercase())
+        .unwrap_or_default();
+    if name_lower == ".env"
+        || name_lower.starts_with(".env.")
+        || matches!(ext, "env" | "ini" | "conf" | "cfg" | "toml")
+    {
+        return SurfaceKind::EnvOrConfig;
+    }
+    if is_structured_config_ext(ext) {
+        return SurfaceKind::StructuredNode;
+    }
+    let path_lower = path.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
+    if path_lower.contains("stickynotes")
+        || path_lower.contains("onenote")
+        || path_lower.contains("/backups/")
+    {
+        return SurfaceKind::MemoApp;
+    }
+    if is_source_code_ext(ext) {
+        return SurfaceKind::SourceCode;
+    }
+    if matches!(ext, "txt" | "md" | "csv" | "tsv" | "rtf" | "eml" | "msg" | "hwp" | "hwpx" | "pdf")
+        || ext.is_empty()
+    {
+        return SurfaceKind::UserDocument;
+    }
+    SurfaceKind::Unknown
+}
+
+#[allow(clippy::too_many_arguments)]
+fn classify_ast_context(
+    ext: &str,
+    section_label: Option<&str>,
+    text: &str,
+    line_byte_offset: usize,
+    val_start: usize,
+    val_end: usize,
+    include_test_files: bool,
+    ast_cache: &mut Option<Option<AstContextMap>>,
+) -> AstContext {
+    if section_label.is_some() || !is_source_code_ext(ext) || !AstContextMap::supports_ext(ext) {
+        return if is_source_code_ext(ext) {
+            AstContext::Assignment
+        } else {
+            AstContext::PlainText
+        };
+    }
+    let parsed = ast_cache.get_or_insert_with(|| AstContextMap::parse_if_supported(ext, text));
+    match parsed {
+        Some(map) => map.classify_span(
+            text,
+            line_byte_offset.saturating_add(val_start),
+            line_byte_offset.saturating_add(val_end),
+            include_test_files,
+        ),
+        None => AstContext::Assignment,
+    }
+}
+
+fn is_structured_secret_key(leaf_key: &str, key_path: &str) -> bool {
+    let leaf_lower = leaf_key.to_ascii_lowercase();
+    let path_lower = key_path.to_ascii_lowercase();
+    if is_non_secret_en_key(&leaf_lower)
+        || leaf_lower.contains("public")
+        || path_lower.contains("publickey")
+        || path_lower.contains(".i18n.")
+        || path_lower.contains(".locale")
+        || path_lower.contains("translations.")
+        || path_lower.ends_with(".description")
+        || path_lower.ends_with(".title")
+        || path_lower.ends_with(".placeholder")
+    {
+        return false;
+    }
+    if matches!(
+        leaf_lower.as_str(),
+        "password"
+            | "passwd"
+            | "pwd"
+            | "passphrase"
+            | "secret"
+            | "secretkey"
+            | "secret_key"
+            | "clientsecret"
+            | "client_secret"
+            | "appsecret"
+            | "app_secret"
+            | "jwtsecret"
+            | "jwt_secret"
+            | "apikey"
+            | "api_key"
+            | "accesskey"
+            | "access_key"
+            | "privatekey"
+            | "private_key"
+            | "masterkey"
+            | "master_key"
+            | "encryptionkey"
+            | "encryption_key"
+            | "signingkey"
+            | "signing_key"
+            | "authkey"
+            | "auth_key"
+            | "authtoken"
+            | "auth_token"
+            | "accesstoken"
+            | "access_token"
+            | "refreshtoken"
+            | "refresh_token"
+            | "apitoken"
+            | "api_token"
+            | "bottoken"
+            | "bot_token"
+            | "bearertoken"
+            | "bearer_token"
+            | "connectionstring"
+            | "connection_string"
+            | "connstr"
+            | "비밀번호"
+            | "패스워드"
+            | "비번"
+            | "암호"
+            | "인증키"
+            | "접속키"
+            | "시크릿"
+    ) {
+        return true;
+    }
+    leaf_key.ends_with("Pass")
+        || [
+            "_password",
+            "password",
+            "_passwd",
+            "_pwd",
+            "pwd",
+            "_pass",
+            "passphrase",
+            "_secret",
+            "secretkey",
+            "secret_key",
+            "_api_key",
+            "apikey",
+            "_access_key",
+            "accesskey",
+            "_private_key",
+            "privatekey",
+            "_auth_token",
+            "authtoken",
+            "_access_token",
+            "accesstoken",
+            "_refresh_token",
+            "refreshtoken",
+            "_client_secret",
+            "clientsecret",
+            "비밀번호",
+            "패스워드",
+            "비번",
+        ]
+        .iter()
+        .any(|suf| leaf_lower.ends_with(suf))
+}
+
 /// Layer E: Safety-net ManualReviewMemo (`Info`) for remaining contextless small memos,
 /// surfacing metadata-only risk signals without ever exposing raw file content.
 pub fn check_manual_review_memo(
@@ -2461,8 +2908,8 @@ pub fn check_manual_review_memo(
         return Some(RawFinding {
             severity: Severity::Info,
             category: FindingCategory::ManualReviewMemo,
-            rule_id: "memo.manual_review",
-            rule_name: "단서 없는 소형 메모 파일 (직접 확인 권장)",
+            rule_id: "memo.manual_review".to_string(),
+            rule_name: "단서 없는 소형 메모 파일 (직접 확인 권장)".to_string(),
             location: "소형 텍스트 파일".to_string(),
             masked_match: format!(
                 "단서 없는 소형 메모 ({}줄 · {size_bytes}B){signal_desc} — 평문 비밀번호 기재 여부 직접 확인 권장",

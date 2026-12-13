@@ -176,11 +176,11 @@ fn is_kdbx(b: &[u8]) -> bool {
     b.starts_with(&[0x03, 0xD9, 0xA2, 0x9A])
 }
 
-fn is_ole2(b: &[u8]) -> bool {
+pub fn is_ole2(b: &[u8]) -> bool {
     b.starts_with(&[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1])
 }
 
-fn is_zip(b: &[u8]) -> bool {
+pub fn is_zip(b: &[u8]) -> bool {
     b.starts_with(&[0x50, 0x4B, 0x03, 0x04]) || b.starts_with(&[0x50, 0x4B, 0x05, 0x06])
 }
 
@@ -309,6 +309,13 @@ fn biff_has_filepass(data: &[u8]) -> bool {
 
 fn detect_encrypted_zip(bytes: &[u8], ext: &str) -> Option<EncryptedHit> {
     let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).ok()?;
+    detect_encrypted_zip_archive(&mut archive, ext)
+}
+
+pub fn detect_encrypted_zip_archive<R: Read + Seek>(
+    archive: &mut zip::ZipArchive<R>,
+    ext: &str,
+) -> Option<EncryptedHit> {
     let limit = archive.len().min(MAX_ZIP_ENTRIES);
 
     let mut manifest_encrypted = false;

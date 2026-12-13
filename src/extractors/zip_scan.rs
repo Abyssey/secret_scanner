@@ -1,4 +1,4 @@
-use std::io::{Cursor, Read};
+use std::io::{Cursor, Read, Seek};
 use std::path::Path;
 
 use zeroize::Zeroizing;
@@ -21,9 +21,41 @@ pub fn scan_zip_in_memory(
     custom_keywords: &[String],
     include_wide_memo: bool,
 ) -> Vec<RawFinding> {
-    let Ok(mut archive) = ZipArchive::new(Cursor::new(bytes)) else {
+    scan_zip_reader(
+        Cursor::new(bytes),
+        rules,
+        include_encrypted,
+        custom_keywords,
+        include_wide_memo,
+    )
+}
+
+pub fn scan_zip_reader<R: Read + Seek>(
+    reader: R,
+    rules: &RuleEngine,
+    include_encrypted: bool,
+    custom_keywords: &[String],
+    include_wide_memo: bool,
+) -> Vec<RawFinding> {
+    let Ok(mut archive) = ZipArchive::new(reader) else {
         return Vec::new();
     };
+    scan_zip_archive(
+        &mut archive,
+        rules,
+        include_encrypted,
+        custom_keywords,
+        include_wide_memo,
+    )
+}
+
+pub fn scan_zip_archive<R: Read + Seek>(
+    archive: &mut ZipArchive<R>,
+    rules: &RuleEngine,
+    include_encrypted: bool,
+    custom_keywords: &[String],
+    include_wide_memo: bool,
+) -> Vec<RawFinding> {
 
     let mut findings = Vec::new();
     let mut cumulative_bytes: usize = 0;
@@ -91,8 +123,8 @@ pub fn scan_zip_in_memory(
                 findings.push(RawFinding {
                     severity: enc_hit.severity,
                     category: FindingCategory::EncryptedFile,
-                    rule_id: enc_hit.rule_id,
-                    rule_name: enc_hit.rule_name,
+                    rule_id: enc_hit.rule_id.to_string(),
+                    rule_name: enc_hit.rule_name.to_string(),
                     location: format!("ZIP 내부 암호화 파일: {entry_name}"),
                     masked_match: enc_hit.detail,
                     remediation_hint: "긴급 공지에 따라 압축 내부의 암호화된 파일 비밀번호를 교체하고 정리하세요.".to_string(),

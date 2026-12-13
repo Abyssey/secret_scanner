@@ -1,12 +1,18 @@
 use std::fs;
 use std::io::{Cursor, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use cfb::CompoundFile;
 use flate2::Compression;
 use flate2::write::ZlibEncoder;
+use local_secret_audit::bpe_efficiency::{is_natural_language_token, token_efficiency};
+use local_secret_audit::extractors::email::extract_msg_sections;
+use local_secret_audit::fast_walk::walk_roots_parallel;
 use local_secret_audit::model::{FindingCategory, ScanPreset, ScanRequest, ScanStatus, Severity};
-use local_secret_audit::rules::base62_encode_6;
+use local_secret_audit::rule_pack::RulePack;
+use local_secret_audit::rules::{RuleEngine, base62_encode_6};
 use local_secret_audit::scanner::ScannerEngine;
 use local_secret_audit::targets::resolve_targets;
 use zip::ZipWriter;
@@ -1432,4 +1438,472 @@ fn detects_desktop_id_pw_pair_and_short_ko_memos_in_default_mode() {
     assert!(snap.findings.iter().any(|f| f.file_name == "사내비번.txt"));
     assert!(!snap.findings.iter().any(|f| f.file_name == "예시계정.txt"));
     assert!(!snap.findings.iter().any(|f| f.file_name == "매뉴얼.txt"));
+}
+
+fn encode_sqlite_varint(mut v: u64) -> Vec<u8> {
+    if v <= 0x7F {
+        return vec![v as u8];
+    }
+    let mut out = Vec::new();
+    let mut started = false;
+    for shift in (0..9).rev() {
+        let chunk = ((v >> (shift * 7)) & 0x7F) as u8;
+        if chunk != 0 || started || shift == 0 {
+            started = true;
+            if shift > 0 {
+                out.push(chunk | 0x80);
+            } else {
+                out.push(chunk);
+            }
+        }
+    }
+    v &= u64::MAX;
+    let _ = v;
+    out
+}
+
+fn build_sqlite_leaf_page(page_size: usize, hdr_off: usize, text: &str) -> Vec<u8> {
+    let mut page = vec![0u8; page_size];
+    if hdr_off == 100 {
+        page[..16].copy_from_slice(b"SQLite format 3\0");
+        let ps_u16: u16 = if page_size == 65_536 { 1 } else { page_size as u16 };
+        page[16..18].copy_from_slice(&ps_u16.to_be_bytes());
+    }
+    page[hdr_off] = 0x0D; // leaf table B-tree page
+    page[hdr_off + 3..hdr_off + 5].copy_from_slice(&1u16.to_be_bytes());
+
+    let stype = 13u64 + (text.len() as u64) * 2;
+    let mut rec_hdr_body = encode_sqlite_varint(stype);
+    let hdr_len = 1 + rec_hdr_body.len();
+    let mut record = vec![hdr_len as u8];
+    record.append(&mut rec_hdr_body);
+    record.extend_from_slice(text.as_bytes());
+
+    let mut cell = encode_sqlite_varint(record.len() as u64);
+    cell.push(1); // rowid = 1
+    cell.extend_from_slice(&record);
+
+    let cell_off = page_size - cell.len();
+    page[hdr_off + 8..hdr_off + 10].copy_from_slice(&(cell_off as u16).to_be_bytes());
+    page[cell_off..cell_off + cell.len()].copy_from_slice(&cell);
+    page
+}
+
+#[test]
+fn fast_walk_walks_parallel_and_prunes_skipped_directories() {
+    let dir = TempDir::new("fastwalk");
+    fs::create_dir_all(dir.path.join("sub")).unwrap();
+    fs::create_dir_all(dir.path.join("node_modules")).unwrap();
+    fs::write(dir.path.join("top.txt"), "hello").unwrap();
+    fs::write(dir.path.join("sub").join("memo.txt"), "world").unwrap();
+    fs::write(dir.path.join("node_modules").join("ignored.js"), "x").unwrap();
+
+    let collected = Mutex::new(Vec::new());
+    walk_roots_parallel(std::slice::from_ref(&dir.path), &|| false, &|path, meta| {
+        collected.lock().unwrap().push((
+            path.file_name().unwrap().to_string_lossy().into_owned(),
+            meta.size_bytes,
+        ));
+    });
+
+    let mut items = collected.into_inner().unwrap();
+    items.sort();
+    assert_eq!(
+        items,
+        vec![("memo.txt".to_string(), 5), ("top.txt".to_string(), 5)]
+    );
+}
+
+#[test]
+fn scans_outlook_msg_cfb_and_eml_emails_end_to_end() {
+    let dir = TempDir::new("email_containers");
+
+    let mut msg_buf = Cursor::new(Vec::new());
+    {
+        let mut comp = CompoundFile::create(&mut msg_buf).unwrap();
+        let subj: Vec<u8> = "계정 안내".encode_utf16().flat_map(u16::to_le_bytes).collect();
+        let body: Vec<u8> = "초기 비번: MsgPass2026!"
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        comp.create_stream("/__substg1.0_0037001F")
+            .unwrap()
+            .write_all(&subj)
+            .unwrap();
+        comp.create_stream("/__substg1.0_1000001F")
+            .unwrap()
+            .write_all(&body)
+            .unwrap();
+        comp.flush().unwrap();
+    }
+    let unit_secs = extract_msg_sections(msg_buf.get_ref());
+    assert_eq!(unit_secs.len(), 1);
+    assert!(unit_secs[0].1.contains("초기 비번: MsgPass2026!"));
+
+    fs::write(dir.path.join("account_notice.msg"), msg_buf.get_ref()).unwrap();
+
+    // Base64 of `id : admin\npw : mailPass99!` -> `aWQgOiBhZG1pbgpwdyA6IG1haWxQYXNzOTkh`
+    let eml = concat!(
+        "From: it@corp.local\r\n",
+        "Subject: =?UTF-8?B?W+qzteyngF0g6rOE7KCVIOyViOuCtA==?=\r\n",
+        "Content-Type: multipart/mixed; boundary=\"B123\"\r\n\r\n",
+        "--B123\r\n",
+        "Content-Type: text/plain; charset=\"utf-8\"\r\n",
+        "Content-Transfer-Encoding: base64\r\n\r\n",
+        "aWQgOiBhZG1pbgpwdyA6IG1haWxQYXNzOTkh\r\n",
+        "--B123--\r\n"
+    );
+    fs::write(dir.path.join("credentials_notice.eml"), eml).unwrap();
+
+    let scanner = ScannerEngine::new();
+    let snap = scanner.run_blocking_scan(ScanRequest {
+        preset: ScanPreset::CustomPaths,
+        custom_paths: vec![dir.path.to_string_lossy().into_owned()],
+        include_encrypted: true,
+        custom_keywords: vec![],
+        include_test_files: false,
+        include_wide_memo: false,
+    });
+
+    let msg_hit = snap
+        .findings
+        .iter()
+        .find(|f| f.file_name == "account_notice.msg")
+        .expect("Outlook .msg password must be detected");
+    assert!(msg_hit.location.contains("Outlook(.msg)"));
+    assert!(!msg_hit.masked_match.contains("MsgPass2026!"));
+
+    let eml_hit = snap
+        .findings
+        .iter()
+        .find(|f| f.file_name == "credentials_notice.eml")
+        .expect(".eml base64 password must be detected");
+    assert!(!eml_hit.masked_match.contains("mailPass99!"));
+}
+
+#[test]
+fn scans_sticky_notes_sqlite_db_and_wal_in_memory() {
+    let dir = TempDir::new("sticky_notes_db");
+    let state_dir = dir
+        .path
+        .join("Packages")
+        .join("Microsoft.MicrosoftStickyNotes_8wekyb3d8bbwe")
+        .join("LocalState");
+    fs::create_dir_all(&state_dir).unwrap();
+
+    let db_page = build_sqlite_leaf_page(
+        4096,
+        100,
+        "\\id=1234abcd id : admin\n\\id=efgh5678 pw : sticky99",
+    );
+    fs::write(state_dir.join("plum.sqlite"), &db_page).unwrap();
+
+    let wal_page = build_sqlite_leaf_page(4096, 0, "비번 : walLive4829");
+    let mut wal = vec![0u8; 32 + 24 + 4096];
+    wal[0..4].copy_from_slice(&0x377F_0682u32.to_be_bytes());
+    wal[8..12].copy_from_slice(&4096u32.to_be_bytes());
+    wal[32..36].copy_from_slice(&2u32.to_be_bytes());
+    wal[32 + 24..].copy_from_slice(&wal_page);
+    fs::write(state_dir.join("plum.sqlite-wal"), &wal).unwrap();
+
+    let scanner = ScannerEngine::new();
+    let snap = scanner.run_blocking_scan(ScanRequest {
+        preset: ScanPreset::CustomPaths,
+        custom_paths: vec![dir.path.to_string_lossy().into_owned()],
+        include_encrypted: true,
+        custom_keywords: vec![],
+        include_test_files: false,
+        include_wide_memo: false,
+    });
+
+    let db_hit = snap
+        .findings
+        .iter()
+        .find(|f| f.file_name == "plum.sqlite")
+        .expect("plum.sqlite Sticky Notes password must be detected");
+    assert!(db_hit.location.contains("Sticky Notes DB"));
+    assert!(!db_hit.masked_match.contains("sticky99"));
+
+    let wal_hit = snap
+        .findings
+        .iter()
+        .find(|f| f.file_name == "plum.sqlite-wal")
+        .expect("plum.sqlite-wal Sticky Notes password must be detected");
+    assert!(wal_hit.location.contains("Sticky Notes(WAL)"));
+    assert!(!wal_hit.masked_match.contains("walLive4829"));
+}
+
+#[test]
+fn scans_ide_backups_onenote_sections_and_recycle_bin_payloads() {
+    let dir = TempDir::new("stealth_surfaces");
+
+    // 1. Cursor IDE unsaved draft
+    let cursor_backup = dir
+        .path
+        .join("Roaming")
+        .join("Cursor")
+        .join("Backups")
+        .join("17000001");
+    fs::create_dir_all(&cursor_backup).unwrap();
+    fs::write(
+        cursor_backup.join("untitled-1"),
+        "id : devops\npw : CursorDraft!99\n",
+    )
+    .unwrap();
+
+    // 2. Microsoft OneNote binary section (.one) with UTF-16LE embedded note
+    let mut one_bytes = vec![0xE4, 0x52, 0x5C, 0x7B, 0x8C, 0xD8, 0xA7, 0x4D];
+    let one_utf16: Vec<u8> = "비번 : OneNotePass!2026"
+        .encode_utf16()
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    one_bytes.extend_from_slice(&one_utf16);
+    fs::write(dir.path.join("개인노트.one"), &one_bytes).unwrap();
+
+    // 3. Windows $Recycle.Bin ($I v2 metadata + $R deleted payload; $I itself must be skipped)
+    let recycle = dir.path.join("$Recycle.Bin").join("S-1-5-21-1001");
+    fs::create_dir_all(&recycle).unwrap();
+    let orig = r"C:\Users\User\Desktop\삭제된비번.txt";
+    let utf16: Vec<u16> = orig.encode_utf16().chain(std::iter::once(0)).collect();
+    let mut meta_i = vec![0u8; 28 + utf16.len() * 2];
+    meta_i[0..8].copy_from_slice(&2u64.to_le_bytes());
+    meta_i[24..28].copy_from_slice(&(utf16.len() as u32).to_le_bytes());
+    for (idx, u) in utf16.iter().enumerate() {
+        meta_i[28 + idx * 2..28 + idx * 2 + 2].copy_from_slice(&u.to_le_bytes());
+    }
+    fs::write(recycle.join("$IABC123.txt"), &meta_i).unwrap();
+    fs::write(
+        recycle.join("$RABC123.txt"),
+        "비밀번호 : DeletedPass#2026\n",
+    )
+    .unwrap();
+
+    let scanner = ScannerEngine::new();
+    let snap = scanner.run_blocking_scan(ScanRequest {
+        preset: ScanPreset::CustomPaths,
+        custom_paths: vec![dir.path.to_string_lossy().into_owned()],
+        include_encrypted: true,
+        custom_keywords: vec![],
+        include_test_files: false,
+        include_wide_memo: false,
+    });
+
+    let cursor_hit = snap
+        .findings
+        .iter()
+        .find(|f| f.file_name == "untitled-1")
+        .expect("Cursor backup draft must be scanned");
+    assert!(cursor_hit.location.contains("IDE 미저장 백업"));
+    assert!(!cursor_hit.masked_match.contains("CursorDraft!99"));
+
+    let one_hit = snap
+        .findings
+        .iter()
+        .find(|f| f.file_name == "개인노트.one")
+        .expect("OneNote .one section must be carved and scanned");
+    assert!(one_hit.location.contains("OneNote 백업"));
+    assert!(!one_hit.masked_match.contains("OneNotePass!2026"));
+
+    let recycle_hit = snap
+        .findings
+        .iter()
+        .find(|f| f.file_name == "$RABC123.txt")
+        .expect("$Recycle.Bin $R payload must be scanned");
+    assert!(
+        recycle_hit.location.contains("삭제된비번.txt"),
+        "expected resolved original path in location, got {}",
+        recycle_hit.location
+    );
+    assert!(!recycle_hit.masked_match.contains("DeletedPass#2026"));
+    assert!(!snap.findings.iter().any(|f| f.file_name == "$IABC123.txt"));
+}
+
+#[test]
+fn tree_sitter_cst_filters_comments_types_calls_and_test_scopes() {
+    let dir = TempDir::new("treesitter_cst");
+
+    let ts_src = r#"
+// const API_KEY = "CommentSecret12345!";
+type Props = { password: MyPasswordType };
+const envPass = process.env.DB_PASSWORD;
+const uiLabel = { token: "authentication_required_header" };
+const realSecret = { api_key: "ProdTsSecret!2026" };
+describe("auth", () => {
+    const mockKey = { api_key: "UnitMockSecret!9988" };
+});
+"#;
+    fs::write(dir.path.join("service.ts"), ts_src).unwrap();
+
+    let py_src = concat!(
+        "# db_password = \"PyCommentSecret!99\"\n",
+        "cfg = {'api_key': creds.api_key}\n",
+        "DB_PASSWORD = \"PyRealSecret!2026\"\n",
+        "def test_auth():\n",
+        "    api_key = \"PyTestScopeSecret!99\"\n",
+    );
+    fs::write(dir.path.join("worker.py"), py_src).unwrap();
+
+    let sh_src = concat!(
+        "# API_TOKEN=\"BashComment!99\"\n",
+        "DB_PASS=$ENV_DB_PASS\n",
+        "PROD_SECRET=BashProdPass!2026\n",
+    );
+    fs::write(dir.path.join("deploy.sh"), sh_src).unwrap();
+
+    let scanner = ScannerEngine::new();
+    let snap = scanner.run_blocking_scan(ScanRequest {
+        preset: ScanPreset::CustomPaths,
+        custom_paths: vec![dir.path.to_string_lossy().into_owned()],
+        include_encrypted: false,
+        custom_keywords: vec![],
+        include_test_files: false,
+        include_wide_memo: false,
+    });
+
+    let ts_hits: Vec<_> = snap.findings.iter().filter(|f| f.file_name == "service.ts").collect();
+    assert_eq!(ts_hits.len(), 1, "expected only realSecret in service.ts: {ts_hits:#?}");
+    assert!(ts_hits[0].location.starts_with("6행"));
+
+    let py_hits: Vec<_> = snap.findings.iter().filter(|f| f.file_name == "worker.py").collect();
+    assert_eq!(py_hits.len(), 1, "expected only DB_PASSWORD in worker.py: {py_hits:#?}");
+    assert!(py_hits[0].location.starts_with("3행"));
+
+    let sh_hits: Vec<_> = snap.findings.iter().filter(|f| f.file_name == "deploy.sh").collect();
+    assert_eq!(sh_hits.len(), 1, "expected only PROD_SECRET in deploy.sh: {sh_hits:#?}");
+    assert!(sh_hits[0].location.starts_with("3행"));
+}
+
+#[test]
+fn structured_config_skips_dotnet_public_key_and_catches_xml_appsettings() {
+    let dir = TempDir::new("structured_configs");
+
+    let benign_dotnet = r#"
+<configuration>
+  <runtime>
+    <assemblyBinding>
+      <dependentAssembly>
+        <assemblyIdentity name="System.Text.Json" publicKeyToken="cc7b13ffcd2ddd51" culture="neutral" />
+      </dependentAssembly>
+    </assemblyBinding>
+  </runtime>
+  <map Token="System.Core" PublicKey="b77a5c561934e089" />
+</configuration>
+"#;
+    fs::write(dir.path.join("SafeApp.config"), benign_dotnet).unwrap();
+
+    let leaky_xml = r#"
+<configuration>
+  <appSettings>
+    <add key="AppName" value="LocalPortal" />
+    <add key="DbPassword" value="ProdXmlPass!2026" />
+  </appSettings>
+</configuration>
+"#;
+    fs::write(dir.path.join("Web.config"), leaky_xml).unwrap();
+
+    let leaky_json = r#"
+{
+  "service": {
+    "description": "internal gateway",
+    "DbPass": "NestedJsonPass#2026"
+  }
+}
+"#;
+    fs::write(dir.path.join("config.json"), leaky_json).unwrap();
+
+    let scanner = ScannerEngine::new();
+    let snap = scanner.run_blocking_scan(ScanRequest {
+        preset: ScanPreset::CustomPaths,
+        custom_paths: vec![dir.path.to_string_lossy().into_owned()],
+        include_encrypted: false,
+        custom_keywords: vec![],
+        include_test_files: false,
+        include_wide_memo: false,
+    });
+
+    assert!(
+        !snap.findings.iter().any(|f| f.file_name == "SafeApp.config"),
+        ".NET assembly PublicKeyToken config must have zero FPs: {:#?}",
+        snap.findings
+    );
+
+    let xml_hit = snap
+        .findings
+        .iter()
+        .find(|f| f.file_name == "Web.config")
+        .expect("XML <add key=\"DbPassword\" value=.../> must be caught");
+    assert_eq!(xml_hit.rule_id, "secret.structured_config");
+    assert!(!xml_hit.masked_match.contains("ProdXmlPass!2026"));
+
+    assert!(
+        snap.findings.iter().any(|f| f.file_name == "config.json"),
+        "Nested JSON secret must be detected"
+    );
+}
+
+#[test]
+fn bpe_ml_scorer_precision_and_custom_toml_rule_pack_end_to_end() {
+    assert!(is_natural_language_token("user_authentication_session_manager"));
+    assert!(token_efficiency("user_authentication_session_manager") >= 3.6);
+    assert!(!is_natural_language_token("xK9mP2qR7vL4zB8nW3cT5yH"));
+
+    let dir = TempDir::new("custom_rule_pack");
+    let pack_path = dir.path.join("corp_rules.toml");
+    fs::write(
+        &pack_path,
+        r#"
+[[rules]]
+id = "custom.corp_sso"
+name = "사내 SSO 커스텀 토큰"
+category = "secret_pattern"
+severity = "critical"
+keywords = ["corpsso_"]
+regex = '\b(corpsso_[A-Za-z0-9]{16,})\b'
+group = 1
+bpe_max_efficiency = 3.2
+remediation = "사내 SSO 토큰을 즉시 재발급하세요."
+"#,
+    )
+    .unwrap();
+
+    let target_dir = TempDir::new("custom_rule_targets");
+    let custom_token = format!("{}{}", "corpsso_", "XyZ9876543210AbCdEf");
+    fs::write(
+        target_dir.path.join("deploy.env"),
+        format!("CORP_TOKEN={custom_token}\n"),
+    )
+    .unwrap();
+
+    // Built-in rule pack check using Doppler token format (dynamically assembled)
+    let doppler_tok = format!("{}{}", "dp.st.", "prod_AbCdEfGhIjKlMnOpQrStUvWxYz012345");
+    fs::write(
+        target_dir.path.join("doppler.env"),
+        format!("DOPPLER_TOKEN={doppler_tok}\n"),
+    )
+    .unwrap();
+
+    let pack = RulePack::builtin_default().merge(RulePack::from_file(&pack_path).unwrap());
+    let scanner = ScannerEngine::with_rules(RuleEngine::with_rule_pack(pack));
+    let snap = scanner.run_blocking_scan(ScanRequest {
+        preset: ScanPreset::CustomPaths,
+        custom_paths: vec![target_dir.path.to_string_lossy().into_owned()],
+        include_encrypted: false,
+        custom_keywords: vec![],
+        include_test_files: false,
+        include_wide_memo: false,
+    });
+
+    let custom_hit = snap
+        .findings
+        .iter()
+        .find(|f| f.rule_id == "custom.corp_sso")
+        .expect("Custom TOML rule pack hit must be detected");
+    assert!(!custom_hit.masked_match.contains(&custom_token));
+
+    let doppler_hit = snap
+        .findings
+        .iter()
+        .find(|f| f.rule_id == "pack.doppler_token")
+        .expect("Built-in rule pack Doppler token must be detected");
+    assert!(!doppler_hit.masked_match.contains(&doppler_tok));
 }

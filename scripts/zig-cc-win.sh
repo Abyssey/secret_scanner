@@ -12,8 +12,23 @@ if [[ -z "${ZIG_BIN}" ]]; then
 fi
 
 filtered_args=()
+skip_next=0
+is_compile=0
 for arg in "$@"; do
+  if [[ "${skip_next}" -eq 1 ]]; then
+    skip_next=0
+    continue
+  fi
   case "${arg}" in
+    -c)
+      is_compile=1
+      filtered_args+=("${arg}")
+      ;;
+    -target|--target)
+      skip_next=1
+      ;;
+    --target=*)
+      ;;
     -nolibc|-Wl,-O1|--unwindlib=libunwind|-static-libgcc)
       ;;
     -lmsvcrt)
@@ -28,6 +43,8 @@ for arg in "$@"; do
   esac
 done
 
-filtered_args+=("-lunwind")
+if [[ "${is_compile}" -eq 0 ]]; then
+  filtered_args+=("-lunwind")
+fi
 
 exec "${ZIG_BIN}" cc -target x86_64-windows-gnu "${filtered_args[@]}"

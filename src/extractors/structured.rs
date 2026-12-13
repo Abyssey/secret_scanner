@@ -1,0 +1,394 @@
+//! Structured configuration key-path parsers (JSON, XML, TOML, YAML, INI).
+//! Eliminates false positives like `.NET PublicKeyToken` XML attributes and
+//! localization keys by inspecting exact hierarchical keys instead of regex hacks.
+
+use std::collections::BTreeMap;
+
+use quick_xml::XmlVersion;
+use quick_xml::Reader;
+use quick_xml::escape::resolve_xml_entity;
+use quick_xml::events::Event;
+
+const MAX_STRUCTURED_FILE_BYTES: usize = 2 * 1024 * 1024;
+
+#[derive(Debug, Clone)]
+pub struct StructuredEntry {
+    pub key_path: String,
+    pub leaf_key: String,
+    pub value: String,
+    pub line_no: usize,
+}
+
+pub fn is_structured_config_ext(ext: &str) -> bool {
+    matches!(
+        ext,
+        "json" | "xml" | "config" | "resx" | "csproj" | "toml" | "yml" | "yaml" | "ini" | "conf" | "cfg"
+    )
+}
+
+pub fn extract_structured_entries(ext: &str, text: &str) -> Vec<StructuredEntry> {
+    if text.len() > MAX_STRUCTURED_FILE_BYTES {
+        return Vec::new();
+    }
+    let lines: Vec<&str> = text.lines().collect();
+    match ext {
+        "json" => parse_json(text, &lines),
+        "toml" => parse_toml(text, &lines),
+        "xml" | "config" | "resx" | "csproj" => parse_xml(text, &lines),
+        "yml" | "yaml" => parse_yaml(text, &lines),
+        "ini" | "conf" | "cfg" => parse_ini(text, &lines),
+        _ => Vec::new(),
+    }
+}
+
+fn find_line_for_kv(lines: &[&str], leaf_key: &str, val: &str) -> usize {
+    if let Some(pos) = lines
+        .iter()
+        .position(|l| l.contains(val) && (leaf_key.is_empty() || l.contains(leaf_key)))
+    {
+        return pos + 1;
+    }
+    if let Some(pos) = lines.iter().position(|l| l.contains(val)) {
+        return pos + 1;
+    }
+    1
+}
+
+fn parse_json(text: &str, lines: &[&str]) -> Vec<StructuredEntry> {
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(text) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    walk_json("", "", &val, lines, &mut out);
+    out
+}
+
+fn walk_json(
+    key_path: &str,
+    leaf_key: &str,
+    val: &serde_json::Value,
+    lines: &[&str],
+    out: &mut Vec<StructuredEntry>,
+) {
+    if out.len() >= 128 {
+        return;
+    }
+    match val {
+        serde_json::Value::String(s) => {
+            if !leaf_key.is_empty() && !s.is_empty() && s.len() <= 512 {
+                out.push(StructuredEntry {
+                    key_path: key_path.to_string(),
+                    leaf_key: leaf_key.to_string(),
+                    value: s.clone(),
+                    line_no: find_line_for_kv(lines, leaf_key, s),
+                });
+            }
+        }
+        serde_json::Value::Array(arr) => {
+            for (idx, item) in arr.iter().enumerate() {
+                let next_path = format!("{key_path}[{idx}]");
+                walk_json(&next_path, leaf_key, item, lines, out);
+            }
+        }
+        serde_json::Value::Object(map) => {
+            for (k, v) in map {
+                let next_path = if key_path.is_empty() {
+                    k.clone()
+                } else {
+                    format!("{key_path}.{k}")
+                };
+                walk_json(&next_path, k, v, lines, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn parse_toml(text: &str, lines: &[&str]) -> Vec<StructuredEntry> {
+    let Ok(val) = toml::from_str::<toml::Value>(text) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    walk_toml("", "", &val, lines, &mut out);
+    out
+}
+
+fn walk_toml(
+    key_path: &str,
+    leaf_key: &str,
+    val: &toml::Value,
+    lines: &[&str],
+    out: &mut Vec<StructuredEntry>,
+) {
+    if out.len() >= 128 {
+        return;
+    }
+    match val {
+        toml::Value::String(s) => {
+            if !leaf_key.is_empty() && !s.is_empty() && s.len() <= 512 {
+                out.push(StructuredEntry {
+                    key_path: key_path.to_string(),
+                    leaf_key: leaf_key.to_string(),
+                    value: s.clone(),
+                    line_no: find_line_for_kv(lines, leaf_key, s),
+                });
+            }
+        }
+        toml::Value::Array(arr) => {
+            for (idx, item) in arr.iter().enumerate() {
+                let next_path = format!("{key_path}[{idx}]");
+                walk_toml(&next_path, leaf_key, item, lines, out);
+            }
+        }
+        toml::Value::Table(map) => {
+            for (k, v) in map {
+                let next_path = if key_path.is_empty() {
+                    k.clone()
+                } else {
+                    format!("{key_path}.{k}")
+                };
+                walk_toml(&next_path, k, v, lines, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn parse_xml(text: &str, lines: &[&str]) -> Vec<StructuredEntry> {
+    let mut reader = Reader::from_str(text);
+    reader.config_mut().trim_text(true);
+    let mut tag_stack: Vec<String> = Vec::new();
+    let mut out = Vec::new();
+
+    loop {
+        if out.len() >= 128 {
+            break;
+        }
+        match reader.read_event() {
+            Ok(Event::Start(e)) => {
+                let tag = e.name().as_ref().to_string();
+                tag_stack.push(tag);
+                collect_xml_attrs(&e, &tag_stack, lines, &mut out);
+            }
+            Ok(Event::Empty(e)) => {
+                let tag = e.name().as_ref().to_string();
+                tag_stack.push(tag);
+                collect_xml_attrs(&e, &tag_stack, lines, &mut out);
+                tag_stack.pop();
+            }
+            Ok(Event::End(_)) => {
+                tag_stack.pop();
+            }
+            Ok(Event::Text(e)) => {
+                let txt = e.as_ref().trim().to_string();
+                if !txt.is_empty()
+                    && txt.len() <= 512
+                    && let Some(leaf) = tag_stack.last()
+                    && !is_non_secret_xml_tag(leaf)
+                {
+                    out.push(StructuredEntry {
+                        key_path: tag_stack.join("."),
+                        leaf_key: leaf.clone(),
+                        line_no: find_line_for_kv(lines, leaf, &txt),
+                        value: txt,
+                    });
+                }
+            }
+            Ok(Event::GeneralRef(e)) => {
+                if let Some(last) = out.last_mut() {
+                    if let Ok(Some(ch)) = e.resolve_char_ref() {
+                        last.value.push(ch);
+                    } else if let Some(ch) = resolve_xml_entity(&e) {
+                        last.value.push_str(ch);
+                    }
+                }
+            }
+            Ok(Event::Eof) | Err(_) => break,
+            _ => {}
+        }
+    }
+    out
+}
+
+fn collect_xml_attrs(
+    e: &quick_xml::events::BytesStart<'_>,
+    tag_stack: &[String],
+    lines: &[&str],
+    out: &mut Vec<StructuredEntry>,
+) {
+    let mut kv: BTreeMap<String, String> = BTreeMap::new();
+    for attr in e.attributes().flatten() {
+        let k = attr.key.as_ref().to_string();
+        if let Ok(v_cow) = attr.normalized_value(XmlVersion::Implicit1_0) {
+            kv.insert(k, v_cow.into_owned());
+        }
+    }
+    // Skip .NET GAC / assembly identity metadata such as `<map Token="..." PublicKey="..."/>`
+    if kv.contains_key("PublicKey") || kv.contains_key("PublicKeyToken") || kv.contains_key("publicKeyToken") {
+        return;
+    }
+    if let (Some(k), Some(v)) = (
+        kv.get("key").or_else(|| kv.get("name")),
+        kv.get("value").or_else(|| kv.get("password")),
+    ) && !v.is_empty()
+    {
+        let path = format!("{}.{}", tag_stack.join("."), k);
+        out.push(StructuredEntry {
+            key_path: path,
+            leaf_key: k.clone(),
+            line_no: find_line_for_kv(lines, k, v),
+            value: v.clone(),
+        });
+        return;
+    }
+    let path_prefix = tag_stack.join(".");
+    for (k, v) in kv {
+        if !v.is_empty() && v.len() <= 512 && !k.eq_ignore_ascii_case("xmlns") {
+            out.push(StructuredEntry {
+                key_path: format!("{path_prefix}.{k}"),
+                leaf_key: k.clone(),
+                line_no: find_line_for_kv(lines, &k, &v),
+                value: v,
+            });
+        }
+    }
+}
+
+fn is_non_secret_xml_tag(tag: &str) -> bool {
+    matches!(
+        tag.to_ascii_lowercase().as_str(),
+        "host" | "port" | "user" | "username" | "database" | "driver" | "protocol" | "version" | "encoding"
+    )
+}
+
+fn parse_yaml(text: &str, lines: &[&str]) -> Vec<StructuredEntry> {
+    let mut stack: Vec<(usize, String)> = Vec::new();
+    let mut out = Vec::new();
+
+    for (idx, raw_line) in lines.iter().enumerate() {
+        if out.len() >= 128 {
+            break;
+        }
+        let no_comment = strip_inline_yaml_comment(raw_line);
+        let trimmed = no_comment.trim();
+        if trimmed.is_empty() || trimmed.starts_with("---") || trimmed.starts_with("...") {
+            continue;
+        }
+        let indent = raw_line.len() - raw_line.trim_start().len();
+        let body = trimmed.strip_prefix("- ").unwrap_or(trimmed).trim_start();
+        if let Some((k_raw, v_raw)) = body.split_once(':') {
+            let key = k_raw.trim().trim_matches(['"', '\'']).to_string();
+            if key.is_empty() {
+                continue;
+            }
+            while stack.last().is_some_and(|&(ind, _)| ind >= indent) {
+                stack.pop();
+            }
+            let val = v_raw.trim().trim_matches(['"', '\'']).to_string();
+            if val.is_empty() || val == "|" || val == ">" || val == "|-" || val == ">-" {
+                stack.push((indent, key));
+            } else if val.len() <= 512 {
+                let path = if stack.is_empty() {
+                    key.clone()
+                } else {
+                    let parents: Vec<&str> = stack.iter().map(|(_, s)| s.as_str()).collect();
+                    format!("{}.{}", parents.join("."), key)
+                };
+                out.push(StructuredEntry {
+                    key_path: path,
+                    leaf_key: key,
+                    value: val,
+                    line_no: idx + 1,
+                });
+            }
+        }
+    }
+    let _ = text;
+    out
+}
+
+fn strip_inline_yaml_comment(line: &str) -> &str {
+    let mut in_single = false;
+    let mut in_double = false;
+    let bytes = line.as_bytes();
+    for (i, &b) in bytes.iter().enumerate() {
+        match b {
+            b'\'' if !in_double => in_single = !in_single,
+            b'"' if !in_single => in_double = !in_double,
+            b'#' if !in_single && !in_double && (i == 0 || bytes[i - 1].is_ascii_whitespace()) => {
+                return &line[..i];
+            }
+            _ => {}
+        }
+    }
+    line
+}
+
+fn parse_ini(_text: &str, lines: &[&str]) -> Vec<StructuredEntry> {
+    let mut section = String::new();
+    let mut out = Vec::new();
+    for (idx, line) in lines.iter().enumerate() {
+        if out.len() >= 128 {
+            break;
+        }
+        let t = line.trim();
+        if t.is_empty() || t.starts_with('#') || t.starts_with(';') {
+            continue;
+        }
+        if t.starts_with('[') && t.ends_with(']') {
+            section = t[1..t.len() - 1].trim().to_string();
+            continue;
+        }
+        if let Some((k_raw, v_raw)) = t.split_once('=').or_else(|| t.split_once(':')) {
+            let key = k_raw.trim().to_string();
+            let val = v_raw.trim().trim_matches(['"', '\'']).to_string();
+            if !key.is_empty() && !val.is_empty() && val.len() <= 512 {
+                let path = if section.is_empty() {
+                    key.clone()
+                } else {
+                    format!("{section}.{key}")
+                };
+                out.push(StructuredEntry {
+                    key_path: path,
+                    leaf_key: key,
+                    value: val,
+                    line_no: idx + 1,
+                });
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_json_toml_xml_and_skips_dotnet_public_key_map() {
+        let json = r#"{"mcpServers":{"db":{"env":{"POSTGRES_PASSWORD":"StructJsonPass!2026"}}}}"#;
+        let je = extract_structured_entries("json", json);
+        assert_eq!(je.len(), 1);
+        assert_eq!(je[0].key_path, "mcpServers.db.env.POSTGRES_PASSWORD");
+        assert_eq!(je[0].value, "StructJsonPass!2026");
+
+        let xml = r#"
+<configuration>
+  <map Token="b03f5f7f11d50a3a" PublicKey="0024000004800000"/>
+  <appSettings>
+    <add key="AdminPassword" value="XmlCfgSecret#2026"/>
+  </appSettings>
+</configuration>"#;
+        let xe = extract_structured_entries("config", xml);
+        assert!(!xe.iter().any(|e| e.value == "b03f5f7f11d50a3a"));
+        assert!(
+            xe.iter()
+                .any(|e| e.leaf_key == "AdminPassword" && e.value == "XmlCfgSecret#2026")
+        );
+
+        let toml_src = "[auth]\napi_token = \"TomlToken#2026!\"\n";
+        let te = extract_structured_entries("toml", toml_src);
+        assert_eq!(te.len(), 1);
+        assert_eq!(te[0].key_path, "auth.api_token");
+    }
+}

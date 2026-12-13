@@ -1,4 +1,4 @@
-use std::io::{BufReader, Cursor, Read};
+use std::io::{BufReader, Cursor, Read, Seek};
 
 use quick_xml::Reader;
 use quick_xml::escape::resolve_xml_entity;
@@ -9,21 +9,31 @@ const MAX_XML_ENTRY_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_SHEETS_OR_SLIDES: usize = 32;
 
 pub fn extract_ooxml_sections(bytes: &[u8], ext: &str) -> Vec<(String, String)> {
-    let Ok(mut archive) = ZipArchive::new(Cursor::new(bytes)) else {
+    extract_ooxml_reader(Cursor::new(bytes), ext)
+}
+
+pub fn extract_ooxml_reader<R: Read + Seek>(reader: R, ext: &str) -> Vec<(String, String)> {
+    let Ok(mut archive) = ZipArchive::new(reader) else {
         return Vec::new();
     };
+    extract_ooxml_archive(&mut archive, ext)
+}
 
+pub fn extract_ooxml_archive<R: Read + Seek>(
+    archive: &mut ZipArchive<R>,
+    ext: &str,
+) -> Vec<(String, String)> {
     match ext {
-        "xlsx" => extract_xlsx(&mut archive),
-        "docx" => extract_docx(&mut archive),
-        "pptx" => extract_pptx(&mut archive),
-        "hwpx" => extract_hwpx(&mut archive),
+        "xlsx" => extract_xlsx(archive),
+        "docx" => extract_docx(archive),
+        "pptx" => extract_pptx(archive),
+        "hwpx" => extract_hwpx(archive),
         _ => Vec::new(),
     }
 }
 
-fn collect_zip_entry_names(
-    archive: &mut ZipArchive<Cursor<&[u8]>>,
+fn collect_zip_entry_names<R: Read + Seek>(
+    archive: &mut ZipArchive<R>,
     predicate: impl Fn(&str) -> bool,
 ) -> Vec<String> {
     let mut names = Vec::new();
@@ -39,7 +49,7 @@ fn collect_zip_entry_names(
     names
 }
 
-fn extract_xlsx(archive: &mut ZipArchive<Cursor<&[u8]>>) -> Vec<(String, String)> {
+fn extract_xlsx<R: Read + Seek>(archive: &mut ZipArchive<R>) -> Vec<(String, String)> {
     let shared_strings = if let Ok(entry) = archive.by_name("xl/sharedStrings.xml") {
         parse_xlsx_shared_strings(entry.take(MAX_XML_ENTRY_BYTES))
     } else {
@@ -197,7 +207,7 @@ fn parse_xlsx_sheet<R: Read>(reader: R, shared: &[String]) -> String {
     out
 }
 
-fn extract_docx(archive: &mut ZipArchive<Cursor<&[u8]>>) -> Vec<(String, String)> {
+fn extract_docx<R: Read + Seek>(archive: &mut ZipArchive<R>) -> Vec<(String, String)> {
     let xml_names = collect_zip_entry_names(archive, |name| {
         name == "word/document.xml"
             || (name.starts_with("word/header") && name.ends_with(".xml"))
@@ -221,7 +231,7 @@ fn extract_docx(archive: &mut ZipArchive<Cursor<&[u8]>>) -> Vec<(String, String)
     out
 }
 
-fn extract_pptx(archive: &mut ZipArchive<Cursor<&[u8]>>) -> Vec<(String, String)> {
+fn extract_pptx<R: Read + Seek>(archive: &mut ZipArchive<R>) -> Vec<(String, String)> {
     let mut slide_names = collect_zip_entry_names(archive, |name| {
         name.starts_with("ppt/slides/slide") && name.ends_with(".xml")
     });
@@ -251,7 +261,7 @@ fn extract_pptx(archive: &mut ZipArchive<Cursor<&[u8]>>) -> Vec<(String, String)
     out
 }
 
-fn extract_hwpx(archive: &mut ZipArchive<Cursor<&[u8]>>) -> Vec<(String, String)> {
+fn extract_hwpx<R: Read + Seek>(archive: &mut ZipArchive<R>) -> Vec<(String, String)> {
     let mut sec_names = collect_zip_entry_names(archive, |name| {
         name.starts_with("Contents/section") && name.ends_with(".xml")
     });

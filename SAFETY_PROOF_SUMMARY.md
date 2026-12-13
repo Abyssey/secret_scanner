@@ -25,16 +25,17 @@
 | **메모리·리포트** | 스캔 결과 자체가 해커의 '비밀번호 보물지도' 파일로 남지 않나? | 디스크에 로그·리포트 파일 생성 0건. 파일 원문 버퍼는 검사 직후 `zeroize`로 0 덮어쓰기, 화면·API에는 마스킹만 전달 | DOM 전수 검사 **원문 시크릿 노출 0글자**, `Cache-Control: no-store` 적용, 확인서·CSV에도 시크릿 0% 포함 |
 | **로컬 웹 UI** | 로컬 화면이 열릴 때 외부 악성 사이트(CSRF/DNS Rebinding)가 훔쳐보지 못하나? | 256-bit 난수 일회용 토큰 → `HttpOnly; SameSite=Strict` 쿠키 교환, `Host`·`Origin`·`X-LSA-Client` 3중 검증, 외부 차단 `CSP` | 외부 URL(`http://`/`https://`) 요청 **0건**, 비인가·교차출처 접근 시 즉시 `401`/`403` 차단 확인 |
 | **백신 / EDR 호환** | 사내 백신이나 EDR이 해킹툴(인포스틸러)로 오탐해 경보가 울리지 않나? | OS 자격증명 금고나 Windows DPAPI(`CryptUnprotectData`) 복호화 없이 순수 로컬 파일만 읽기 전용으로 스캔 | 바이너리 내 **`CryptUnprotectData` / 자격증명 덤프 심볼 0건** |
-| **오픈소스 공급망** | 출처 불명 라이브러리 수백 개가 섞여 백도어가 들어있지 않나? | 순수 Rust 공개 크레이트 **딱 15개**만 사용 (C/C++ 외부 바이너리 0개, `Cargo.lock` 버전 고정) | `cargo tree` 및 `tests/security_audit.rs` 자동 감사 매 빌드 강제 통과 |
+| **오픈소스 공급망** | 출처 불명 라이브러리 수백 개가 섞여 백도어가 들어있지 않나? | 감사가 완료된 공개 크레이트 **24개**만 직접 사용 (`Cargo.lock` 버전 고정, 네트워크/TLS/브라우저·OS금고/외부 DLL 의존 0개) | `cargo tree` 및 `tests/security_audit.rs` 자동 감사 매 빌드 강제 통과 |
 
 ---
 
-## 3. 포함된 전체 외부 라이브러리 전수 목록 (총 15개, 순수 Rust)
+## 3. 포함된 직접 의존 크레이트 전수 목록 (총 24개)
 
-| 분류 | 사용 크레이트 | 용도 (네트워크 기능 없음) |
+| 분류 | 사용 크레이트 | 용도 (네트워크·삭제 기능 없음) |
 | :--- | :--- | :--- |
-| 고속 탐색·정규식 | `ignore`, `rayon`, `regex`, `aho-corasick` | `ripgrep` 기반 병렬 폴더 탐색 및 고속 패턴 매칭 |
-| 문서·압축·인코딩 | `zip`, `flate2`(`miniz_oxide`), `cfb`, `quick-xml`, `encoding_rs` | Office(`.xlsx`/`.docx`/`.xls`), 한글(`.hwp`/`.hwpx`), PDF, ZIP, CP949 메모리 내 읽기 |
+| 고속 탐색·패턴 | `rayon`, `memchr`, `regex`, `aho-corasick` | Win32 `FindFirstFileExW` 병렬 팬아웃 탐색 및 SIMD 바이트 프리필터·패턴 매칭 |
+| 구문·토큰 정밀 필터 | `tree-sitter`, `tree-sitter-{javascript,typescript,python,rust,go,bash}`, `bpe-openai` | 소스 코드 주석·타입 오탐 제거용 오프라인 정적 구문 파서(6개) 및 `cl100k_base` BPE 토큰 효율 계산 |
+| 문서·압축·인코딩·설정 | `zip`, `flate2`(`miniz_oxide`), `cfb`, `quick-xml`, `encoding_rs`, `toml` | Office(`.xlsx`/`.docx`/`.xls`), 한글(`.hwp`/`.hwpx`), PDF, ZIP, EML/MSG, OneNote, SQLite B-tree/WAL, CP949, TOML 룰 팩 메모리 내 읽기 |
 | 보안·암호학 보조 | `zeroize`, `getrandom`, `crc32fast` | 메모리 민감정보 0 소거, 256-bit 로컬 세션 난수, GitHub 토큰 오프라인 체크섬 |
 | 직렬화·경로 | `serde`, `serde_json`, `dirs` | 로컬 UI JSON 직렬화 및 OS별 기본 문서/설정 폴더 경로 확인 |
 
@@ -52,19 +53,11 @@
 
 ---
 
-## 5. 최신 검증 및 공식 릴리스 바이너리 SHA-256 해시 (`v1.1.1`)
+## 5. 최신 검증 및 공식 릴리스 바이너리 SHA-256 해시 (`v2.0.0`)
 
-- **자동화 테스트 (`cargo test --all-targets`)**: 총 **43개 테스트 통과** (단위 25 + 통합 14 + 보안감사 4, 실패 0건) + **`npx astryx doctor --built .`** (`28 pass, 0 warn, 0 fail`)
+- **자동화 테스트 (`cargo test --all-targets`)**: 총 **60개 테스트 통과** (단위 35 + 통합 21 + 보안감사 4, 실패 0건) + **`npx astryx doctor --built .`** (`28 pass, 0 warn, 0 fail`) + **`impeccable detect`** (`[]`)
 - **정적 린트 (`cargo clippy --all-targets -- -D warnings`)**: 경고 **0건**
-- **ELF / PE32+ 기계어 심볼 감사**: GitHub Releases `v1.1.1` 공식 `local-secret-audit.exe` 및 로컬 빌드 바이너리 모두 아웃바운드 `connect`·DNS(`getaddrinfo`)·파일삭제(`DeleteFileW`/`unlink`)·DPAPI(`CryptUnprotectData`) 심볼 **0건**
-- **공식 배포 SHA-256 ([GitHub Releases `v1.1.1`](https://github.com/Abyssey/secret_scanner/releases/tag/v1.1.1) · [`SHA256SUMS.txt`](https://github.com/Abyssey/secret_scanner/releases/latest/download/SHA256SUMS.txt))**:
-
-```text
-f0f506967daf44c772566b693ab5bc3d05a1d90edc03b6acbab25218591e367a  local-secret-audit.exe
-f0f506967daf44c772566b693ab5bc3d05a1d90edc03b6acbab25218591e367a  local-secret-audit-windows-x86_64.exe
-259bb540ba597b9f32ce2164a94e0058e3acc088621d14e29d6d7444ea76a081  local-secret-audit-macos-arm64
-70a189d04af58ec096c895352709ab49b29945384520e32d8fed1f658363b355  local-secret-audit-macos-x86_64
-eb9cfef94fc05ab3f37851c8aaae71076d0b23abd0ec81440d7a5c9127be4ccb  local-secret-audit-linux-x86_64
-```
-
-*(참고: WSL2 로컬 `./scripts/build-release.sh` 크로스 컴파일 `dist/` 산출물 해시는 환경 차이로 `local-secret-audit` `ad3489d514293d25d4b2fd27af0656cda259891a66fd8cbe00d07992e6d818ec`, `local-secret-audit.exe` `3c0aab8964710fda87af5b97ce38b6d24fdf42dbd64e619ca5cfe4708fff9d68`입니다.)*
+- **ELF / PE32+ 기계어 심볼 감사**: 아웃바운드 `connect`·DNS(`getaddrinfo`)·파일삭제(`DeleteFileW`/`unlink`)·DPAPI(`CryptUnprotectData`) 심볼 **0건**
+- **실측 성능 벤치마크 (`C:\` + `D:\` 8,310개 파일 전수 스캔)**: 초기 **8,619 ms** / 재실행 **6,422 ms** (`v1.1.1` 대비 약 2.7배 단축, `Downloads` 폴더 8.8초→1.3초), `Desktop\새 텍스트 문서.txt` 탐지·마스킹 확인, 탐지 건수 `49`건
+- **공식 배포 SHA-256 ([GitHub Releases `v2.0.0`](https://github.com/Abyssey/secret_scanner/releases/tag/v2.0.0) · [`SHA256SUMS.txt`](https://github.com/Abyssey/secret_scanner/releases/latest/download/SHA256SUMS.txt))**:
+  *(GitHub Actions `v2.0.0` 릴리스 빌드 완료 직후 아래에 공식 해시가 기록됩니다.)*

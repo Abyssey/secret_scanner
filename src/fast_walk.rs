@@ -1,0 +1,360 @@
+//! High-speed parallel directory walker using direct Win32 `FindFirstFileExW`
+//! (`FindExInfoBasic | FIND_FIRST_EX_LARGE_FETCH`) with inline metadata on Windows,
+//! eliminating per-file `stat` syscalls and channel synchronization overhead.
+
+use std::path::{Path, PathBuf};
+
+use rayon::prelude::*;
+
+use crate::targets::should_skip_dir;
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct FastFileMeta {
+    pub size_bytes: u64,
+    pub modified_epoch: Option<u64>,
+    pub is_cloud_placeholder: bool,
+}
+
+pub fn walk_roots_parallel<F>(
+    roots: &[PathBuf],
+    cancel_check: &(dyn Fn() -> bool + Sync),
+    on_file: &F,
+) where
+    F: Fn(&Path, FastFileMeta) + Sync,
+{
+    if roots.is_empty() {
+        return;
+    }
+    rayon::scope(|s| {
+        for root in roots {
+            let root_clone = root.clone();
+            s.spawn(move |scope| {
+                if cancel_check() {
+                    return;
+                }
+                if root_clone.is_file() {
+                    if let Ok(meta) = std::fs::symlink_metadata(&root_clone) {
+                        on_file(&root_clone, meta_from_std(&meta));
+                    }
+                    return;
+                }
+                if root_clone.is_dir() {
+                    walk_dir_task(&root_clone, 0, scope, cancel_check, on_file);
+                }
+            });
+        }
+    });
+}
+
+fn meta_from_std(meta: &std::fs::Metadata) -> FastFileMeta {
+    use std::time::UNIX_EPOCH;
+    let modified_epoch = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_secs());
+
+    #[cfg(windows)]
+    let is_cloud_placeholder = {
+        use std::os::windows::fs::MetadataExt;
+        (meta.file_attributes() & (0x0040_0000 | 0x0004_0000 | 0x0000_1000)) != 0
+    };
+    #[cfg(not(windows))]
+    let is_cloud_placeholder = false;
+
+    FastFileMeta {
+        size_bytes: meta.len(),
+        modified_epoch,
+        is_cloud_placeholder,
+    }
+}
+
+fn dispatch_dir_work<'scope, F>(
+    subdirs: Vec<PathBuf>,
+    files: Vec<(PathBuf, FastFileMeta)>,
+    next_depth: usize,
+    scope: &rayon::Scope<'scope>,
+    cancel_check: &'scope (dyn Fn() -> bool + Sync),
+    on_file: &'scope F,
+) where
+    F: Fn(&Path, FastFileMeta) + Sync,
+{
+    if subdirs.len() <= 1 && files.len() < 8 {
+        for sub in subdirs {
+            walk_dir_task(&sub, next_depth, scope, cancel_check, on_file);
+        }
+    } else {
+        for sub in subdirs {
+            scope.spawn(move |s| {
+                walk_dir_task(&sub, next_depth, s, cancel_check, on_file);
+            });
+        }
+    }
+
+    if files.len() >= 8 {
+        files.into_par_iter().for_each(|(path, meta)| {
+            if !cancel_check() {
+                on_file(&path, meta);
+            }
+        });
+    } else {
+        for (path, meta) in files {
+            if cancel_check() {
+                return;
+            }
+            on_file(&path, meta);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn walk_dir_task<'scope, F>(
+    dir: &Path,
+    depth: usize,
+    scope: &rayon::Scope<'scope>,
+    cancel_check: &'scope (dyn Fn() -> bool + Sync),
+    on_file: &'scope F,
+) where
+    F: Fn(&Path, FastFileMeta) + Sync,
+{
+    if depth >= 64 || cancel_check() {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut subdirs: Vec<PathBuf> = Vec::new();
+    let mut files: Vec<(PathBuf, FastFileMeta)> = Vec::new();
+    for entry in entries.flatten() {
+        if cancel_check() {
+            return;
+        }
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        if ft.is_symlink() {
+            continue;
+        }
+        let path = entry.path();
+        if ft.is_dir() {
+            if !should_skip_dir(&path) {
+                subdirs.push(path);
+            }
+        } else if ft.is_file()
+            && let Ok(meta) = entry.metadata()
+        {
+            files.push((path, meta_from_std(&meta)));
+        }
+    }
+
+    dispatch_dir_work(subdirs, files, depth + 1, scope, cancel_check, on_file);
+}
+
+#[cfg(windows)]
+fn walk_dir_task<'scope, F>(
+    dir: &Path,
+    depth: usize,
+    scope: &rayon::Scope<'scope>,
+    cancel_check: &'scope (dyn Fn() -> bool + Sync),
+    on_file: &'scope F,
+) where
+    F: Fn(&Path, FastFileMeta) + Sync,
+{
+    if depth >= 64 || cancel_check() {
+        return;
+    }
+    let mut subdirs: Vec<PathBuf> = Vec::new();
+    let mut files: Vec<(PathBuf, FastFileMeta)> = Vec::new();
+    if let Err(()) = enum_win32_dir(dir, cancel_check, &mut subdirs, &mut files) {
+        return;
+    }
+
+    dispatch_dir_work(subdirs, files, depth + 1, scope, cancel_check, on_file);
+}
+
+#[cfg(windows)]
+mod win32_walk {
+    use std::ffi::{OsString, c_void};
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    use std::path::{Path, PathBuf};
+
+    use super::{FastFileMeta, should_skip_dir};
+
+    const FIND_EX_INFO_BASIC: u32 = 1;
+    const FIND_EX_SEARCH_NAME_MATCH: u32 = 0;
+    const FIND_FIRST_EX_LARGE_FETCH: u32 = 2;
+    const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x0000_0010;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
+    const CLOUD_PLACEHOLDER_MASK: u32 = 0x0040_0000 | 0x0004_0000 | 0x0000_1000;
+    const WINDOWS_TO_UNIX_EPOCH_100NS: u64 = 116_444_736_000_000_000;
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct FileTime {
+        dw_low_date_time: u32,
+        dw_high_date_time: u32,
+    }
+
+    #[repr(C)]
+    struct Win32FindDataW {
+        dw_file_attributes: u32,
+        ft_creation_time: FileTime,
+        ft_last_access_time: FileTime,
+        ft_last_write_time: FileTime,
+        n_file_size_high: u32,
+        n_file_size_low: u32,
+        dw_reserved0: u32,
+        dw_reserved1: u32,
+        c_file_name: [u16; 260],
+        c_alternate_file_name: [u16; 14],
+    }
+
+    unsafe extern "system" {
+        fn FindFirstFileExW(
+            lp_file_name: *const u16,
+            f_info_level_id: u32,
+            lp_find_file_data: *mut c_void,
+            f_search_op: u32,
+            lp_search_filter: *const c_void,
+            dw_additional_flags: u32,
+        ) -> isize;
+        fn FindNextFileW(h_find_file: isize, lp_find_file_data: *mut c_void) -> i32;
+        fn FindClose(h_find_file: isize) -> i32;
+    }
+
+    struct FindHandle(isize);
+    impl Drop for FindHandle {
+        fn drop(&mut self) {
+            if self.0 != -1 && self.0 != 0 {
+                // SAFETY: `self.0` was validated non-invalid when returned by FindFirstFileExW.
+                unsafe {
+                    FindClose(self.0);
+                }
+            }
+        }
+    }
+
+    fn filetime_to_unix_secs(ft: FileTime) -> Option<u64> {
+        let intervals = ((ft.dw_high_date_time as u64) << 32) | (ft.dw_low_date_time as u64);
+        intervals
+            .checked_sub(WINDOWS_TO_UNIX_EPOCH_100NS)
+            .map(|d| d / 10_000_000)
+    }
+
+    pub(super) fn encode_win32_search_pattern(dir: &Path) -> Vec<u16> {
+        let s = dir.to_string_lossy();
+        let trimmed = s.trim_end_matches(['\\', '/']);
+        let pattern = if trimmed.len() == 2 && trimmed.ends_with(':') {
+            format!(r"{trimmed}\*")
+        } else if !trimmed.starts_with(r"\\") && trimmed.len() >= 220 {
+            format!(r"\\?\{trimmed}\*")
+        } else {
+            format!(r"{trimmed}\*")
+        };
+        std::ffi::OsStr::new(&pattern)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect()
+    }
+
+    pub(super) fn enum_win32_dir(
+        dir: &Path,
+        cancel_check: &(dyn Fn() -> bool + Sync),
+        subdirs: &mut Vec<PathBuf>,
+        files: &mut Vec<(PathBuf, FastFileMeta)>,
+    ) -> Result<(), ()> {
+        let pattern = encode_win32_search_pattern(dir);
+        let mut wfd = std::mem::MaybeUninit::<Win32FindDataW>::zeroed();
+        // SAFETY: `pattern` is NUL-terminated UTF-16 and `wfd` points to valid writable Win32FindDataW storage.
+        let handle = unsafe {
+            FindFirstFileExW(
+                pattern.as_ptr(),
+                FIND_EX_INFO_BASIC,
+                wfd.as_mut_ptr() as *mut c_void,
+                FIND_EX_SEARCH_NAME_MATCH,
+                std::ptr::null(),
+                FIND_FIRST_EX_LARGE_FETCH,
+            )
+        };
+        if handle == -1 || handle == 0 {
+            return Err(());
+        }
+        let _guard = FindHandle(handle);
+
+        loop {
+            if cancel_check() {
+                return Err(());
+            }
+            // SAFETY: `FindFirstFileExW`/`FindNextFileW` populated `wfd` before returning non-error.
+            let data = unsafe { &*wfd.as_ptr() };
+            let name_len = data
+                .c_file_name
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(data.c_file_name.len());
+
+            let skip_dot = (name_len == 1 && data.c_file_name[0] == b'.' as u16)
+                || (name_len == 2
+                    && data.c_file_name[0] == b'.' as u16
+                    && data.c_file_name[1] == b'.' as u16);
+
+            if name_len > 0 && !skip_dot {
+                let is_reparse = (data.dw_file_attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+                if !is_reparse {
+                    let name_os = OsString::from_wide(&data.c_file_name[..name_len]);
+                    let child_path = dir.join(name_os);
+                    let is_dir = (data.dw_file_attributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+                    if is_dir {
+                        if !should_skip_dir(&child_path) {
+                            subdirs.push(child_path);
+                        }
+                    } else {
+                        let size_bytes =
+                            ((data.n_file_size_high as u64) << 32) | (data.n_file_size_low as u64);
+                        let meta = FastFileMeta {
+                            size_bytes,
+                            modified_epoch: filetime_to_unix_secs(data.ft_last_write_time),
+                            is_cloud_placeholder: (data.dw_file_attributes & CLOUD_PLACEHOLDER_MASK)
+                                != 0,
+                        };
+                        files.push((child_path, meta));
+                    }
+                }
+            }
+
+            // SAFETY: `handle` is valid and `wfd` is valid writable Win32FindDataW storage.
+            let ok = unsafe { FindNextFileW(handle, wfd.as_mut_ptr() as *mut c_void) };
+            if ok == 0 {
+                break;
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(windows)]
+use win32_walk::enum_win32_dir;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn empty_roots_returns_zero_without_touching_filesystem() {
+        let count = AtomicUsize::new(0);
+        walk_roots_parallel(&[], &|| false, &|_, _| {
+            count.fetch_add(1, Ordering::Relaxed);
+        });
+        assert_eq!(count.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn cancelled_flag_halts_before_walking() {
+        let count = AtomicUsize::new(0);
+        walk_roots_parallel(&[PathBuf::from(".")], &|| true, &|_, _| {
+            count.fetch_add(1, Ordering::Relaxed);
+        });
+        assert_eq!(count.load(Ordering::Relaxed), 0);
+    }
+}

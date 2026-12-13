@@ -1,9 +1,12 @@
 use std::io::Write as _;
+use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
 
 use local_secret_audit::model::{FindingCategory, ScanPreset, ScanRequest, Severity};
 use local_secret_audit::reveal::open_url_in_browser;
+use local_secret_audit::rule_pack::RulePack;
+use local_secret_audit::rules::RuleEngine;
 use local_secret_audit::scanner::ScannerEngine;
 use local_secret_audit::web::LocalWebServer;
 
@@ -12,6 +15,7 @@ struct CliArgs {
     preset: ScanPreset,
     paths: Vec<String>,
     keywords: Vec<String>,
+    rules_path: Option<PathBuf>,
     include_encrypted: bool,
     include_test_files: bool,
     include_wide_memo: bool,
@@ -26,6 +30,7 @@ fn parse_args() -> Result<CliArgs, String> {
         preset: ScanPreset::FullAudit,
         paths: Vec::new(),
         keywords: Vec::new(),
+        rules_path: None,
         include_encrypted: true,
         include_test_files: false,
         include_wide_memo: false,
@@ -72,6 +77,12 @@ fn parse_args() -> Result<CliArgs, String> {
                     cfg.keywords.push(kw.to_string());
                 }
             }
+            "--rules" => {
+                let val = args
+                    .next()
+                    .ok_or_else(|| "--rules 뒤에 TOML 룰 파일 경로를 입력하세요.".to_string())?;
+                cfg.rules_path = Some(PathBuf::from(val));
+            }
             other => return Err(format!("알 수 없는 옵션입니다: {other}")),
         }
     }
@@ -88,6 +99,7 @@ fn print_help() {
            --preset <full|wsl-env|quick|home|wsl>  스캔 범위 선택 (기본: full)\n  \
            --path <경로>                           특정 폴더/파일 스캔 (여러 번 지정 가능)\n  \
            --keyword <단어>           사내 시스템명·아이디 추가 탐색 (쉼표 구분/중복 가능)\n  \
+           --rules <TOML>             외부 TOML 추가 탐지 룰 파일 지정\n  \
            --no-encrypted             암호화 파일 탐지 비활성화\n  \
            --include-tests            개발 테스트 코드(tests/test_*.py 등)까지 포함 검사\n  \
            --wide-memo                추측성 메모 패턴까지 넓게 찾기 (오탐 포함)\n  \
@@ -112,7 +124,21 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
-    let scanner = Arc::new(ScannerEngine::new());
+    let scanner = if let Some(ref rules_path) = args.rules_path {
+        let mut pack = RulePack::builtin_default();
+        match RulePack::from_file(rules_path) {
+            Ok(extra) => {
+                pack = pack.merge(extra);
+                Arc::new(ScannerEngine::with_rules(RuleEngine::with_rule_pack(pack)))
+            }
+            Err(err) => {
+                eprintln!("오류: {err}");
+                return ExitCode::from(1);
+            }
+        }
+    } else {
+        Arc::new(ScannerEngine::new())
+    };
 
     if args.cli_mode {
         let req = ScanRequest {

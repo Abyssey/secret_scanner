@@ -1,7 +1,12 @@
+pub mod ast_filter;
+pub mod bpe_efficiency;
 pub mod extractors;
+pub mod fast_walk;
 pub mod filters;
+pub mod ml_scorer;
 pub mod model;
 pub mod reveal;
+pub mod rule_pack;
 pub mod rules;
 pub mod scanner;
 pub mod security;

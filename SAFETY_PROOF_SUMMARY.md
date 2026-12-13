@@ -52,13 +52,19 @@
 
 ---
 
-## 5. 최신 검증 및 공식 바이너리 SHA-256 해시
+## 5. 최신 검증 및 공식 릴리스 바이너리 SHA-256 해시 (`v1.0.0`)
 
 - **자동화 테스트 (`cargo test --all-targets`)**: 총 **38개 테스트 통과** (단위 22 + 통합 12 + 보안감사 4, 실패 0건) + **`npx astryx doctor --built .`** (`28 pass, 0 warn, 0 fail`)
 - **정적 린트 (`cargo clippy --all-targets -- -D warnings`)**: 경고 **0건**
-- **ELF / PE32+ 기계어 심볼 감사**: 아웃바운드 `connect`·DNS(`getaddrinfo`)·파일삭제(`DeleteFileW`/`unlink`)·DPAPI(`CryptUnprotectData`) 심볼 **0건**
+- **ELF / PE32+ 기계어 심볼 감사**: GitHub Releases `v1.0.0` 공식 `local-secret-audit.exe` 및 로컬 빌드 바이너리 모두 아웃바운드 `connect`·DNS(`getaddrinfo`)·파일삭제(`DeleteFileW`/`unlink`)·DPAPI(`CryptUnprotectData`) 심볼 **0건**
+- **공식 배포 SHA-256 ([GitHub Releases `v1.0.0`](https://github.com/Abyssey/secret_scanner/releases/tag/v1.0.0) · [`SHA256SUMS.txt`](https://github.com/Abyssey/secret_scanner/releases/latest/download/SHA256SUMS.txt))**:
 
 ```text
-30ac717b2ce6e1e60524062cdcf8543c22f8efe3b29b57671b6a95651216aaaa  local-secret-audit
-d9b88c01576f7bb6586cdd949779b3785724b982801fd1baeb507c90bcb63085  local-secret-audit.exe
+071e048e0a9715b07383000048bc32c56f7ee68fd0f7fa3f61a16bd90f978845  local-secret-audit.exe
+071e048e0a9715b07383000048bc32c56f7ee68fd0f7fa3f61a16bd90f978845  local-secret-audit-windows-x86_64.exe
+1ceb366aa1d7aaf733e00b686160ecca4a69a8c08af32a63f6754d908f8dd073  local-secret-audit-macos-arm64
+070eff21bb7d0ff8c915bd4cd94a2454c33e5e162ed74a4c766221938ab56ec1  local-secret-audit-macos-x86_64
+218f8a9d404a34c9a1e51f20ec30615e124ecec82205a746d8a10148958af2cb  local-secret-audit-linux-x86_64
 ```
+
+*(참고: WSL2 로컬 `./scripts/build-release.sh` 크로스 컴파일 `dist/` 산출물 해시는 환경 차이로 `local-secret-audit` `30ac717b2ce6e1e60524062cdcf8543c22f8efe3b29b57671b6a95651216aaaa`, `local-secret-audit.exe` `d9b88c01576f7bb6586cdd949779b3785724b982801fd1baeb507c90bcb63085`입니다.)*

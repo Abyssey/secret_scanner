@@ -289,22 +289,24 @@ fn live_local_web_server_enforces_security_and_masking() {
         "raw manual memo content leaked in API response: {final_body}"
     );
 
-    // 9. Unknown finding_id on /api/reveal -> 404
+    // 9. Unknown finding_id on /api/reveal and /api/open -> 404
     let reveal_body = r#"{"finding_id":"nonexistent-id"}"#;
-    let (status, _, _) = send_raw_http(
-        port,
-        &format!(
-            "POST /api/reveal HTTP/1.1\r\n\
-             Host: 127.0.0.1:{port}\r\n\
-             Cookie: {cookie_header}\r\n\
-             X-LSA-Client: local-ui\r\n\
-             Origin: http://127.0.0.1:{port}\r\n\
-             Sec-Fetch-Site: same-origin\r\n\
-             Content-Length: {}\r\n\r\n{reveal_body}",
-            reveal_body.len()
-        ),
-    );
-    assert!(status.starts_with("404 "), "expected 404, got {status}");
+    for endpoint in ["/api/reveal", "/api/open"] {
+        let (status, _, _) = send_raw_http(
+            port,
+            &format!(
+                "POST {endpoint} HTTP/1.1\r\n\
+                 Host: 127.0.0.1:{port}\r\n\
+                 Cookie: {cookie_header}\r\n\
+                 X-LSA-Client: local-ui\r\n\
+                 Origin: http://127.0.0.1:{port}\r\n\
+                 Sec-Fetch-Site: same-origin\r\n\
+                 Content-Length: {}\r\n\r\n{reveal_body}",
+                reveal_body.len()
+            ),
+        );
+        assert!(status.starts_with("404 "), "expected 404 on {endpoint}, got {status}");
+    }
 
     // 10. Clean shutdown via /api/shutdown
     let (status, _, _) = send_raw_http(

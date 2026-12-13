@@ -79,6 +79,7 @@ pub fn is_templated_secret(s: &str) -> bool {
             "_PASSWORD",
             "_PASS",
             "_PWD",
+            "_PW",
             "_AUTH",
             "_URL",
             "_URI",
@@ -101,6 +102,8 @@ pub fn is_templated_secret(s: &str) -> bool {
             "_SUFFIX",
             "_VAR",
             "_VALUE",
+            "_HASH",
+            "_POLICY",
         ];
         const ENV_PREFIXES: &[&str] = &[
             "AWS_",
@@ -193,10 +196,15 @@ pub fn is_indirect_reference(val: &str, was_quoted: bool, is_source_code: bool) 
     }
 
     if trimmed.starts_with('$')
+        || trimmed.starts_with('-')
         || trimmed.starts_with('<')
         || trimmed.starts_with('{')
         || trimmed.starts_with('[')
-        || (!was_quoted && trimmed.starts_with('('))
+        || (!was_quoted
+            && (trimmed.starts_with('(')
+                || trimmed.starts_with('!')
+                || trimmed.contains("&&")
+                || trimmed.contains("||")))
         || lower.starts_with("process.env.")
         || lower.starts_with("os.environ")
         || lower.starts_with("os.getenv")
@@ -320,6 +328,21 @@ pub fn has_gitleaks_stopword(secret: &str) -> bool {
         "sk-header-",
         "sk-example-",
         "sk-rotate-",
+        "aes-128",
+        "aes-192",
+        "aes-256",
+        "sha-256",
+        "sha-384",
+        "sha-512",
+        "rsa-2048",
+        "rsa-4096",
+        "tls-1.2",
+        "tls-1.3",
+        "wpa2-psk",
+        "wpa3-sae",
+        "utf-8",
+        "utf-16",
+        "hmac-sha256",
     ];
     lower.starts_with("your-")
         || lower.starts_with("your_")

@@ -118,6 +118,8 @@ pub struct ScanRequest {
     pub custom_keywords: Vec<String>,
     #[serde(default)]
     pub include_test_files: bool,
+    #[serde(default)]
+    pub include_wide_memo: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

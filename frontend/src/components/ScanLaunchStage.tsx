@@ -13,6 +13,7 @@ import { RadioList, RadioListItem } from "@astryxdesign/core/RadioList";
 import { Text } from "@astryxdesign/core/Text";
 import { TextArea } from "@astryxdesign/core/TextArea";
 import { TextInput } from "@astryxdesign/core/TextInput";
+import { formatTargetRootsSummary } from "@/format";
 import type { ScanPreset } from "@/types";
 
 interface ScanLaunchStageProps {
@@ -20,6 +21,7 @@ interface ScanLaunchStageProps {
   onPresetChange: (preset: ScanPreset) => void;
   isWsl: boolean;
   os: string;
+  fullAuditRoots: readonly string[];
   defaultCustomHint: string;
   customPaths: string;
   onCustomPathsChange: (val: string) => void;
@@ -29,6 +31,8 @@ interface ScanLaunchStageProps {
   onIncludeEncryptedChange: (checked: boolean) => void;
   includeTests: boolean;
   onIncludeTestsChange: (checked: boolean) => void;
+  includeWideMemo: boolean;
+  onIncludeWideMemoChange: (checked: boolean) => void;
   hasPreviousScan: boolean;
   onStart: () => void;
   onBackToResults: () => void;
@@ -39,6 +43,7 @@ export function ScanLaunchStage({
   onPresetChange,
   isWsl,
   os,
+  fullAuditRoots,
   defaultCustomHint,
   customPaths,
   onCustomPathsChange,
@@ -48,11 +53,14 @@ export function ScanLaunchStage({
   onIncludeEncryptedChange,
   includeTests,
   onIncludeTestsChange,
+  includeWideMemo,
+  onIncludeWideMemoChange,
   hasPreviousScan,
   onStart,
   onBackToResults,
 }: ScanLaunchStageProps) {
   const showWslLabel = isWsl || os === "windows";
+  const rootsSummary = formatTargetRootsSummary(fullAuditRoots);
   const ctaLabel =
     preset === "full_audit"
       ? "전체 검사 시작"
@@ -85,9 +93,11 @@ export function ScanLaunchStage({
                 value="full_audit"
                 label="전체 검사"
                 description={
-                  isWsl
-                    ? "Windows 사용자 폴더와 WSL 홈의 문서·메모·접속 설정 전체"
-                    : "PC 전체의 문서·메모·환경변수(.env)·접속 설정 파일"
+                  rootsSummary
+                    ? `로컬 전체 드라이브·홈(${rootsSummary})의 문서·메모·환경변수(.env)·접속 설정 전수조사`
+                    : isWsl
+                      ? "Windows 로컬 드라이브 전체와 WSL 홈의 문서·메모·접속 설정 전체"
+                      : "PC 전체 드라이브의 문서·메모·환경변수(.env)·접속 설정 파일"
                 }
                 endContent={<Badge variant="blue" label="권장" />}
               />
@@ -146,6 +156,12 @@ export function ScanLaunchStage({
                   label="암호가 걸린 문서·압축파일(.xlsx, .hwp, .pdf, .zip) 포함"
                   value={includeEncrypted}
                   onChange={onIncludeEncryptedChange}
+                />
+                <CheckboxInput
+                  size="sm"
+                  label="추측성 메모 패턴까지 넓게 찾기 (오탐 포함)"
+                  value={includeWideMemo}
+                  onChange={onIncludeWideMemoChange}
                 />
                 <CheckboxInput
                   size="sm"

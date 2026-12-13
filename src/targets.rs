@@ -54,10 +54,101 @@ pub fn is_cloud_placeholder_file(meta: &Metadata) -> bool {
     }
 }
 
+/// Enumerates all local fixed disk roots (`C:\`, `D:\`, ...) on Windows, or mounted
+/// Windows local fixed drives (`/mnt/c`, `/mnt/d`, ...) under WSL2.
+pub fn local_fixed_drive_roots() -> Vec<PathBuf> {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::ffi::OsStrExt as _;
+        const DRIVE_FIXED: u32 = 3;
+
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetLogicalDrives() -> u32;
+            fn GetDriveTypeW(lp_root_path_name: *const u16) -> u32;
+        }
+
+        let mut drives = Vec::new();
+        let mask = unsafe { GetLogicalDrives() };
+        for idx in 0..26u8 {
+            if (mask & (1u32 << idx)) == 0 {
+                continue;
+            }
+            let letter = (b'A' + idx) as char;
+            let root = format!("{letter}:\\");
+            let wide: Vec<u16> = std::ffi::OsStr::new(&root)
+                .encode_wide()
+                .chain(std::iter::once(0))
+                .collect();
+            let dtype = unsafe { GetDriveTypeW(wide.as_ptr()) };
+            if dtype == DRIVE_FIXED {
+                drives.push(PathBuf::from(root));
+            }
+        }
+        drives
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        if !is_wsl() {
+            return Vec::new();
+        }
+        let Ok(mounts) = std::fs::read_to_string("/proc/mounts") else {
+            return Vec::new();
+        };
+        let mut drives = parse_wsl_local_drives_from_mounts(&mounts);
+        drives.sort();
+        drives.dedup();
+        drives
+    }
+}
+
+#[cfg_attr(target_os = "windows", allow(dead_code))]
+fn parse_wsl_local_drives_from_mounts(mounts: &str) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for line in mounts.lines() {
+        let mut cols = line.split_whitespace();
+        let Some(fs_spec) = cols.next() else {
+            continue;
+        };
+        let Some(mount_point) = cols.next() else {
+            continue;
+        };
+        let Some(fstype) = cols.next() else {
+            continue;
+        };
+        let opts = cols.next().unwrap_or("");
+        if !matches!(fstype, "drvfs" | "9p") {
+            continue;
+        }
+        let mp_bytes = mount_point.as_bytes();
+        let is_single_drive_mnt =
+            mount_point.starts_with("/mnt/") && mp_bytes.len() == 6 && mp_bytes[5].is_ascii_alphabetic();
+        if !is_single_drive_mnt {
+            continue;
+        }
+        let fs_bytes = fs_spec.as_bytes();
+        let is_drive_spec =
+            fs_bytes.len() >= 2 && fs_bytes[0].is_ascii_alphabetic() && fs_bytes[1] == b':';
+        let is_unc = fs_spec.starts_with("\\\\")
+            || fs_spec.starts_with("\\134\\134")
+            || opts.contains("path=\\\\")
+            || opts.contains("path=\\134\\134");
+        if is_drive_spec && !is_unc && (fstype == "drvfs" || opts.contains("aname=drvfs")) {
+            out.push(PathBuf::from(mount_point));
+        }
+    }
+    out
+}
+
 pub fn resolve_targets(preset: ScanPreset, custom_paths: &[String]) -> Vec<PathBuf> {
     let mut raw: Vec<PathBuf> = Vec::new();
     match preset {
         ScanPreset::FullAudit => {
+            #[cfg(target_os = "windows")]
+            {
+                raw.extend(local_fixed_drive_roots());
+            }
             if let Some(home) = dirs::home_dir() {
                 raw.push(home);
             }
@@ -72,9 +163,14 @@ pub fn resolve_targets(preset: ScanPreset, custom_paths: &[String]) -> Vec<PathB
             }
             push_app_config_roots(&mut raw);
             if is_wsl() {
-                for user_dir in wsl_windows_user_dirs() {
-                    push_quick_user_root(&user_dir, false, &mut raw);
-                    push_windows_roaming_configs(&user_dir, &mut raw);
+                let wsl_drives = local_fixed_drive_roots();
+                if wsl_drives.is_empty() {
+                    for user_dir in wsl_windows_user_dirs() {
+                        push_quick_user_root(&user_dir, false, &mut raw);
+                        push_windows_roaming_configs(&user_dir, &mut raw);
+                    }
+                } else {
+                    raw.extend(wsl_drives);
                 }
             }
         }
@@ -389,8 +485,71 @@ pub fn should_skip_dir(path: &Path) -> bool {
         "$recycle.bin"
             | "system volume information"
             | "windows"
+            | "windows.old"
+            | "recovery"
+            | "perflogs"
+            | "msocache"
+            | "config.msi"
+            | "$windows.~bt"
+            | "$windows.~ws"
+            | "$winreagent"
+            | "$sysreset"
+            | "onedrivetemp"
+            | "boot"
+            | "documents and settings"
+            | "application data"
+            | "local settings"
+            | "my documents"
+            | "nethood"
+            | "printhood"
+            | "sendto"
+            | "templates"
+            | "cookies"
+            | "recent"
+            | "start menu"
+            | "시작 메뉴"
             | "program files"
             | "program files (x86)"
+            | "windowsapps"
+            | "riot games"
+            | "riot client"
+            | "riot vanguard"
+            | "razer"
+            | "battle.net"
+            | "battle.net_components"
+            | "blizzard"
+            | "blizzard entertainment"
+            | "epic games"
+            | "xboxgames"
+            | "steam"
+            | "steamapps"
+            | "steam_settings"
+            | "monobleedingedge"
+            | "unrealengine"
+            | "tslgame"
+            | "larian studios"
+            | "path of exile 2"
+            | "battleye"
+            | ".antigravity"
+            | ".antigravity-ide"
+            | "antigravity-updater"
+            | "kimi-desktop"
+            | "kimi-desktop-updater"
+            | "cef"
+            | "ebwebview"
+            | "squirreltemp"
+            | "crashdumps"
+            | "crashreportclient"
+            | "d3dscache"
+            | "temporary internet files"
+            | "package cache"
+            | "softwaredistribution"
+            | "usoshared"
+            | "usoprivate"
+            | "ahnlab"
+            | "nprotect"
+            | "wizvera"
+            | "signkorea"
             | "node_modules"
             | "target"
             | ".venv"
@@ -475,8 +634,137 @@ pub fn should_skip_dir(path: &Path) -> bool {
         return true;
     }
 
-    let path_str = path.to_string_lossy().replace('\\', "/");
+    let raw_norm = path.to_string_lossy().replace('\\', "/");
+    let path_str = raw_norm.strip_prefix("//?/").unwrap_or(&raw_norm);
     let path_lower = path_str.to_ascii_lowercase();
+
+    // AppData allowlists: keep only credential/editor-relevant targets while skipping 200k+
+    // browser/updater/driver caches, and keep AppData/Local/Temp/<sub..> untouched when a test
+    // explicitly sets its scan root inside %TEMP%.
+    if let Some((_, after)) = path_lower.split_once("/appdata/local/") {
+        let top = after.split('/').next().unwrap_or("");
+        if !top.is_empty()
+            && top != "temp"
+            && !matches!(
+                top,
+                "dbeaverdata"
+                    | "aws"
+                    | "awstoolkit"
+                    | "gcloud"
+                    | "github cli"
+                    | "gh"
+                    | "rclone"
+                    | "op"
+                    | "ngrok"
+                    | "docker"
+                    | "postman"
+                    | "insomnia"
+                    | "bruno"
+                    | "heidisql"
+                    | "mobaxterm"
+                    | "mremoteng"
+                    | "navicat"
+                    | "tableplus"
+                    | "termius"
+                    | "openvpn"
+                    | "openvpn connect"
+                    | "notepad++"
+                    | "winscp"
+                    | "packages"
+            )
+        {
+            return true;
+        }
+    }
+
+    if let Some((_, after)) = path_lower.split_once("/appdata/roaming/") {
+        let mut parts = after.split('/');
+        let top = parts.next().unwrap_or("");
+        if !top.is_empty() {
+            let allowed_roaming = matches!(
+                top,
+                "filezilla"
+                    | "dbeaverdata"
+                    | "heidisql"
+                    | "mobaxterm"
+                    | "mremoteng"
+                    | "postman"
+                    | "insomnia"
+                    | "bruno"
+                    | "claude"
+                    | "cursor"
+                    | "code"
+                    | "windsurf"
+                    | "gcloud"
+                    | "gh"
+                    | "github cli"
+                    | "rclone"
+                    | "op"
+                    | "ngrok"
+                    | "stripe"
+                    | "vercel"
+                    | "supabase"
+                    | "fly"
+                    | "doppler"
+                    | "doctl"
+                    | "postgresql"
+                    | "navicat"
+                    | "tableplus"
+                    | "termius"
+                    | "openvpn"
+                    | "openvpn connect"
+                    | "notepad++"
+                    | "winscp"
+                    | "aws"
+                    | "azure"
+                    | "microsoft"
+            );
+            if !allowed_roaming {
+                return true;
+            }
+            if top == "microsoft"
+                && let Some(sub) = parts.next()
+            {
+                if sub != "windows" {
+                    return true;
+                }
+                if let Some(sub2) = parts.next() {
+                    if sub2 != "powershell" {
+                        return true;
+                    }
+                    if let Some(sub3) = parts.next()
+                        && sub3 != "psreadline"
+                    {
+                        return true;
+                    }
+                }
+            }
+            if matches!(top, "code" | "cursor" | "windsurf")
+                && let Some(sub) = parts.next()
+                && sub != "user"
+            {
+                return true;
+            }
+        }
+    }
+
+    // Inside AppData/Local/Packages, keep ONLY Windows 11 Notepad TabState and Windows Terminal,
+    // skipping heavy UWP caches inside those two and skipping all other UWP app packages.
+    if let Some((_, after)) = path_lower.split_once("/appdata/local/packages/") {
+        let pkg = after.split('/').next().unwrap_or("");
+        let is_target_uwp = pkg.starts_with("microsoft.windowsnotepad_")
+            || pkg.starts_with("microsoft.windowsterminal_");
+        if !is_target_uwp {
+            return true;
+        }
+        if matches!(
+            lower.as_str(),
+            "localcache" | "tempstate" | "roamingstate" | "ac" | "settings" | "systemappdata"
+        ) {
+            return true;
+        }
+    }
+
     // Note: `.git` itself is NOT skipped so `.git/config` Basic Auth URLs are scanned,
     // while heavy `.git/objects`, `.git/logs`, `.git/hooks`, `.git/refs` ARE skipped.
     // Top-level AI configs (`.gemini`, `.claude`, `.cursor`) stay scanned, while verbose
@@ -505,6 +793,12 @@ pub fn should_skip_dir(path: &Path) -> bool {
         || path_lower.ends_with("/cursor/user/history")
         || path_lower.ends_with("/windsurf/user/history")
         || path_lower.ends_with("/programdata/microsoft")
+        || path_lower.ends_with("/programdata/package cache")
+        || path_lower.ends_with("/programdata/docker")
+        || path_lower.ends_with("/programdata/nvidia corporation")
+        || path_lower.ends_with("/users/all users")
+        || path_lower.ends_with("/users/default")
+        || path_lower.ends_with("/users/default user")
         || path_lower.ends_with("/library/caches")
         || path_lower.ends_with("/.gemini/antigravity")
         || path_lower.ends_with("/.gemini/antigravity-browser-profile")
@@ -558,7 +852,6 @@ pub fn should_skip_dir(path: &Path) -> bool {
         || path_lower.ends_with("/.local/share/trash")
         || path_lower.ends_with("/go/pkg")
         || path_lower.ends_with("/appdata/local/programs")
-        || path_lower.ends_with("/appdata/local/packages")
         || path_lower.ends_with("/appdata/local/google")
         || path_lower.ends_with("/appdata/local/microsoft")
         || path_lower.ends_with("/appdata/local/mozilla")
@@ -580,7 +873,7 @@ pub fn should_skip_dir(path: &Path) -> bool {
     }
 
     matches!(
-        path_str.as_str(),
+        path_str,
         "/proc" | "/sys" | "/dev" | "/run" | "/usr" | "/snap" | "/tmp" | "/var/tmp"
     )
 }
@@ -804,6 +1097,58 @@ mod tests {
         assert!(!should_skip_dir(Path::new("/home/user/Desktop/temp")));
         assert!(!should_skip_dir(Path::new("/home/user/Downloads/tmp")));
         assert!(!should_skip_dir(Path::new("/home/user/.cargo")));
+
+        // Full-drive OS/recovery vs user directories & UWP Notepad TabState restoration
+        assert!(should_skip_dir(Path::new("/mnt/c/Recovery")));
+        assert!(should_skip_dir(Path::new("/mnt/d/$Recycle.Bin")));
+        assert!(should_skip_dir(Path::new("/mnt/d/System Volume Information")));
+        assert!(should_skip_dir(Path::new("/mnt/c/Windows.old")));
+        assert!(should_skip_dir(Path::new(
+            "/mnt/c/Users/User/AppData/Local/Packages/SpotifyAB.SpotifyMusic_zpdnekdrzrea0"
+        )));
+        assert!(!should_skip_dir(Path::new(
+            "/mnt/c/Users/User/AppData/Local/Packages"
+        )));
+        assert!(!should_skip_dir(Path::new(
+            "/mnt/c/Users/User/AppData/Local/Packages/Microsoft.WindowsNotepad_8wekyb3d8bbwe"
+        )));
+        assert!(!should_skip_dir(Path::new(
+            "/mnt/c/Users/User/AppData/Local/Packages/Microsoft.WindowsNotepad_8wekyb3d8bbwe/LocalState/TabState"
+        )));
+        assert!(should_skip_dir(Path::new(
+            "/mnt/c/Users/User/AppData/Local/Packages/Microsoft.WindowsNotepad_8wekyb3d8bbwe/LocalCache"
+        )));
+        assert!(!should_skip_dir(Path::new("/mnt/d/업무")));
+        assert!(!should_skip_dir(Path::new("/mnt/d/Projects")));
+        assert!(!should_skip_dir(Path::new("/mnt/c/work")));
+
+        // NTFS junctions, noisy AppData caches, and game folders vs legitimate AppData credential targets
+        assert!(should_skip_dir(Path::new("/mnt/c/Users/User/AppData/Local/Application Data")));
+        assert!(should_skip_dir(Path::new("/mnt/c/Users/User/Local Settings")));
+        assert!(should_skip_dir(Path::new("/mnt/c/Users/User/AppData/Local/Google")));
+        assert!(should_skip_dir(Path::new("/mnt/c/Users/User/AppData/Roaming/Microsoft/Teams")));
+        assert!(should_skip_dir(Path::new("/mnt/c/Users/User/AppData/Roaming/Code/CachedExtensionVSIXs")));
+        assert!(should_skip_dir(Path::new("/mnt/d/Riot Games")));
+        assert!(!should_skip_dir(Path::new(
+            "/mnt/c/Users/User/AppData/Local/Temp/lsa_test/Desktop"
+        )));
+        assert!(!should_skip_dir(Path::new(
+            "/mnt/c/Users/User/AppData/Roaming/FileZilla"
+        )));
+        assert!(!should_skip_dir(Path::new(
+            "/mnt/c/Users/User/AppData/Roaming/Microsoft/Windows/PowerShell/PSReadLine"
+        )));
+        assert!(!should_skip_dir(Path::new(
+            "/mnt/c/Users/User/AppData/Roaming/Code/User"
+        )));
+
+        let sample_mounts = "\
+C:\\134 /mnt/c 9p rw,noatime,aname=drvfs;path=C:\\;uid=1000 0 0\n\
+D:\\134 /mnt/d 9p rw,noatime,aname=drvfs;path=D:\\;uid=1000 0 0\n\
+\\\\server\\share /mnt/z 9p rw,noatime,aname=drvfs;path=\\\\server\\share;uid=1000 0 0\n\
+drivers /usr/lib/wsl/drivers 9p ro,nosuid 0 0\n";
+        let parsed = parse_wsl_local_drives_from_mounts(sample_mounts);
+        assert_eq!(parsed, vec![PathBuf::from("/mnt/c"), PathBuf::from("/mnt/d")]);
     }
 
     #[test]

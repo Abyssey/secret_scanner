@@ -35,6 +35,10 @@ export const api = {
     requestJson<{ ok: boolean; message: string }>("POST", "/api/reveal", {
       finding_id: findingId,
     }),
+  openFile: (findingId: string) =>
+    requestJson<{ ok: boolean; message: string }>("POST", "/api/open", {
+      finding_id: findingId,
+    }),
   recheck: () => requestJson<ScanSnapshot>("POST", "/api/recheck", {}),
   shutdown: () =>
     requestJson<{ ok: boolean; message: string }>("POST", "/api/shutdown", {}),

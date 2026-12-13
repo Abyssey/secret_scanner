@@ -85,6 +85,21 @@ export function statusDotVariant(
   }
 }
 
+export function severityBadgeVariant(
+  severity: Severity,
+): "red" | "orange" | "yellow" | "neutral" {
+  switch (severity) {
+    case "critical":
+      return "red";
+    case "high":
+      return "orange";
+    case "medium":
+      return "yellow";
+    case "info":
+      return "neutral";
+  }
+}
+
 export function isDocumentPriorityGroup(group: FileGroup): boolean {
   if (
     group.items.some(
@@ -112,12 +127,23 @@ export function isDocumentCategory(cat: FindingCategory): boolean {
   return cat === "password_document" || cat === "manual_review_memo";
 }
 
+export function isConfigCategory(cat: FindingCategory): boolean {
+  return (
+    cat === "secret_pattern" ||
+    cat === "credential_file" ||
+    cat === "remote_db_tool" ||
+    cat === "private_key_cert" ||
+    cat === "shell_history"
+  );
+}
+
 export function computeTabCounts(
   findings: readonly Finding[],
   acknowledgedPaths: ReadonlySet<string>,
 ): Record<ResultsTab, number> {
   const unresolvedFiles = new Set<string>();
   const docFiles = new Set<string>();
+  const configFiles = new Set<string>();
   const encryptedFiles = new Set<string>();
   const resolvedFiles = new Set<string>();
 
@@ -133,6 +159,9 @@ export function computeTabCounts(
     if (isDocumentCategory(f.category)) {
       docFiles.add(f.path);
     }
+    if (isConfigCategory(f.category)) {
+      configFiles.add(f.path);
+    }
     if (f.category === "encrypted_file") {
       encryptedFiles.add(f.path);
     }
@@ -141,6 +170,7 @@ export function computeTabCounts(
   return {
     unresolved: unresolvedFiles.size,
     documents: docFiles.size,
+    configs: configFiles.size,
     encrypted: encryptedFiles.size,
     resolved: resolvedFiles.size,
   };
@@ -161,6 +191,9 @@ export function groupFindings(
       continue;
     }
     if (tab === "documents" && (resolved || !isDocumentCategory(f.category))) {
+      continue;
+    }
+    if (tab === "configs" && (resolved || !isConfigCategory(f.category))) {
       continue;
     }
     if (tab === "encrypted" && (resolved || f.category !== "encrypted_file")) {
@@ -200,4 +233,36 @@ export function groupFindings(
   }
 
   return Array.from(map.values());
+}
+
+export function compactParentPath(fullPath: string): string {
+  const sep = fullPath.includes("\\") ? "\\" : "/";
+  const idx = fullPath.lastIndexOf(sep);
+  if (idx <= 0) return fullPath;
+  const parent = fullPath.slice(0, idx);
+  const parts = parent.split(/[/\\]/).filter(Boolean);
+  if (parts.length <= 3) return parent;
+  return `${parts[0]}${sep}…${sep}${parts.slice(-2).join(sep)}`;
+}
+
+export function summarizeGroupReason(group: FileGroup): string {
+  const firstRule = group.items[0]?.rule_name || "";
+  const distinctRules = new Set(group.items.map((item) => item.rule_name)).size;
+  if (distinctRules <= 1) {
+    return firstRule;
+  }
+  return `${firstRule} 외 ${formatCount(distinctRules - 1)}건`;
+}
+
+export function parseLineNumber(location: string): number | null {
+  const match = location.match(/(\d+)행/);
+  if (!match) return null;
+  const num = Number.parseInt(match[1], 10);
+  return Number.isFinite(num) && num >= 1 ? num : null;
+}
+
+export function formatTargetRootsSummary(roots: readonly string[]): string {
+  if (roots.length === 0) return "";
+  if (roots.length <= 3) return roots.join(", ");
+  return `${roots.slice(0, 3).join(", ")} 외 ${formatCount(roots.length - 3)}개`;
 }

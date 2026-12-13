@@ -6,13 +6,14 @@ import { HStack, VStack } from "@astryxdesign/core/Layout";
 import { ProgressBar } from "@astryxdesign/core/ProgressBar";
 import { StatusDot } from "@astryxdesign/core/StatusDot";
 import { Text } from "@astryxdesign/core/Text";
-import { formatCount } from "@/format";
+import { formatCount, formatTargetRootsSummary } from "@/format";
 import type { ScanPreset } from "@/types";
 
 interface ScanProgressStageProps {
   preset: ScanPreset;
   isWsl: boolean;
   os: string;
+  targetRoots: readonly string[];
   scannedFiles: number;
   elapsedMs: number;
   currentPath: string;
@@ -23,6 +24,7 @@ export function ScanProgressStage({
   preset,
   isWsl,
   os,
+  targetRoots,
   scannedFiles,
   elapsedMs,
   currentPath,
@@ -37,16 +39,24 @@ export function ScanProgressStage({
           ? "WSL 환경 검사"
           : "개발·접속 설정 검사"
         : "특정 경로 검사";
+  const rootsSummary = formatTargetRootsSummary(targetRoots);
 
   return (
     <Center axis="both" height="100%" minHeight={480} padding={5}>
       <Card padding={5} width={560} maxWidth="100%">
         <VStack gap={4}>
           <HStack hAlign="between" vAlign="center">
-            <HStack gap={2} vAlign="center">
-              <StatusDot variant="accent" label="파일 검사 중" isPulsing />
-              <Heading level={4}>{`${scopeTitle} 진행 중`}</Heading>
-            </HStack>
+            <VStack gap={0.5}>
+              <HStack gap={2} vAlign="center">
+                <StatusDot variant="accent" label="파일 검사 중" isPulsing />
+                <Heading level={4}>{`${scopeTitle} 진행 중`}</Heading>
+              </HStack>
+              {rootsSummary ? (
+                <Text type="supporting" color="secondary" maxLines={1}>
+                  {`검사 대상: ${rootsSummary}`}
+                </Text>
+              ) : null}
+            </VStack>
             <Text type="supporting" color="secondary" hasTabularNumbers>
               {`${formatCount(scannedFiles)}개 파일 · ${(elapsedMs / 1000).toFixed(1)}초`}
             </Text>

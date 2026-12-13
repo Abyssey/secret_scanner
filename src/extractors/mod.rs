@@ -27,6 +27,7 @@ pub fn file_ext_lower(path: &Path) -> String {
         .unwrap_or_default()
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn extract_and_scan_file(
     path: &Path,
     meta: &Metadata,
@@ -35,6 +36,7 @@ pub fn extract_and_scan_file(
     include_encrypted: bool,
     custom_keywords: &[String],
     include_test_files: bool,
+    include_wide_memo: bool,
 ) -> Vec<RawFinding> {
     if !include_test_files && is_test_source_file(path) {
         return Vec::new();
@@ -106,7 +108,7 @@ pub fn extract_and_scan_file(
                     Some("메모장 임시탭"),
                     &decoded,
                     size_bytes,
-                    true,
+                    include_wide_memo,
                     custom_keywords,
                 );
                 results.append(&mut hits);
@@ -210,7 +212,13 @@ pub fn extract_and_scan_file(
             results.append(&mut hits);
         }
     } else if ext == "zip" {
-        let mut hits = zip_scan::scan_zip_in_memory(&bytes, rules, include_encrypted, custom_keywords);
+        let mut hits = zip_scan::scan_zip_in_memory(
+            &bytes,
+            rules,
+            include_encrypted,
+            custom_keywords,
+            include_wide_memo,
+        );
         results.append(&mut hits);
     } else if let Some(decoded) = text::decode_text_bytes(&bytes) {
         let scan_body: &str = if ext == "rs" && !include_test_files {
@@ -223,20 +231,22 @@ pub fn extract_and_scan_file(
             None,
             scan_body,
             size_bytes,
-            true,
+            include_wide_memo,
             custom_keywords,
         );
         let has_actionable = !results.is_empty() || !hits.is_empty();
         results.append(&mut hits);
 
-        // Layer E: Unlabeled small text memo manual-review bucket (metadata-only!)
-        if let Some(memo_hit) = check_manual_review_memo(
-            path,
-            size_bytes,
-            modified_epoch,
-            scan_body,
-            has_actionable,
-        ) {
+        // Layer E: Unlabeled small text memo manual-review bucket (opt-in wide memo mode only)
+        if include_wide_memo
+            && let Some(memo_hit) = check_manual_review_memo(
+                path,
+                size_bytes,
+                modified_epoch,
+                scan_body,
+                has_actionable,
+            )
+        {
             results.push(memo_hit);
         }
     }

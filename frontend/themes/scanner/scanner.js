@@ -323,7 +323,10 @@ export const scannerTheme = {
     },
     "item": {
       "selected": {
-        "--color-text-secondary": "light-dark(#474747, #c6c6c6)"
+        "--color-text-secondary": "light-dark(#474747, #c6c6c6)",
+        "backgroundColor": "var(--color-neutral)",
+        "color": "var(--color-text-primary)",
+        "boxShadow": "inset 0 0 0 1px var(--color-border)"
       }
     },
     "tree-list-item": {
@@ -483,12 +486,11 @@ export const scannerTheme = {
     },
     "code-block": {
       "base": {
-        "colorScheme": "dark",
-        "backgroundColor": "#0d1117",
-        "color": "#e6edf3",
+        "backgroundColor": "var(--color-syntax-background)",
+        "color": "var(--color-text-primary)",
         "borderWidth": "1px",
         "borderStyle": "solid",
-        "borderColor": "#30363d",
+        "borderColor": "var(--color-border)",
         "borderRadius": "8px",
         "fontSize": "0.8125rem",
         "lineHeight": "1.55"

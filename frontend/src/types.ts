@@ -84,6 +84,7 @@ export interface ScanStartPayload {
   include_encrypted: boolean;
   custom_keywords: string[];
   include_test_files: boolean;
+  include_wide_memo: boolean;
 }
 
 export interface FileGroup {
@@ -98,4 +99,9 @@ export interface FileGroup {
   items: Finding[];
 }
 
-export type ResultsTab = "unresolved" | "documents" | "encrypted" | "resolved";
+export type ResultsTab =
+  | "unresolved"
+  | "documents"
+  | "configs"
+  | "encrypted"
+  | "resolved";

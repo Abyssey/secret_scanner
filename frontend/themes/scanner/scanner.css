@@ -421,6 +421,9 @@
 
   .astryx-item[data-selected="selected"] {
     --color-text-secondary: light-dark(#474747, #c6c6c6);
+    background-color: var(--color-neutral);
+    color: var(--color-text-primary);
+    box-shadow: inset 0 0 0 1px var(--color-border);
   }
 
   .astryx-tree-list-item[data-selected="selected"] {
@@ -592,12 +595,11 @@
   }
 
   .astryx-code-block {
-    color-scheme: dark;
-    background-color: #0d1117;
-    color: #e6edf3;
+    background-color: var(--color-syntax-background);
+    color: var(--color-text-primary);
     border-width: 1px;
     border-style: solid;
-    border-color: #30363d;
+    border-color: var(--color-border);
     border-radius: 8px;
     font-size: 0.8125rem;
     line-height: 1.55;

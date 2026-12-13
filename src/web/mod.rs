@@ -9,7 +9,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use crate::model::{AppInfo, PresetPreview, SafetyProofInfo, ScanPreset, ScanRequest};
-use crate::reveal::reveal_in_file_manager;
+use crate::reveal::{open_file_safely, reveal_in_file_manager};
 use crate::scanner::ScannerEngine;
 use crate::security::{
     constant_time_eq, generate_session_token, validate_host_header, validate_same_origin,
@@ -415,6 +415,51 @@ fn handle_connection(
                                 ok: true,
                                 message: "파일 위치를 탐색기에서 열었습니다.".to_string(),
                             },
+                            None,
+                        ),
+                        Err(err) => send_json(
+                            &mut stream,
+                            "400 Bad Request",
+                            &ApiErr {
+                                ok: false,
+                                error: err,
+                            },
+                            None,
+                        ),
+                    }
+                }
+                Err(e) => send_json(
+                    &mut stream,
+                    "400 Bad Request",
+                    &ApiErr {
+                        ok: false,
+                        error: format!("잘못된 요청 JSON: {e}"),
+                    },
+                    None,
+                ),
+            }
+        }
+        ("POST", "/api/open") => {
+            let parsed: Result<RevealPayload, _> = serde_json::from_slice(&req.body);
+            match parsed {
+                Ok(payload) => {
+                    let Some(target_path) = scanner.lookup_finding_path(&payload.finding_id) else {
+                        send_json(
+                            &mut stream,
+                            "404 Not Found",
+                            &ApiErr {
+                                ok: false,
+                                error: "현재 스캔 목록에 없는 탐지 ID입니다.".to_string(),
+                            },
+                            None,
+                        );
+                        return;
+                    };
+                    match open_file_safely(&target_path) {
+                        Ok(message) => send_json(
+                            &mut stream,
+                            "200 OK",
+                            &ApiOk { ok: true, message },
                             None,
                         ),
                         Err(err) => send_json(

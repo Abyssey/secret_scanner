@@ -163,6 +163,191 @@ pub fn reveal_in_file_manager(path: &Path) -> Result<(), String> {
     Err("현재 OS에서는 파일 탐색기 자동 열기를 지원하지 않습니다.".to_string())
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileOpenAction {
+    TextEditor,
+    DefaultViewer,
+    RevealOnly,
+}
+
+/// Routes every discovered file safely when the user clicks "파일 열기":
+/// - Executables, binaries, shortcuts, and opaque key vaults never execute (`RevealOnly`).
+/// - Rich documents (`.xlsx`, `.docx`, `.hwp`, `.hwpx`, `.pdf`, `.zip`, etc.) open in their OS viewer.
+/// - Scripts (`.bat`, `.ps1`, `.vbs`, `.js`), `.env*`, configs, and text notes open directly in a
+///   plain-text editor (`notepad.exe` on Windows/WSL) to prevent accidental execution or "Open with" prompts.
+pub fn classify_open_action(path: &Path) -> FileOpenAction {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .unwrap_or_default();
+
+    if matches!(
+        ext.as_str(),
+        "exe"
+            | "dll"
+            | "sys"
+            | "msi"
+            | "msp"
+            | "scr"
+            | "com"
+            | "pif"
+            | "cpl"
+            | "msc"
+            | "jar"
+            | "lnk"
+            | "url"
+            | "scf"
+            | "desktop"
+            | "bin"
+            | "db"
+            | "sqlite"
+            | "sqlite3"
+            | "kdbx"
+            | "p12"
+            | "pfx"
+            | "jks"
+            | "keystore"
+            | "gpg"
+            | "pgp"
+            | "age"
+            | "dmg"
+            | "iso"
+            | "img"
+    ) {
+        return FileOpenAction::RevealOnly;
+    }
+
+    if matches!(
+        ext.as_str(),
+        "xlsx"
+            | "xls"
+            | "xlsm"
+            | "xlsb"
+            | "docx"
+            | "doc"
+            | "pptx"
+            | "ppt"
+            | "hwp"
+            | "hwpx"
+            | "pdf"
+            | "rtf"
+            | "odt"
+            | "ods"
+            | "odp"
+            | "zip"
+            | "7z"
+            | "rar"
+    ) {
+        return FileOpenAction::DefaultViewer;
+    }
+
+    FileOpenAction::TextEditor
+}
+
+#[cfg_attr(not(any(target_os = "windows", target_os = "linux")), allow(dead_code))]
+fn strip_win_verbatim(path: &Path) -> String {
+    let raw = path.to_string_lossy();
+    raw.strip_prefix(r"\\?\").unwrap_or(&raw).to_string()
+}
+
+/// Safely opens the finding target file (or falls back to revealing its folder for binaries).
+pub fn open_file_safely(path: &Path) -> Result<String, String> {
+    if !path.exists() {
+        return Err("해당 파일이 이미 삭제되었거나 존재하지 않습니다.".to_string());
+    }
+    if path.is_dir() {
+        reveal_in_file_manager(path)?;
+        return Ok("폴더 위치를 탐색기에서 열었습니다.".to_string());
+    }
+
+    let action = classify_open_action(path);
+    if action == FileOpenAction::RevealOnly {
+        reveal_in_file_manager(path)?;
+        return Ok("실행·바이너리 파일은 안전을 위해 폴더 위치만 열었습니다.".to_string());
+    }
+
+    let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+
+    #[cfg(target_os = "windows")]
+    {
+        let clean = strip_win_verbatim(&canonical);
+        match action {
+            FileOpenAction::TextEditor => {
+                Command::new("notepad.exe")
+                    .arg(&clean)
+                    .spawn()
+                    .map_err(|e| format!("메모장 실행 실패: {e}"))?;
+                return Ok("메모장에서 파일을 열었습니다.".to_string());
+            }
+            FileOpenAction::DefaultViewer => {
+                Command::new("explorer.exe")
+                    .arg(&clean)
+                    .spawn()
+                    .map_err(|e| format!("기본 프로그램 실행 실패: {e}"))?;
+                return Ok("기본 연결 프로그램으로 파일을 열었습니다.".to_string());
+            }
+            FileOpenAction::RevealOnly => unreachable!(),
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        match action {
+            FileOpenAction::TextEditor => {
+                Command::new("open")
+                    .arg("-t")
+                    .arg(&canonical)
+                    .spawn()
+                    .map_err(|e| format!("텍스트 편집기 실행 실패: {e}"))?;
+                return Ok("텍스트 편집기에서 파일을 열었습니다.".to_string());
+            }
+            FileOpenAction::DefaultViewer => {
+                Command::new("open")
+                    .arg(&canonical)
+                    .spawn()
+                    .map_err(|e| format!("기본 프로그램 실행 실패: {e}"))?;
+                return Ok("기본 연결 프로그램으로 파일을 열었습니다.".to_string());
+            }
+            FileOpenAction::RevealOnly => unreachable!(),
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        let path_str = canonical.to_string_lossy().into_owned();
+        if crate::targets::is_wsl()
+            && let Some(win_path) = wsl_to_windows_path(&path_str)
+        {
+            match action {
+                FileOpenAction::TextEditor => {
+                    std::thread::spawn(move || {
+                        let _ = Command::new("notepad.exe").arg(&win_path).spawn();
+                    });
+                    return Ok("메모장에서 파일을 열었습니다.".to_string());
+                }
+                FileOpenAction::DefaultViewer => {
+                    std::thread::spawn(move || {
+                        let _ = Command::new("explorer.exe").arg(&win_path).spawn();
+                    });
+                    return Ok("기본 연결 프로그램으로 파일을 열었습니다.".to_string());
+                }
+                FileOpenAction::RevealOnly => unreachable!(),
+            }
+        }
+
+        let _ = strip_win_verbatim(&canonical);
+        Command::new("xdg-open")
+            .arg(&canonical)
+            .spawn()
+            .map_err(|e| format!("파일 열기(xdg-open) 실패: {e}"))?;
+        return Ok("기본 프로그램으로 파일을 열었습니다.".to_string());
+    }
+
+    #[allow(unreachable_code)]
+    Err("현재 OS에서는 파일 직접 열기를 지원하지 않습니다.".to_string())
+}
+
 /// Opens the local loopback dashboard URL in the user's default browser.
 pub fn open_url_in_browser(url: &str) -> Result<(), String> {
     #[cfg(target_os = "windows")]
@@ -203,7 +388,43 @@ pub fn open_url_in_browser(url: &str) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::wsl_to_windows_path;
+    use super::{FileOpenAction, classify_open_action, wsl_to_windows_path};
+    use std::path::Path;
+
+    #[test]
+    fn classifies_open_actions_safely() {
+        for txt in [
+            ".env",
+            ".env.local",
+            "/home/u/.ssh/config",
+            "deploy.bat",
+            "setup.ps1",
+            "helper.vbs",
+            "app.js",
+            "memo.txt",
+            "mcp.json",
+        ] {
+            assert_eq!(
+                classify_open_action(Path::new(txt)),
+                FileOpenAction::TextEditor,
+                "expected TextEditor for {txt}"
+            );
+        }
+        for doc in ["accounts.xlsx", "report.hwp", "secret.pdf", "backup.zip"] {
+            assert_eq!(
+                classify_open_action(Path::new(doc)),
+                FileOpenAction::DefaultViewer,
+                "expected DefaultViewer for {doc}"
+            );
+        }
+        for bin in ["tool.exe", "shortcut.lnk", "vault.kdbx", "draft.bin", "cert.p12"] {
+            assert_eq!(
+                classify_open_action(Path::new(bin)),
+                FileOpenAction::RevealOnly,
+                "expected RevealOnly for {bin}"
+            );
+        }
+    }
 
     #[test]
     fn converts_wsl_mnt_paths_without_subprocess() {

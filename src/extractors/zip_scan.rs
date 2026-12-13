@@ -19,6 +19,7 @@ pub fn scan_zip_in_memory(
     rules: &RuleEngine,
     include_encrypted: bool,
     custom_keywords: &[String],
+    include_wide_memo: bool,
 ) -> Vec<RawFinding> {
     let Ok(mut archive) = ZipArchive::new(Cursor::new(bytes)) else {
         return Vec::new();
@@ -168,7 +169,7 @@ pub fn scan_zip_in_memory(
                 Some(&prefix),
                 &decoded,
                 entry_bytes.len() as u64,
-                true,
+                include_wide_memo,
                 custom_keywords,
             );
             findings.append(&mut hits);

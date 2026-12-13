@@ -4,7 +4,6 @@ import { AppShell } from "@astryxdesign/core/AppShell";
 import { Card } from "@astryxdesign/core/Card";
 import { Center } from "@astryxdesign/core/Center";
 import { EmptyState } from "@astryxdesign/core/EmptyState";
-import { Layout, LayoutContent } from "@astryxdesign/core/Layout";
 import { useToast } from "@astryxdesign/core/Toast";
 import { api } from "./api";
 import { useColorMode } from "./colorMode";
@@ -42,12 +41,13 @@ export function App() {
   const [keywords, setKeywords] = useState("");
   const [includeEncrypted, setIncludeEncrypted] = useState(true);
   const [includeTests, setIncludeTests] = useState(false);
+  const [includeWideMemo, setIncludeWideMemo] = useState(false);
 
   const [showSetup, setShowSetup] = useState(true);
   const [tab, setTab] = useState<ResultsTab>("unresolved");
   const [query, setQuery] = useState("");
   const [acknowledgedPaths, setAcknowledgedPaths] = useState<Set<string>>(() => new Set());
-  const [expandedPaths, setExpandedPaths] = useState<Set<string>>(() => new Set());
+  const [selectedPath, setSelectedPath] = useState<string | null>(null);
 
   const [isProofOpen, setIsProofOpen] = useState(false);
   const [isShutdownOpen, setIsShutdownOpen] = useState(false);
@@ -176,7 +176,7 @@ export function App() {
       return;
     }
 
-    setExpandedPaths(new Set());
+    setSelectedPath(null);
     setAcknowledgedPaths(new Set());
     setTab("unresolved");
     setShowSetup(false);
@@ -196,6 +196,7 @@ export function App() {
         include_encrypted: includeEncrypted,
         custom_keywords: parsedKeywords,
         include_test_files: includeTests,
+        include_wide_memo: includeWideMemo,
       });
       await refreshStatus();
       stopPolling();
@@ -222,6 +223,22 @@ export function App() {
         type: "error",
         body: err instanceof Error ? err.message : "중지 요청 실패",
         uniqueID: "cancel-error",
+      });
+    }
+  };
+
+  const handleOpenFile = async (findingId: string) => {
+    try {
+      const res = await api.openFile(findingId);
+      showToast({
+        body: res.message || "파일을 열었습니다.",
+        uniqueID: "open-ok",
+      });
+    } catch (err) {
+      showToast({
+        type: "error",
+        body: err instanceof Error ? err.message : "파일 열기 실패",
+        uniqueID: "open-err",
       });
     }
   };
@@ -256,15 +273,6 @@ export function App() {
     });
   };
 
-  const handleToggleExpand = (path: string) => {
-    setExpandedPaths((prev) => {
-      const next = new Set(prev);
-      if (next.has(path)) next.delete(path);
-      else next.add(path);
-      return next;
-    });
-  };
-
   const handleCopyPath = async (path: string) => {
     try {
       await navigator.clipboard.writeText(path);
@@ -295,6 +303,9 @@ export function App() {
   const isWsl = Boolean(appInfo?.is_wsl);
   const os = appInfo?.os || "";
 
+  const fullAuditRoots =
+    appInfo?.preset_previews.find((p) => p.preset === "full_audit")?.sample_paths || [];
+
   if (isTerminated) {
     return (
       <Center axis="both" minHeight={520} padding={6}>
@@ -320,7 +331,7 @@ export function App() {
       }
       mobileNav={false}
       variant="section"
-      height={showResultsView ? "auto" : "fill"}
+      height="fill"
       contentPadding={0}
     >
       {isVisuallyRunning ? (
@@ -328,6 +339,7 @@ export function App() {
           preset={preset}
           isWsl={isWsl}
           os={os}
+          targetRoots={snapshot.target_roots}
           scannedFiles={snapshot.scanned_files}
           elapsedMs={snapshot.elapsed_ms}
           currentPath={snapshot.current_path}
@@ -339,6 +351,7 @@ export function App() {
           onPresetChange={setPreset}
           isWsl={isWsl}
           os={os}
+          fullAuditRoots={fullAuditRoots}
           defaultCustomHint={appInfo?.default_custom_hint || ""}
           customPaths={customPaths}
           onCustomPathsChange={setCustomPaths}
@@ -348,38 +361,32 @@ export function App() {
           onIncludeEncryptedChange={setIncludeEncrypted}
           includeTests={includeTests}
           onIncludeTestsChange={setIncludeTests}
+          includeWideMemo={includeWideMemo}
+          onIncludeWideMemoChange={setIncludeWideMemo}
           hasPreviousScan={hasScanned}
           onStart={() => void handleStart()}
           onBackToResults={() => setShowSetup(false)}
         />
       ) : (
-        <Layout
-          contentWidth={960}
-          padding={5}
-          height="auto"
-          content={
-            <LayoutContent>
-              <ResultsSection
-                snapshot={snapshot}
-                preset={preset}
-                isWsl={isWsl}
-                os={os}
-                tab={tab}
-                onTabChange={setTab}
-                query={query}
-                onQueryChange={setQuery}
-                acknowledgedPaths={acknowledgedPaths}
-                expandedPaths={expandedPaths}
-                onToggleExpand={handleToggleExpand}
-                onReveal={(id) => void handleReveal(id)}
-                onToggleAck={handleToggleAck}
-                onCopyPath={(p) => void handleCopyPath(p)}
-                onRecheck={() => void handleRecheck(false)}
-                onChangeScope={() => setShowSetup(true)}
-                onRescan={() => void handleStart()}
-              />
-            </LayoutContent>
-          }
+        <ResultsSection
+          snapshot={snapshot}
+          preset={preset}
+          isWsl={isWsl}
+          os={os}
+          tab={tab}
+          onTabChange={setTab}
+          query={query}
+          onQueryChange={setQuery}
+          acknowledgedPaths={acknowledgedPaths}
+          selectedPath={selectedPath}
+          onSelectPath={setSelectedPath}
+          onOpenFile={(id) => void handleOpenFile(id)}
+          onReveal={(id) => void handleReveal(id)}
+          onToggleAck={handleToggleAck}
+          onCopyPath={(p) => void handleCopyPath(p)}
+          onRecheck={() => void handleRecheck(false)}
+          onChangeScope={() => setShowSetup(true)}
+          onRescan={() => void handleStart()}
         />
       )}
 

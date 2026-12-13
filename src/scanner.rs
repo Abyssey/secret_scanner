@@ -124,6 +124,7 @@ impl ScannerEngine {
                 req.include_encrypted,
                 &keywords,
                 req.include_test_files,
+                req.include_wide_memo,
                 &rules,
                 &cancel_flag,
                 Some(&state),
@@ -154,6 +155,7 @@ impl ScannerEngine {
             req.include_encrypted,
             &keywords,
             req.include_test_files,
+            req.include_wide_memo,
             &self.rules,
             &self.cancel_flag,
             None,
@@ -313,6 +315,7 @@ fn execute_scan(
     include_encrypted: bool,
     custom_keywords: &[String],
     include_test_files: bool,
+    include_wide_memo: bool,
     rules: &RuleEngine,
     cancel_flag: &AtomicBool,
     live_state: Option<&Arc<RwLock<ScanSnapshot>>>,
@@ -369,6 +372,7 @@ fn execute_scan(
                         include_encrypted,
                         custom_keywords,
                         include_test_files,
+                        include_wide_memo,
                         cancel_flag,
                         scanned_ref,
                         skipped_ref,
@@ -438,6 +442,7 @@ fn process_batch(
     include_encrypted: bool,
     custom_keywords: &[String],
     include_test_files: bool,
+    include_wide_memo: bool,
     cancel_flag: &AtomicBool,
     scanned_files: &AtomicUsize,
     skipped_files: &AtomicUsize,
@@ -480,6 +485,7 @@ fn process_batch(
                 include_encrypted,
                 custom_keywords,
                 include_test_files,
+                include_wide_memo,
             );
             if raw_hits.is_empty() {
                 return Vec::new();

@@ -66,6 +66,7 @@ fn scans_env_vendor_keys_and_suppresses_invalid_and_placeholders() {
         include_encrypted: true,
         custom_keywords: vec![],
         include_test_files: false,
+        include_wide_memo: false,
     });
 
     assert_eq!(snap.status, ScanStatus::Completed);
@@ -134,6 +135,7 @@ fn scans_cp949_korean_tabular_small_memos_and_recheck() {
         include_encrypted: true,
         custom_keywords: vec![],
         include_test_files: false,
+        include_wide_memo: true,
     });
 
     assert!(
@@ -322,6 +324,7 @@ fn scans_plaintext_ooxml_hwp_and_pdf_documents() {
         include_encrypted: true,
         custom_keywords: vec![],
         include_test_files: false,
+        include_wide_memo: false,
     });
 
     for expected_file in [
@@ -429,6 +432,7 @@ fn detects_all_encrypted_file_formats() {
         include_encrypted: true,
         custom_keywords: vec![],
         include_test_files: false,
+        include_wide_memo: false,
     });
 
     for name in [
@@ -488,6 +492,7 @@ fn detects_remote_db_tools_and_deduplicates_targets() {
         include_encrypted: true,
         custom_keywords: vec![],
         include_test_files: false,
+        include_wide_memo: false,
     });
 
     assert!(snap.findings.iter().any(|f| f.path.ends_with("prod.xsh")));
@@ -567,6 +572,7 @@ fn scans_unencrypted_zip_archive_legacy_xls_and_git_config_in_memory() {
         include_encrypted: true,
         custom_keywords: vec![],
         include_test_files: false,
+        include_wide_memo: false,
     });
 
     assert!(
@@ -656,6 +662,7 @@ fn detects_all_five_unlabeled_memo_layers_and_avoids_false_positives() {
         include_encrypted: true,
         custom_keywords: vec!["우리회사포털".to_string()],
         include_test_files: false,
+        include_wide_memo: true,
     });
 
     assert!(
@@ -786,6 +793,7 @@ fn suppresses_real_world_lockfile_code_doc_and_dummy_false_positives() {
         include_encrypted: true,
         custom_keywords: vec![],
         include_test_files: false,
+        include_wide_memo: true,
     });
 
     // Only Desktop/.env's `file.env` (High) + memo_metrics.txt's Layer E Info ManualReviewMemo may appear;
@@ -897,6 +905,7 @@ fn suppresses_dockerfile_test_templates_tableau_and_classifies_ai_cli_tokens() {
         include_encrypted: true,
         custom_keywords: vec![],
         include_test_files: false,
+        include_wide_memo: false,
     });
 
     assert!(
@@ -982,6 +991,7 @@ fn suppresses_dockerfile_test_templates_tableau_and_classifies_ai_cli_tokens() {
         include_encrypted: true,
         custom_keywords: vec![],
         include_test_files: true,
+        include_wide_memo: false,
     });
     assert!(
         snap_with_tests
@@ -1058,6 +1068,7 @@ fn detects_2026_config_and_vpn_targets_while_skipping_toolchain_noise() {
         include_encrypted: true,
         custom_keywords: vec![],
         include_test_files: false,
+        include_wide_memo: false,
     });
 
     assert!(snap.findings.iter().any(|f| f.path.ends_with("hosts.yml")));
@@ -1115,6 +1126,7 @@ fn suppresses_firebase_public_key_indirect_jsonl_ref_and_long_prose_txt() {
         include_encrypted: true,
         custom_keywords: vec![],
         include_test_files: false,
+        include_wide_memo: true,
     });
 
     assert!(!snap.findings.iter().any(|f| f.path.ends_with("transcript.jsonl")));
@@ -1290,6 +1302,7 @@ fn red_team_extractor_edge_cases_hwp_tab_biff8_odd_ooxml_pdf_kerning_zip_and_not
         include_encrypted: true,
         custom_keywords: vec![],
         include_test_files: false,
+        include_wide_memo: false,
     });
 
     for expected in [
@@ -1325,4 +1338,62 @@ fn red_team_extractor_edge_cases_hwp_tab_biff8_odd_ooxml_pdf_kerning_zip_and_not
             assert!(!f.masked_match.contains(secret));
         }
     }
+}
+
+#[test]
+fn high_precision_integration_eliminates_speculative_fp_and_supports_wide_memo_toggle() {
+    let dir = TempDir::new("high_precision");
+    let desktop = dir.path.join("Desktop");
+    fs::create_dir_all(&desktop).unwrap();
+
+    fs::write(
+        desktop.join("일반메모_노이즈.txt"),
+        "a / b123!\nfoo | Bar99!\nmax-pw: 120px\npw 2026-12\n비밀번호 유효기간: 90일\n암호 알고리즘: AES-256\nrender_pass = \"ok_123\"\n",
+    )
+    .unwrap();
+    fs::write(desktop.join("추측메모.txt"), "hong.gildong / Pass2026!\n").unwrap();
+    fs::write(
+        desktop.join("사내_노트.txt"),
+        "사내ERP 비밀번호: KorP@ss2026!\nPW: Office#2026\n",
+    )
+    .unwrap();
+
+    let scanner = ScannerEngine::new();
+    let default_snap = scanner.run_blocking_scan(ScanRequest {
+        preset: ScanPreset::CustomPaths,
+        custom_paths: vec![dir.path.to_string_lossy().into_owned()],
+        include_encrypted: true,
+        custom_keywords: vec![],
+        include_test_files: false,
+        include_wide_memo: false,
+    });
+    assert!(!default_snap.findings.iter().any(|f| f.path.ends_with("일반메모_노이즈.txt")));
+    assert!(!default_snap.findings.iter().any(|f| f.path.ends_with("추측메모.txt")));
+    assert_eq!(
+        default_snap
+            .findings
+            .iter()
+            .filter(|f| f.path.ends_with("사내_노트.txt"))
+            .count(),
+        2
+    );
+
+    let wide_snap = scanner.run_blocking_scan(ScanRequest {
+        preset: ScanPreset::CustomPaths,
+        custom_paths: vec![dir.path.to_string_lossy().into_owned()],
+        include_encrypted: true,
+        custom_keywords: vec![],
+        include_test_files: false,
+        include_wide_memo: true,
+    });
+    assert!(wide_snap.findings.iter().any(|f| f.path.ends_with("추측메모.txt")));
+    let wide_noise: Vec<_> = wide_snap
+        .findings
+        .iter()
+        .filter(|f| f.path.ends_with("일반메모_노이즈.txt") && f.severity != Severity::Info)
+        .collect();
+    assert!(
+        wide_noise.is_empty(),
+        "unexpected wide noise findings: {wide_noise:#?}"
+    );
 }

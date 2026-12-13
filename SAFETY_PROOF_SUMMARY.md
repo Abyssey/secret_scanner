@@ -58,13 +58,18 @@
 - **자동화 테스트 (`cargo test --all-targets`)**: 총 **76개 테스트 통과** (단위 41 + 통합 31 + 보안감사 4, 실패 0건) + **`npx astryx doctor --built .`** (`28 pass, 0 warn, 0 fail`) + **`impeccable detect`** (`[]`)
 - **정적 린트 (`cargo clippy --all-targets -- -D warnings`)**: 경고 **0건**
 - **메모리·FD·종료 스트레스 검증 (10회 연속 스캔, Linux ELF `12,774,976` B)**: `VmRSS 10,260 kB → 20,608 kB` 수렴(`VmHWM 20,608 kB`), 열려 있는 FD **`4`개 유지**, `/api/shutdown` 종료 코드 `0`, 잔류 좀비 프로세스 **`0`건**
-- **ELF / PE32+ 기계어 심볼 감사**: 아웃바운드 `connect`·`WSAConnect`·`sendto`·DNS(`getaddrinfo`)·파일삭제(`DeleteFileW`/`RemoveDirectoryW`/`unlink`)·DPAPI(`CryptUnprotectData`) 심볼 **0건**
-- **실측 성능 벤치마크 (`.exe` `12,451,840` B)**:
+- **ELF / PE32+ 기계어 심볼 감사**: GitHub Releases `v2.2.0` 공식 `local-secret-audit.exe` (`12,135,936` B, `objdump -p`) 및 로컬 빌드 ELF/PE32+ 모두 아웃바운드 `connect`·`WSAConnect`·`sendto`·DNS(`getaddrinfo`)·파일삭제(`DeleteFileW`/`RemoveDirectoryW`/`unlink`)·DPAPI(`CryptUnprotectData`) 심볼 **0건**
+- **실측 성능 벤치마크 (로컬 크로스 빌드 `.exe` `12,451,840` B)**:
   - **`전체 검사` (`C:\` + `D:\` 22,905개 파일)**: **14,650 ms**, 스티커 메모(`plum.sqlite-wal` ID/PW 쌍)·Desktop `새 텍스트 문서.txt`(`paired_id: "dty"`) `Critical` 최상위 배치, 탐지 **181건 / 39개 파일**
   - **`WSL 환경 검사` (`\\wsl.localhost\Ubuntu\home` 7,642개 파일)**: **42,417 ms**, 리눅스 홈 `.env`·세션 토큰 **18건 / 8개 파일** 탐지
-- **로컬 빌드 SHA-256 (`./scripts/build-release.sh` 기준, 공식 GitHub Releases `v2.2.0` 해시는 태그 빌드 완료 직후 동기화)**:
+- **공식 배포 SHA-256 ([GitHub Releases `v2.2.0`](https://github.com/Abyssey/secret_scanner/releases/tag/v2.2.0) · [`SHA256SUMS.txt`](https://github.com/Abyssey/secret_scanner/releases/latest/download/SHA256SUMS.txt))**:
 
 ```text
-4a35e135fd1aa6cc9ea662202bc4217f010f34978ac463307f501fa95b924f04  local-secret-audit
-93ca6185194455391c06e152f9ea60490cbd0a84f38401bfb60253dfb15a6360  local-secret-audit.exe
+854542be766f0df863a5637993678105c96fdc67eb1c68f177a1b5730a7cef28  local-secret-audit.exe
+854542be766f0df863a5637993678105c96fdc67eb1c68f177a1b5730a7cef28  local-secret-audit-windows-x86_64.exe
+49989b830c8aafca62a51be334091d9822ea58e5a9f8f9422b037601c853354a  local-secret-audit-macos-arm64
+742f6b1bf7d9dd341693ec4d2b795dc4274e39f6442c39a8deefcce79316d683  local-secret-audit-macos-x86_64
+45654f1903b611812fab17c7ecd474083ed4eebcf9396d13603dc884444b9e19  local-secret-audit-linux-x86_64
 ```
+
+*(참고: WSL2 로컬 `./scripts/build-release.sh` 크로스 컴파일 `dist/` 산출물 해시는 환경 차이로 `local-secret-audit` `4a35e135fd1aa6cc9ea662202bc4217f010f34978ac463307f501fa95b924f04`, `local-secret-audit.exe` `93ca6185194455391c06e152f9ea60490cbd0a84f38401bfb60253dfb15a6360`입니다.)*

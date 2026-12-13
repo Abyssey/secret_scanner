@@ -20,6 +20,7 @@ import { StatusDot } from "@astryxdesign/core/StatusDot";
 import { Tab, TabList } from "@astryxdesign/core/TabList";
 import { Text } from "@astryxdesign/core/Text";
 import { TextInput } from "@astryxdesign/core/TextInput";
+import { Token } from "@astryxdesign/core/Token";
 import { useHotkeys } from "@astryxdesign/core/hooks";
 import {
   CATEGORY_LABELS,
@@ -47,6 +48,7 @@ interface ResultsSectionProps {
   onQueryChange: (q: string) => void;
   selectedPath: string | null;
   onSelectPath: (path: string) => void;
+  isHotkeyDisabled?: boolean;
   onOpenFile: (findingId: string) => void;
   onReveal: (findingId: string) => void;
   onCopyPath: (path: string) => void;
@@ -65,6 +67,7 @@ export function ResultsSection({
   onQueryChange,
   selectedPath,
   onSelectPath,
+  isHotkeyDisabled = false,
   onOpenFile,
   onReveal,
   onCopyPath,
@@ -74,9 +77,9 @@ export function ResultsSection({
   const searchRef = useRef<HTMLInputElement>(null);
 
   const leftPane = useResizable({
-    defaultSize: 380,
-    minSize: 280,
-    maxSize: 560,
+    defaultSize: 340,
+    minSize: 260,
+    maxSize: 480,
     collapsible: false,
   });
 
@@ -104,10 +107,22 @@ export function ResultsSection({
   useHotkeys([
     {
       keys: "/",
+      isDisabled: isHotkeyDisabled,
       onPress: () => searchRef.current?.focus(),
     },
     {
+      keys: "mod+k",
+      isDisabled: isHotkeyDisabled,
+      onPress: () => searchRef.current?.focus(),
+    },
+    {
+      keys: "escape",
+      isDisabled: isHotkeyDisabled || !query,
+      onPress: () => onQueryChange(""),
+    },
+    {
       keys: "ArrowDown",
+      isDisabled: isHotkeyDisabled,
       onPress: () => {
         if (groups.length === 0) return;
         const curIdx = groups.findIndex((g) => g.path === activeGroup?.path);
@@ -117,6 +132,7 @@ export function ResultsSection({
     },
     {
       keys: "ArrowUp",
+      isDisabled: isHotkeyDisabled,
       onPress: () => {
         if (groups.length === 0) return;
         const curIdx = groups.findIndex((g) => g.path === activeGroup?.path);
@@ -133,13 +149,20 @@ export function ResultsSection({
     `${(snapshot.elapsed_ms / 1000).toFixed(2)}초`,
   ];
 
+  const emptyDescription =
+    tab === "encrypted"
+      ? "암호화된 파일이 탐지되지 않았습니다. 비밀번호로 잠긴 파일은 유출 시 오프라인 크래킹 표적이 되므로 별도 관리가 필요합니다."
+      : tab === "unresolved" && counts.documents > 0
+        ? "문서 · 메모 탭에서 일반 메모 항목도 함께 확인해 보세요."
+        : "다른 탭을 선택하거나 검색어를 지워 보세요.";
+
   return (
     <Layout
       height="fill"
       padding={0}
       header={
-        <LayoutHeader hasDivider padding={4} paddingBlockEnd={0}>
-          <VStack gap={3}>
+        <LayoutHeader hasDivider padding={3} paddingBlockEnd={0}>
+          <VStack gap={2}>
             {snapshot.error_message ? (
               <Banner
                 status="error"
@@ -154,8 +177,9 @@ export function ResultsSection({
                 <HStack gap={2} vAlign="center" wrap="wrap">
                   <Heading level={2}>{`확인할 파일 ${formatCount(counts.unresolved)}개`}</Heading>
                   {unresolvedPairedFiles > 0 ? (
-                    <Badge
-                      variant="error"
+                    <Token
+                      size="sm"
+                      color="red"
                       label={`ID/PW 동시 노출 ${formatCount(unresolvedPairedFiles)}건`}
                     />
                   ) : null}
@@ -207,10 +231,20 @@ export function ResultsSection({
                   isLabelHidden
                   startIcon="search"
                   hasClear
-                  width={240}
+                  width={220}
                   placeholder="파일·경로·규칙 검색 (/)"
                   value={query}
                   onChange={onQueryChange}
+                  onKeyDown={(e) => {
+                    if (e.key === "Escape") {
+                      e.preventDefault();
+                      if (query) {
+                        onQueryChange("");
+                      } else {
+                        searchRef.current?.blur();
+                      }
+                    }
+                  }}
                   autoComplete="off"
                   hasSpellCheck={false}
                 />
@@ -239,16 +273,14 @@ export function ResultsSection({
                   const statusLabel = group.removed
                     ? "삭제됨"
                     : SEVERITY_LABELS[group.maxSeverity];
-                  const endText =
-                    group.items.length > 1
-                      ? `${primaryCat} · ${formatCount(group.items.length)}`
-                      : primaryCat;
-                  const pairedSummary =
-                    group.pairedIds.length === 1
-                      ? `ID: ${group.pairedIds[0]}`
-                      : group.pairedIds.length > 1
-                        ? `ID: ${group.pairedIds[0]} 외 ${formatCount(group.pairedIds.length - 1)}`
-                        : null;
+                  const rowDescription =
+                    group.hasPairedId && !group.removed
+                      ? `ID: ${group.pairedIds[0]}${
+                          group.pairedIds.length > 1
+                            ? ` 외 ${formatCount(group.pairedIds.length - 1)}`
+                            : ""
+                        } · ${compactParentPath(group.path)}`
+                      : `${compactParentPath(group.path)} · ${summarizeGroupReason(group)}`;
 
                   return (
                     <ListItem
@@ -261,24 +293,9 @@ export function ResultsSection({
                         <StatusDot variant={statusDotVariant(group)} label={statusLabel} />
                       }
                       label={
-                        <HStack gap={1.5} vAlign="center" wrap="wrap">
-                          <Text type="label" weight="semibold" maxLines={1}>
-                            {group.fileName}
-                          </Text>
-                          {group.hasPairedId && !group.removed ? (
-                            <StackItem size="static">
-                              <HStack gap={1} vAlign="center">
-                                <Badge variant="error" label="ID/PW 동시 노출" />
-                                {pairedSummary ? (
-                                  <Badge variant="warning" label={pairedSummary} />
-                                ) : null}
-                              </HStack>
-                            </StackItem>
-                          ) : null}
-                          {group.removed ? (
-                            <Badge variant="green" label="삭제됨" />
-                          ) : null}
-                        </HStack>
+                        <Text type="label" weight="semibold" maxLines={1}>
+                          {group.fileName}
+                        </Text>
                       }
                       description={
                         <Text
@@ -286,10 +303,22 @@ export function ResultsSection({
                           color={isSelected ? "primary" : "secondary"}
                           maxLines={1}
                         >
-                          {`${compactParentPath(group.path)} · ${summarizeGroupReason(group)}`}
+                          {rowDescription}
                         </Text>
                       }
-                      endContent={<Badge variant="neutral" label={endText} />}
+                      endContent={
+                        group.removed ? (
+                          <Token size="sm" color="green" label="삭제됨" />
+                        ) : group.hasPairedId ? (
+                          <Token size="sm" color="red" label="ID/PW" />
+                        ) : group.items.length > 1 ? (
+                          <Badge variant="neutral" label={formatCount(group.items.length)} />
+                        ) : (
+                          <Text type="supporting" color="secondary">
+                            {primaryCat}
+                          </Text>
+                        )
+                      }
                     />
                   );
                 })}
@@ -307,41 +336,26 @@ export function ResultsSection({
       }
       content={
         <LayoutContent isScrollable padding={5} label="선택된 파일 상세">
-          <VStack gap={4}>
-            {tab === "encrypted" ? (
-              <Banner
-                status="warning"
-                collapsible={false}
-                title="암호화 파일 안내"
-                description="비밀번호로 잠겨 있어 내부 확인이 불가합니다. 유출 시 공격자에게 '중요한 정보가 들어 있는 파일'이라는 표지판이자 오프라인 크래킹 표적이 되므로, 계정 정보가 있다면 교체 후 삭제를 권장합니다."
+          {groups.length === 0 ? (
+            <Center axis="both" height="100%" minHeight={320}>
+              <EmptyState
+                isCompact
+                title={
+                  snapshot.findings.length === 0
+                    ? "위험 파일이 발견되지 않았습니다"
+                    : "표시할 파일이 없습니다"
+                }
+                description={emptyDescription}
               />
-            ) : null}
-
-            {groups.length === 0 ? (
-              <Center axis="both" height="100%" minHeight={320}>
-                <EmptyState
-                  isCompact
-                  title={
-                    snapshot.findings.length === 0
-                      ? "위험 파일이 발견되지 않았습니다"
-                      : "표시할 파일이 없습니다"
-                  }
-                  description={
-                    tab === "unresolved" && counts.documents > 0
-                      ? "문서 · 메모 탭에서 일반 메모 항목도 함께 확인해 보세요."
-                      : "다른 탭을 선택하거나 검색어를 지워 보세요."
-                  }
-                />
-              </Center>
-            ) : (
-              <FileDetailInspector
-                group={activeGroup}
-                onOpenFile={onOpenFile}
-                onReveal={onReveal}
-                onCopyPath={onCopyPath}
-              />
-            )}
-          </VStack>
+            </Center>
+          ) : (
+            <FileDetailInspector
+              group={activeGroup}
+              onOpenFile={onOpenFile}
+              onReveal={onReveal}
+              onCopyPath={onCopyPath}
+            />
+          )}
         </LayoutContent>
       }
     />

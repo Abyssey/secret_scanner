@@ -1,3 +1,4 @@
+import { useEffect } from "react";
 import { ShieldCheckIcon } from "@heroicons/react/24/outline";
 import { Badge } from "@astryxdesign/core/Badge";
 import { Banner } from "@astryxdesign/core/Banner";
@@ -36,6 +37,7 @@ interface ScanLaunchStageProps {
   includeWideMemo: boolean;
   onIncludeWideMemoChange: (checked: boolean) => void;
   hasPreviousScan: boolean;
+  isHotkeyDisabled?: boolean;
   onStart: () => void;
   onBackToResults: () => void;
   onOpenProof: () => void;
@@ -60,6 +62,7 @@ export function ScanLaunchStage({
   includeWideMemo,
   onIncludeWideMemoChange,
   hasPreviousScan,
+  isHotkeyDisabled = false,
   onStart,
   onBackToResults,
   onOpenProof,
@@ -67,7 +70,8 @@ export function ScanLaunchStage({
   const showWslLabel = isWsl || os === "windows";
   const rootsSummary = formatTargetRootsSummary(fullAuditRoots);
   const wslSummary = formatTargetRootsSummary(wslRoots);
-  const showNoWslBanner = os === "windows" && preset === "wsl_environment" && wslRoots.length === 0;
+  const showNoWslBanner =
+    os === "windows" && preset === "wsl_environment" && wslRoots.length === 0;
   const ctaLabel =
     preset === "full_audit"
       ? "전체 검사 시작"
@@ -77,18 +81,50 @@ export function ScanLaunchStage({
           : "개발·접속 설정 검사 시작"
         : "특정 경로 검사 시작";
 
+  const scopePreview =
+    preset === "full_audit" && rootsSummary
+      ? `점검 대상: ${rootsSummary}`
+      : preset === "wsl_environment" && wslSummary && showWslLabel
+        ? `대상 경로: ${wslSummary}`
+        : null;
+
+  useEffect(() => {
+    if (isHotkeyDisabled) {
+      return;
+    }
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing || event.key !== "Enter") {
+        return;
+      }
+      if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) {
+        return;
+      }
+      const target = event.target as HTMLElement | null;
+      if (
+        target?.closest(
+          "button, a, input, textarea, select, [role='button'], [role='radio'], [role='checkbox'], [role='dialog']",
+        )
+      ) {
+        return;
+      }
+      event.preventDefault();
+      onStart();
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [isHotkeyDisabled, onStart]);
+
   return (
     <Center axis="both" height="100%" minHeight={480} padding={5}>
       <VStack gap={5} width={560} maxWidth="100%" hAlign="stretch">
-        <VStack gap={2} hAlign="center">
-          <Icon icon={ShieldCheckIcon} size="lg" color="accent" />
+        <VStack gap={1.5} hAlign="center">
           <Heading level={1}>PC 계정·설정 파일 점검</Heading>
           <Text type="supporting" color="secondary" justify="center">
-            문서·메모·환경변수·접속 설정 파일을 오프라인 읽기 전용으로 전수조사합니다.
+            문서·메모·환경변수·접속 설정 파일을 오프라인 읽기 전용으로 점검합니다.
           </Text>
         </VStack>
 
-        <Card padding={5} width="100%">
+        <Card elevation="low" padding={5} width="100%">
           <VStack gap={4}>
             <RadioList
               label="검사 범위"
@@ -98,35 +134,42 @@ export function ScanLaunchStage({
             >
               <RadioListItem
                 value="full_audit"
+                align="first-line"
                 label="전체 검사"
                 description={
-                  rootsSummary
-                    ? `로컬 전체 드라이브·홈(${rootsSummary})의 문서·메모·환경변수(.env)·접속 설정 전수조사`
-                    : isWsl
-                      ? "Windows 로컬 드라이브 전체와 WSL 홈의 문서·메모·접속 설정 전체"
-                      : "PC 전체 드라이브의 문서·메모·환경변수(.env)·접속 설정 파일"
+                  isWsl
+                    ? "Windows 드라이브와 WSL 홈의 문서·메모·환경변수(.env)·접속 설정을 전수조사합니다."
+                    : "PC 전체 드라이브의 문서·메모·환경변수(.env)·접속 설정 파일을 전수조사합니다."
                 }
                 endContent={<Badge variant="neutral" label="권장" />}
               />
               <RadioListItem
                 value="wsl_environment"
+                align="first-line"
                 label={showWslLabel ? "WSL 환경 검사" : "개발·접속 설정"}
                 description={
                   os === "windows"
                     ? wslRoots.length > 0
-                      ? `WSL 배포판 홈(${wslSummary})의 .env·SSH·클라우드·AI 설정 집중 점검`
-                      : "설치된 WSL 배포판을 찾지 못했습니다 (WSL 미설치 시 전체 검사 또는 특정 경로 사용)"
+                      ? "WSL 배포판 홈의 .env·SSH·클라우드·AI 설정을 집중 점검합니다."
+                      : "설치된 WSL 배포판을 찾지 못했습니다."
                     : isWsl
-                      ? "WSL 리눅스 홈의 .env·SSH·클라우드·AI 설정 집중 점검"
-                      : ".env·SSH·클라우드·DB·AI 접속 설정 파일만 집중 점검"
+                      ? "WSL 리눅스 홈의 .env·SSH·클라우드·AI 설정을 집중 점검합니다."
+                      : ".env·SSH·클라우드·DB·AI 접속 설정 파일만 집중 점검합니다."
                 }
               />
               <RadioListItem
                 value="custom_paths"
+                align="first-line"
                 label="특정 경로"
-                description="지정한 폴더·드라이브·파일만 선택해 점검"
+                description="지정한 폴더·드라이브·파일만 선택해 점검합니다."
               />
             </RadioList>
+
+            {scopePreview ? (
+              <Text type="supporting" color="secondary" maxLines={1}>
+                {scopePreview}
+              </Text>
+            ) : null}
 
             {showNoWslBanner ? (
               <Banner
@@ -168,6 +211,7 @@ export function ScanLaunchStage({
                   placeholder="사내 시스템명, 아이디 (쉼표로 구분)…"
                   value={keywords}
                   onChange={onKeywordsChange}
+                  onEnter={onStart}
                   autoComplete="off"
                   hasSpellCheck={false}
                 />
@@ -217,6 +261,7 @@ export function ScanLaunchStage({
           <Button
             variant="ghost"
             size="sm"
+            icon={<Icon icon={ShieldCheckIcon} />}
             label="외부 전송 0% · 파일 자동 삭제 없음 · 메모리 즉시 소거 · 오프라인 검증"
             onClick={onOpenProof}
           />

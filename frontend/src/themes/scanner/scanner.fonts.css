@@ -1,2 +1,3 @@
 /* Written by `astryx experimental theme editor show scanner` after every build of themes/scanner/; do not edit it here. Change the theme with the editor. */
 @import "./pretendard.css";
+/* No font stylesheets: no installed package loads the theme's fonts. A font the system does not have shows only once its package is installed (experimental theme editor show scanner names it). */

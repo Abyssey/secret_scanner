@@ -1,9 +1,10 @@
+import { useEffect, useRef, useState } from "react";
 import {
   ArrowTopRightOnSquareIcon,
+  CheckIcon,
   ClipboardDocumentIcon,
   FolderOpenIcon,
 } from "@heroicons/react/24/outline";
-import { Badge } from "@astryxdesign/core/Badge";
 import { Banner } from "@astryxdesign/core/Banner";
 import { Button } from "@astryxdesign/core/Button";
 import { CodeBlock } from "@astryxdesign/core/CodeBlock";
@@ -12,7 +13,9 @@ import { EmptyState } from "@astryxdesign/core/EmptyState";
 import { Heading } from "@astryxdesign/core/Heading";
 import { Icon } from "@astryxdesign/core/Icon";
 import { HStack, StackItem, VStack } from "@astryxdesign/core/Layout";
+import { StatusDot } from "@astryxdesign/core/StatusDot";
 import { Text } from "@astryxdesign/core/Text";
+import { Token } from "@astryxdesign/core/Token";
 import {
   CATEGORY_LABELS,
   SEVERITY_LABELS,
@@ -20,7 +23,7 @@ import {
   formatCount,
   formatDateShort,
   parseLineNumber,
-  severityBadgeVariant,
+  statusDotVariant,
 } from "@/format";
 import type { FileGroup } from "@/types";
 
@@ -37,6 +40,25 @@ export function FileDetailInspector({
   onReveal,
   onCopyPath,
 }: FileDetailInspectorProps) {
+  const [copied, setCopied] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    setCopied(false);
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
+  }, [group?.path]);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
+
   if (!group) {
     return (
       <EmptyState
@@ -53,7 +75,8 @@ export function FileDetailInspector({
   const uniqueHints = Array.from(
     new Set(group.items.map((item) => item.remediation_hint).filter(Boolean)),
   );
-  const metaParts = [
+  const eyebrowMeta = [
+    primaryCategory,
     `${formatCount(group.items.length)}건 탐지`,
     formatBytes(group.sizeBytes),
     ...(dateText ? [`수정 ${dateText}`] : []),
@@ -70,39 +93,43 @@ export function FileDetailInspector({
   const bannerTitle = group.removed
     ? "PC에서 파일 삭제가 확인되었습니다"
     : group.hasPairedId
-      ? "아이디와 비밀번호가 함께 노출되어 즉시 계정이 탈취될 수 있습니다"
+      ? "아이디와 비밀번호가 함께 노출되었습니다"
       : isEncryptedGroup
         ? "암호화 파일 조치 안내"
         : "권장 조치 안내";
   const bannerDescription = group.removed
     ? "사용한 계정·키의 재발급까지 마쳤다면 추가 조치가 필요하지 않습니다."
-    : isEncryptedGroup && !group.hasPairedId
-      ? "비밀번호로 잠겨 있어 내부 확인이 불가합니다. 유출 시 공격자에게 '중요한 정보가 들어 있는 파일'이라는 표지판이자 오프라인 크래킹 표적이 되므로, 계정 정보가 있다면 교체 후 삭제를 권장합니다."
-      : uniqueHints.join(" ");
+    : group.hasPairedId
+      ? `노출 ID: ${group.pairedIds.join(", ")} — 즉시 계정이 탈취될 수 있습니다. 해당 계정의 비밀번호를 먼저 변경한 뒤 PC에서 파일을 삭제하세요.`
+      : isEncryptedGroup
+        ? "비밀번호로 잠겨 있어 내부 확인이 불가합니다. 유출 시 공격자에게 '중요한 정보가 들어 있는 파일'이라는 표지판이자 오프라인 크래킹 표적이 되므로, 계정 정보가 있다면 교체 후 삭제를 권장합니다."
+        : uniqueHints.join(" ");
+
+  const severityLabel = group.removed ? "파일 삭제됨" : SEVERITY_LABELS[group.maxSeverity];
+
+  const handleCopy = () => {
+    onCopyPath(group.path);
+    setCopied(true);
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+    }
+    copyTimerRef.current = window.setTimeout(() => {
+      setCopied(false);
+    }, 1500);
+  };
 
   return (
-    <VStack gap={4}>
+    <VStack gap={4} maxWidth={780}>
       <VStack gap={3}>
         <HStack gap={2} vAlign="center" wrap="wrap">
-          {group.removed ? (
-            <Badge variant="green" label="파일 삭제됨" />
-          ) : (
-            <Badge
-              variant={severityBadgeVariant(group.maxSeverity)}
-              label={SEVERITY_LABELS[group.maxSeverity]}
-            />
-          )}
-          <Badge variant="neutral" label={primaryCategory} />
-          {group.hasPairedId && !group.removed ? (
-            <>
-              <Badge variant="error" label="ID/PW 동시 노출" />
-              {group.pairedIds.map((pid) => (
-                <Badge key={pid} variant="warning" label={`노출 ID: ${pid}`} />
-              ))}
-            </>
-          ) : null}
+          <HStack gap={1.5} vAlign="center">
+            <StatusDot variant={statusDotVariant(group)} label={severityLabel} />
+            <Text type="supporting" weight="semibold" color="primary">
+              {severityLabel}
+            </Text>
+          </HStack>
           <Text type="supporting" color="secondary" hasTabularNumbers>
-            {metaParts.join(" · ")}
+            {eyebrowMeta.join(" · ")}
           </Text>
         </HStack>
 
@@ -118,9 +145,9 @@ export function FileDetailInspector({
             <Button
               variant="ghost"
               size="sm"
-              icon={<Icon icon={ClipboardDocumentIcon} />}
-              label="경로 복사"
-              onClick={() => onCopyPath(group.path)}
+              icon={<Icon icon={copied ? CheckIcon : ClipboardDocumentIcon} />}
+              label={copied ? "복사됨" : "경로 복사"}
+              onClick={handleCopy}
             />
           </StackItem>
         </HStack>
@@ -172,14 +199,13 @@ export function FileDetailInspector({
                     </Text>
                   </StackItem>
                   <StackItem size="static">
-                    <HStack gap={1.5} vAlign="center" wrap="wrap">
+                    <HStack gap={2} vAlign="center" wrap="wrap">
                       {item.paired_id ? (
-                        <>
-                          <Badge variant="error" label="ID/PW 동시 노출" />
-                          <Badge variant="warning" label={`노출 ID: ${item.paired_id}`} />
-                        </>
+                        <Token size="sm" color="red" label={`ID: ${item.paired_id}`} />
                       ) : null}
-                      <Badge variant="neutral" label={item.location} />
+                      <Text type="supporting" color="secondary" hasTabularNumbers>
+                        {item.location}
+                      </Text>
                     </HStack>
                   </StackItem>
                 </HStack>

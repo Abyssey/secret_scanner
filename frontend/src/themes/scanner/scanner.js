@@ -108,63 +108,63 @@ export const scannerTheme = {
     "--color-syntax-attribute": "light-dark(#584400, #eec448)",
     "--color-syntax-property": "light-dark(#005348, #90d7c8)",
     "--color-syntax-punctuation": "light-dark(#525252, #b9b9b9)",
-    "--color-syntax-background": "light-dark(#ffffff, #111111)",
+    "--color-syntax-background": "light-dark(#f5f5f7, #141416)",
     "--color-syntax-added": "color-mix(in srgb, var(--color-success-muted) 25%, transparent)",
     "--color-syntax-removed": "color-mix(in srgb, var(--color-error-muted) 25%, transparent)",
     "--color-syntax-diff-header": "transparent",
     "--color-syntax-added-marker": "var(--color-syntax-punctuation)",
     "--color-syntax-removed-marker": "var(--color-syntax-punctuation)",
-    "--color-background-surface": "light-dark(#ffffff, #262626)",
-    "--color-background-body": "light-dark(#f1f1f1, #1b1b1b)",
-    "--color-background-card": "light-dark(#ffffff, #1b1b1b)",
-    "--color-background-popover": "light-dark(#ffffff, #1b1b1b)",
-    "--color-background-muted": "light-dark(#f1f1f1, #1b1b1b)",
-    "--color-accent": "light-dark(#1b1b1b, #f1f1f1)",
-    "--color-accent-muted": "light-dark(#d4d4d4, #474747)",
-    "--color-neutral": "light-dark(#0000000F, #ffffff1A)",
+    "--color-background-surface": "light-dark(#ffffff, #1c1c1e)",
+    "--color-background-body": "light-dark(#f5f5f7, #0f0f11)",
+    "--color-background-card": "light-dark(#ffffff, #222225)",
+    "--color-background-popover": "light-dark(#ffffff, #242428)",
+    "--color-background-muted": "light-dark(#f0f0f3, #161618)",
+    "--color-accent": "light-dark(#1d1d1f, #f5f5f7)",
+    "--color-accent-muted": "light-dark(#d1d1d6, #3a3a40)",
+    "--color-neutral": "light-dark(#e8e8ed, #2c2c30)",
     "--color-overlay": "light-dark(#00000080, #000000CC)",
-    "--color-overlay-hover": "light-dark(#0000000D, #ffffff0D)",
-    "--color-overlay-pressed": "light-dark(#0000001A, #ffffff1A)",
-    "--color-text-primary": "light-dark(#000000, #ffffff)",
-    "--color-text-secondary": "light-dark(#474747, #9e9e9e)",
+    "--color-overlay-hover": "light-dark(#0000000a, #ffffff0d)",
+    "--color-overlay-pressed": "light-dark(#00000014, #ffffff18)",
+    "--color-text-primary": "light-dark(#1d1d1f, #f5f5f7)",
+    "--color-text-secondary": "light-dark(#52525b, #a8a8b3)",
     "--color-text-disabled": "light-dark(#919191, #525252)",
-    "--color-text-accent": "light-dark(#1b1b1b, #f1f1f1)",
+    "--color-text-accent": "light-dark(#1d1d1f, #f5f5f7)",
     "--color-on-dark": "#ffffff",
     "--color-on-light": "#111111",
-    "--color-on-accent": "light-dark(#ffffff, #111111)",
+    "--color-on-accent": "light-dark(#ffffff, #111113)",
     "--color-on-success": "light-dark(#ffffff, #111111)",
-    "--color-on-error": "light-dark(#ffffff, #111111)",
+    "--color-on-error": "light-dark(#ffffff, #111113)",
     "--color-on-warning": "#111111",
     "--color-info": "light-dark(#0074e2, #6d9cfe)",
-    "--color-info-muted": "light-dark(#b9d7ff, #88bcff3D)",
+    "--color-info-muted": "light-dark(#eef4fc, #1b293b)",
     "--color-on-info": "light-dark(#ffffff, #111111)",
-    "--color-text-info": "light-dark(#0067ce, #a1caff)",
+    "--color-text-info": "light-dark(#144272, #a8ccff)",
     "--color-text-success": "light-dark(#2f7d33, #90ca90)",
-    "--color-text-warning": "light-dark(#836700, #eec448)",
-    "--color-text-error": "light-dark(#c0262c, #ffaea7)",
-    "--color-on-info-muted": "light-dark(#003978, #a1caff)",
-    "--color-on-success-muted": "light-dark(#00490b, #90ca90)",
-    "--color-on-warning-muted": "light-dark(#4b3900, #eec448)",
-    "--color-on-error-muted": "light-dark(#76000c, #ffaea7)",
-    "--color-icon-accent": "light-dark(#1b1b1b, #f1f1f1)",
-    "--color-icon-primary": "light-dark(#000000, #ffffff)",
-    "--color-icon-secondary": "light-dark(#6a6a6a, #9e9e9e)",
+    "--color-text-warning": "light-dark(#7c5300, #f6d475)",
+    "--color-text-error": "light-dark(#b42318, #ff9e98)",
+    "--color-on-info-muted": "light-dark(#144272, #a8ccff)",
+    "--color-on-success-muted": "light-dark(#115826, #8fda9f)",
+    "--color-on-warning-muted": "light-dark(#664500, #f6d475)",
+    "--color-on-error-muted": "light-dark(#9f1219, #ffb4ae)",
+    "--color-icon-accent": "light-dark(#1d1d1f, #f5f5f7)",
+    "--color-icon-primary": "light-dark(#1d1d1f, #f5f5f7)",
+    "--color-icon-secondary": "light-dark(#52525b, #a8a8b3)",
     "--color-icon-disabled": "light-dark(#919191, #525252)",
     "--color-success": "light-dark(#198100, #64af4c)",
     "--color-warning": "#ffce2f",
-    "--color-error": "light-dark(#c9303a, #ff705d)",
-    "--color-success-muted": "light-dark(#bce0bb, #90ca903D)",
-    "--color-error-muted": "light-dark(#ffc4be, #ff98903D)",
-    "--color-warning-muted": "light-dark(#fae19e, #e2b6233D)",
-    "--color-border": "light-dark(#00000014, #ffffff1A)",
-    "--color-border-emphasized": "light-dark(#d4d4d4, #525252)",
+    "--color-error": "light-dark(#d92d20, #ff5a52)",
+    "--color-success-muted": "light-dark(#eaf6ec, #193522)",
+    "--color-error-muted": "light-dark(#fdecec, #3d1d20)",
+    "--color-warning-muted": "light-dark(#fef6e0, #382c12)",
+    "--color-border": "light-dark(#00000014, #ffffff18)",
+    "--color-border-emphasized": "light-dark(#00000024, #ffffff29)",
     "--color-skeleton": "light-dark(#d4d4d4, #525252)",
     "--color-shadow": "light-dark(#0000001A, #0000004D)",
     "--color-tint-hover": "light-dark(#000000, #ffffff)",
-    "--color-background-red": "light-dark(#ffc4be, #5b2b28)",
-    "--color-border-red": "light-dark(#ffaea7, #fa6762)",
-    "--color-icon-red": "light-dark(#76000c, #ff9890)",
-    "--color-text-red": "light-dark(#76000c, #ffaea7)",
+    "--color-background-red": "light-dark(#fdecec, #3d1d20)",
+    "--color-border-red": "light-dark(#f5c2c2, #7f2c30)",
+    "--color-icon-red": "light-dark(#a61b1b, #ff9e98)",
+    "--color-text-red": "light-dark(#a61b1b, #ff9e98)",
     "--color-background-orange": "light-dark(#ffc7a1, #503424)",
     "--color-border-orange": "light-dark(#ffc7a1, #df843f)",
     "--color-icon-orange": "light-dark(#622700, #ff9e55)",
@@ -173,10 +173,10 @@ export const scannerTheme = {
     "--color-border-yellow": "light-dark(#e3c36c, #c29900)",
     "--color-icon-yellow": "light-dark(#4b3900, #e2b623)",
     "--color-text-yellow": "light-dark(#4b3900, #eec448)",
-    "--color-background-green": "light-dark(#bce0bb, #2b422b)",
-    "--color-border-green": "light-dark(#aad4a9, #6ab26b)",
-    "--color-icon-green": "light-dark(#00490b, #90ca90)",
-    "--color-text-green": "light-dark(#00490b, #90ca90)",
+    "--color-background-green": "light-dark(#eaf6ec, #193522)",
+    "--color-border-green": "light-dark(#bae0c2, #2f6540)",
+    "--color-icon-green": "light-dark(#115826, #8fda9f)",
+    "--color-text-green": "light-dark(#115826, #8fda9f)",
     "--color-background-teal": "light-dark(#a9e2d6, #28413c)",
     "--color-border-teal": "light-dark(#90d7c8, #4fb1a0)",
     "--color-icon-teal": "light-dark(#00463d, #81c9bb)",
@@ -202,9 +202,9 @@ export const scannerTheme = {
     "--color-icon-gray": "light-dark(#474747, #9e9e9e)",
     "--color-text-gray": "light-dark(#1b1b1b, #d4d4d4)",
     "--radius-none": "0px",
-    "--radius-inner": "0.375rem",
-    "--radius-element": "0.625rem",
-    "--radius-container": "0.75rem",
+    "--radius-inner": "8px",
+    "--radius-element": "10px",
+    "--radius-container": "14px",
     "--radius-page": "1.75rem",
     "--radius-chat": "28px",
     "--radius-full": "9999px",
@@ -325,7 +325,7 @@ export const scannerTheme = {
         "--color-text-secondary": "light-dark(#474747, #c6c6c6)",
         "backgroundColor": "var(--color-neutral)",
         "color": "var(--color-text-primary)",
-        "boxShadow": "inset 0 0 0 1px var(--color-border)"
+        "boxShadow": "inset 0 0 0 1px var(--color-border-emphasized)"
       }
     },
     "tree-list-item": {
@@ -436,8 +436,8 @@ export const scannerTheme = {
       },
       "base": {
         "animationDirection": "alternate",
-        "animationDuration": "0.95s",
-        "animationTimingFunction": "cubic-bezier(0.42, 0, 0.58, 1)"
+        "animationDuration": "1.05s",
+        "animationTimingFunction": "cubic-bezier(0.32, 0.72, 0, 1)"
       }
     },
     "card": {
@@ -479,7 +479,7 @@ export const scannerTheme = {
     },
     "progress-bar-track": {
       "base": {
-        "height": "8px",
+        "height": "6px",
         "borderRadius": "9999px"
       }
     },
@@ -490,16 +490,16 @@ export const scannerTheme = {
         "borderWidth": "1px",
         "borderStyle": "solid",
         "borderColor": "var(--color-border)",
-        "borderRadius": "8px",
+        "borderRadius": "10px",
         "fontSize": "0.8125rem",
-        "lineHeight": "1.55"
+        "lineHeight": "1.6"
       }
     },
     "dialog": {
       "base": {
         "borderStyle": "solid",
         "borderWidth": "1px",
-        "borderColor": "var(--color-border)"
+        "borderColor": "var(--color-border-emphasized)"
       }
     }
   },
@@ -541,6 +541,27 @@ export const scannerTheme = {
               "base": 16,
               "ratio": 1.1736
             }
+          }
+        }
+      },
+      {
+        "when": {
+          "contrast": "more"
+        },
+        "value": {
+          "tokens": {
+            "--color-text-secondary": [
+              "#27272a",
+              "#d4d4dc"
+            ],
+            "--color-border": [
+              "#0000002e",
+              "#ffffff33"
+            ],
+            "--color-border-emphasized": [
+              "#00000047",
+              "#ffffff4d"
+            ]
           }
         }
       }

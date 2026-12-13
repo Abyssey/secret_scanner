@@ -307,7 +307,7 @@ export function App() {
         />
       }
       mobileNav={false}
-      variant="section"
+      variant={showResultsView ? "section" : "wash"}
       height="fill"
       contentPadding={0}
     >
@@ -320,6 +320,7 @@ export function App() {
           scannedFiles={snapshot.scanned_files}
           elapsedMs={snapshot.elapsed_ms}
           currentPath={snapshot.current_path}
+          isHotkeyDisabled={isProofOpen || isShutdownOpen}
           onCancel={() => void handleCancel()}
         />
       ) : !showResultsView ? (
@@ -342,6 +343,7 @@ export function App() {
           includeWideMemo={includeWideMemo}
           onIncludeWideMemoChange={setIncludeWideMemo}
           hasPreviousScan={hasScanned}
+          isHotkeyDisabled={isProofOpen || isShutdownOpen}
           onStart={() => void handleStart()}
           onBackToResults={() => setShowSetup(false)}
           onOpenProof={() => setIsProofOpen(true)}
@@ -358,6 +360,7 @@ export function App() {
           onQueryChange={setQuery}
           selectedPath={selectedPath}
           onSelectPath={setSelectedPath}
+          isHotkeyDisabled={isProofOpen || isShutdownOpen}
           onOpenFile={(id) => void handleOpenFile(id)}
           onReveal={(id) => void handleReveal(id)}
           onCopyPath={(p) => void handleCopyPath(p)}

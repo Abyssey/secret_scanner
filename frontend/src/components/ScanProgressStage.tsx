@@ -6,6 +6,8 @@ import { HStack, VStack } from "@astryxdesign/core/Layout";
 import { ProgressBar } from "@astryxdesign/core/ProgressBar";
 import { StatusDot } from "@astryxdesign/core/StatusDot";
 import { Text } from "@astryxdesign/core/Text";
+import { useHotkeys } from "@astryxdesign/core/hooks";
+import { usePrefersReducedMotion } from "@/colorMode";
 import { formatCount, formatTargetRootsSummary } from "@/format";
 import type { ScanPreset } from "@/types";
 
@@ -17,6 +19,7 @@ interface ScanProgressStageProps {
   scannedFiles: number;
   elapsedMs: number;
   currentPath: string;
+  isHotkeyDisabled?: boolean;
   onCancel: () => void;
 }
 
@@ -28,8 +31,10 @@ export function ScanProgressStage({
   scannedFiles,
   elapsedMs,
   currentPath,
+  isHotkeyDisabled = false,
   onCancel,
 }: ScanProgressStageProps) {
+  const prefersReducedMotion = usePrefersReducedMotion();
   const showWslLabel = isWsl || os === "windows";
   const scopeTitle =
     preset === "full_audit"
@@ -41,14 +46,26 @@ export function ScanProgressStage({
         : "특정 경로 검사";
   const rootsSummary = formatTargetRootsSummary(targetRoots);
 
+  useHotkeys([
+    {
+      keys: "escape",
+      isDisabled: isHotkeyDisabled,
+      onPress: () => onCancel(),
+    },
+  ]);
+
   return (
     <Center axis="both" height="100%" minHeight={480} padding={5}>
-      <Card padding={5} width={560} maxWidth="100%">
+      <Card elevation="low" padding={5} width={560} maxWidth="100%">
         <VStack gap={4}>
           <HStack hAlign="between" vAlign="center">
             <VStack gap={0.5}>
               <HStack gap={2} vAlign="center">
-                <StatusDot variant="accent" label="파일 검사 중" isPulsing />
+                <StatusDot
+                  variant="accent"
+                  label="파일 검사 중"
+                  isPulsing={!prefersReducedMotion}
+                />
                 <Heading level={4}>{`${scopeTitle} 진행 중`}</Heading>
               </HStack>
               {rootsSummary ? (

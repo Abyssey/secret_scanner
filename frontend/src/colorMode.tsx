@@ -2,6 +2,7 @@ import {
   createContext,
   useCallback,
   useContext,
+  useEffect,
   useMemo,
   useState,
   type ReactNode,
@@ -19,12 +20,12 @@ interface ColorModeContextValue {
 }
 
 const ColorModeContext = createContext<ColorModeContextValue>({
-  colorMode: "dark",
-  effectiveDark: true,
+  colorMode: "light",
+  effectiveDark: false,
   toggleColorMode: () => undefined,
 });
 
-function readStoredMode(): ColorMode {
+function readStoredMode(): ColorMode | null {
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY);
     if (raw === "light" || raw === "dark") {
@@ -33,15 +34,38 @@ function readStoredMode(): ColorMode {
   } catch {
     // Ignore storage access restriction in restricted browsers
   }
-  return "dark";
+  return null;
+}
+
+function readSystemMode(): ColorMode {
+  if (typeof window !== "undefined" && typeof window.matchMedia === "function") {
+    return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+  }
+  return "light";
 }
 
 export function ColorModeProvider({ children }: { children: ReactNode }) {
-  const [colorMode, setColorMode] = useState<ColorMode>(readStoredMode);
+  const [storedOverride, setStoredOverride] = useState<ColorMode | null>(readStoredMode);
+  const [systemMode, setSystemMode] = useState<ColorMode>(readSystemMode);
+
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+      return;
+    }
+    const media = window.matchMedia("(prefers-color-scheme: dark)");
+    const onChange = (event: MediaQueryListEvent) => {
+      setSystemMode(event.matches ? "dark" : "light");
+    };
+    media.addEventListener("change", onChange);
+    return () => media.removeEventListener("change", onChange);
+  }, []);
+
+  const colorMode: ColorMode = storedOverride ?? systemMode;
 
   const toggleColorMode = useCallback(() => {
-    setColorMode((prev) => {
-      const next: ColorMode = prev === "dark" ? "light" : "dark";
+    setStoredOverride((prev) => {
+      const current = prev ?? systemMode;
+      const next: ColorMode = current === "dark" ? "light" : "dark";
       try {
         window.localStorage.setItem(STORAGE_KEY, next);
       } catch {
@@ -49,7 +73,7 @@ export function ColorModeProvider({ children }: { children: ReactNode }) {
       }
       return next;
     });
-  }, []);
+  }, [systemMode]);
 
   const value = useMemo(
     () => ({
@@ -67,6 +91,29 @@ export function ColorModeProvider({ children }: { children: ReactNode }) {
       </Theme>
     </ColorModeContext>
   );
+}
+
+export function usePrefersReducedMotion(): boolean {
+  const [reduced, setReduced] = useState<boolean>(() => {
+    if (typeof window !== "undefined" && typeof window.matchMedia === "function") {
+      return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    }
+    return false;
+  });
+
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+      return;
+    }
+    const media = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const onChange = (event: MediaQueryListEvent) => {
+      setReduced(event.matches);
+    };
+    media.addEventListener("change", onChange);
+    return () => media.removeEventListener("change", onChange);
+  }, []);
+
+  return reduced;
 }
 
 export const useColorMode = (): ColorModeContextValue =>

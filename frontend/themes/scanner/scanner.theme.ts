@@ -11,6 +11,66 @@ const MONO_FALLBACKS = 'ui-monospace, Menlo, Consolas, monospace';
 export const scannerTheme = defineTheme({
   extends: scannerSettings,
   name: 'scanner',
+  tokens: {
+    '--color-background-body': ['#f5f5f7', '#0f0f11'],
+    '--color-background-surface': ['#ffffff', '#1c1c1e'],
+    '--color-background-card': ['#ffffff', '#222225'],
+    '--color-background-popover': ['#ffffff', '#242428'],
+    '--color-background-muted': ['#f0f0f3', '#161618'],
+    '--color-syntax-background': ['#f5f5f7', '#141416'],
+    '--color-neutral': ['#e8e8ed', '#2c2c30'],
+    '--color-overlay-hover': ['#0000000a', '#ffffff0d'],
+    '--color-overlay-pressed': ['#00000014', '#ffffff18'],
+    '--color-text-primary': ['#1d1d1f', '#f5f5f7'],
+    '--color-text-secondary': ['#52525b', '#a8a8b3'],
+    '--color-icon-primary': ['#1d1d1f', '#f5f5f7'],
+    '--color-icon-secondary': ['#52525b', '#a8a8b3'],
+    '--color-accent': ['#1d1d1f', '#f5f5f7'],
+    '--color-text-accent': ['#1d1d1f', '#f5f5f7'],
+    '--color-icon-accent': ['#1d1d1f', '#f5f5f7'],
+    '--color-on-accent': ['#ffffff', '#111113'],
+    '--color-accent-muted': ['#d1d1d6', '#3a3a40'],
+    '--color-border': ['#00000014', '#ffffff18'],
+    '--color-border-emphasized': ['#00000024', '#ffffff29'],
+    '--color-error': ['#d92d20', '#ff5a52'],
+    '--color-on-error': ['#ffffff', '#111113'],
+    '--color-error-muted': ['#fdecec', '#3d1d20'],
+    '--color-on-error-muted': ['#9f1219', '#ffb4ae'],
+    '--color-text-error': ['#b42318', '#ff9e98'],
+    '--color-warning-muted': ['#fef6e0', '#382c12'],
+    '--color-on-warning-muted': ['#664500', '#f6d475'],
+    '--color-text-warning': ['#7c5300', '#f6d475'],
+    '--color-info-muted': ['#eef4fc', '#1b293b'],
+    '--color-on-info-muted': ['#144272', '#a8ccff'],
+    '--color-text-info': ['#144272', '#a8ccff'],
+    '--color-success-muted': ['#eaf6ec', '#193522'],
+    '--color-on-success-muted': ['#115826', '#8fda9f'],
+    '--color-background-red': ['#fdecec', '#3d1d20'],
+    '--color-border-red': ['#f5c2c2', '#7f2c30'],
+    '--color-icon-red': ['#a61b1b', '#ff9e98'],
+    '--color-text-red': ['#a61b1b', '#ff9e98'],
+    '--color-background-green': ['#eaf6ec', '#193522'],
+    '--color-border-green': ['#bae0c2', '#2f6540'],
+    '--color-icon-green': ['#115826', '#8fda9f'],
+    '--color-text-green': ['#115826', '#8fda9f'],
+    '--radius-inner': '8px',
+    '--radius-element': '10px',
+    '--radius-container': '14px',
+  },
+  adaptations: {
+    rules: [
+      {
+        when: { contrast: 'more' },
+        value: {
+          tokens: {
+            '--color-text-secondary': ['#27272a', '#d4d4dc'],
+            '--color-border': ['#0000002e', '#ffffff33'],
+            '--color-border-emphasized': ['#00000047', '#ffffff4d'],
+          },
+        },
+      },
+    ],
+  },
   typography: {
     scale: {
       base: 14,
@@ -40,15 +100,15 @@ export const scannerTheme = defineTheme({
   components: {
     'progress-bar-track': {
       base: {
-        height: '8px',
+        height: '6px',
         borderRadius: '9999px',
       },
     },
     'progress-bar-fill': {
       base: {
         animationDirection: 'alternate',
-        animationDuration: '0.95s',
-        animationTimingFunction: 'cubic-bezier(0.42, 0, 0.58, 1)',
+        animationDuration: '1.05s',
+        animationTimingFunction: 'cubic-bezier(0.32, 0.72, 0, 1)',
       },
     },
     'code-block': {
@@ -58,23 +118,23 @@ export const scannerTheme = defineTheme({
         borderWidth: '1px',
         borderStyle: 'solid',
         borderColor: 'var(--color-border)',
-        borderRadius: '8px',
+        borderRadius: '10px',
         fontSize: '0.8125rem',
-        lineHeight: '1.55',
+        lineHeight: '1.6',
       },
     },
     item: {
       selected: {
         backgroundColor: 'var(--color-neutral)',
         color: 'var(--color-text-primary)',
-        boxShadow: 'inset 0 0 0 1px var(--color-border)',
+        boxShadow: 'inset 0 0 0 1px var(--color-border-emphasized)',
       },
     },
     dialog: {
       base: {
         borderStyle: 'solid',
         borderWidth: '1px',
-        borderColor: 'var(--color-border)',
+        borderColor: 'var(--color-border-emphasized)',
       },
     },
   },

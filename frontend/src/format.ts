@@ -268,8 +268,20 @@ export function parseLineNumber(location: string): number | null {
   return Number.isFinite(num) && num >= 1 ? num : null;
 }
 
+function formatDisplayRoot(root: string): string {
+  const mntDrive = root.match(/^\/mnt\/([a-zA-Z])\/?$/);
+  if (mntDrive) {
+    return `${mntDrive[1].toUpperCase()}:\\`;
+  }
+  if (/^\/home\/[^/]+\/?$/.test(root)) {
+    return "WSL 홈";
+  }
+  return root;
+}
+
 export function formatTargetRootsSummary(roots: readonly string[]): string {
   if (roots.length === 0) return "";
-  if (roots.length <= 3) return roots.join(", ");
-  return `${roots.slice(0, 3).join(", ")} 외 ${formatCount(roots.length - 3)}개`;
+  const formatted = roots.map(formatDisplayRoot);
+  if (formatted.length <= 3) return formatted.join(", ");
+  return `${formatted.slice(0, 3).join(", ")} 외 ${formatCount(formatted.length - 3)}개`;
 }

@@ -761,6 +761,33 @@ fn extract_cookie<'a>(cookie_header: Option<&'a str>, name: &str) -> Option<&'a 
     None
 }
 
+fn accepts_gzip_encoding(accept_encoding: Option<&str>) -> bool {
+    let Some(header) = accept_encoding else {
+        return false;
+    };
+    for item in header.split(',') {
+        let mut parts = item.split(';');
+        let coding = parts.next().map_or("", str::trim);
+        if !coding.eq_ignore_ascii_case("gzip") {
+            continue;
+        }
+        let mut zero_q = false;
+        for param in parts {
+            let trimmed = param.trim();
+            if let Some((k, v)) = trimmed.split_once('=')
+                && k.trim().eq_ignore_ascii_case("q")
+                && let Ok(q) = v.trim().parse::<f32>()
+                && q <= 0.0
+            {
+                zero_q = true;
+                break;
+            }
+        }
+        return !zero_q;
+    }
+    false
+}
+
 fn send_gzipped_asset(
     stream: &mut TcpStream,
     accept_encoding: Option<&str>,
@@ -768,8 +795,7 @@ fn send_gzipped_asset(
     gz_bytes: &[u8],
     set_cookie: Option<&str>,
 ) {
-    let client_accepts_gzip = accept_encoding
-        .is_some_and(|ae| ae.as_bytes().windows(4).any(|w| w.eq_ignore_ascii_case(b"gzip")));
+    let client_accepts_gzip = accepts_gzip_encoding(accept_encoding);
     if client_accepts_gzip {
         send_response_raw(
             stream,

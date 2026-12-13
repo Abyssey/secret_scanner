@@ -227,6 +227,19 @@ fn live_local_web_server_enforces_security_and_masking() {
     assert!(!plain_headers.to_ascii_lowercase().contains("content-encoding: gzip"));
     assert!(plain_body.len() > gz_body.len());
 
+    let (status, qzero_headers, qzero_body) = send_raw_http_bytes(
+        port,
+        &format!(
+            "GET /assets/app.css HTTP/1.1\r\n\
+             Host: 127.0.0.1:{port}\r\n\
+             Cookie: {cookie_header}\r\n\
+             Accept-Encoding: gzip;q=0, identity\r\n\r\n"
+        ),
+    );
+    assert!(status.starts_with("200 "), "expected 200 q=0 plain app.css, got {status}");
+    assert!(!qzero_headers.to_ascii_lowercase().contains("content-encoding: gzip"));
+    assert!(!qzero_body.starts_with(&[0x1f, 0x8b]));
+
     let (status, font_headers, font_body) = send_raw_http_bytes(
         port,
         &format!(

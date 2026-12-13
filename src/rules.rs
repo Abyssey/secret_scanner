@@ -386,7 +386,7 @@ impl RuleEngine {
             )
             .unwrap(),
             explicit_id_assign: Regex::new(
-                r#"(?i)(?:^|[\s"'(\[{,;|/·\-•*])(?:아이디|계정명?|로그인\s*id|사용자\s*id|사용자명|사번|i/?d|(?:[A-Za-z0-9_]+_)?user(?:_?id|_?name|name)?|(?:[A-Za-z0-9_]+_)?login(?:_?id)?|(?:[A-Za-z0-9_]+_)?account(?:_?(?:id|name))?)(?:\([^)\r\n]{1,16}\))?\s*[:=]\s*["']?([^\s"',;|`()\[\]{}]{2,64})["']?"#,
+                r#"(?i)(?:^|[\s"'(\[{,;|/·\-•*])(?:아이디|계정명?|로그인\s*id|사용자\s*id|사용자명|사번|i/?d|(?:[A-Za-z0-9_]+_)?user(?:_?id|_?name|name)?|(?:[A-Za-z0-9_]+_)?login(?:_?id)?|(?:[A-Za-z0-9_]+_)?account(?:_?(?:id|name))?)(?:\([^)\r\n]{1,16}\))?["']?\s*[:=]\s*["']?([^\s"',;|`()\[\]{}]{2,64})["']?"#,
             )
             .unwrap(),
             explicit_pw_assign: Regex::new(
@@ -778,8 +778,7 @@ impl RuleEngine {
             );
 
         let has_keywordless_pack = self.pack.has_keywordless_rules();
-        let mut file_mask = if has_keywordless_pack { B_PACK } else { 0u64 };
-        let mut text_has_prefilter = if has_keywordless_pack {
+        let text_has_prefilter = if has_keywordless_pack {
             self.prefilter.is_match(text)
         } else {
             false
@@ -840,13 +839,26 @@ impl RuleEngine {
             if first_mat.is_none() && !is_tabular && !is_compact_memo_surface && !is_ai_cli {
                 return findings;
             }
-            text_has_prefilter = first_mat.is_some();
+            let text_has_prefilter = first_mat.is_some();
 
             let mut lazy_lines: Option<Vec<&str>> = None;
             let mut matched_line_set: HashSet<usize> = HashSet::new();
             let mut stage2_matched_map: HashMap<usize, Vec<&str>> = HashMap::new();
             let mut stage2_pw_targets: Vec<(usize, usize, usize, usize, &str)> = Vec::new();
             let mut ast_cache: Option<Option<AstContextMap>> = None;
+
+            // Check Critical GCP Service Account key cleanly BEFORE Stage 2's 64-finding /
+            // 64-window caps while requiring real PEM private key material + AST context check.
+            if text_has_prefilter {
+                self.maybe_push_gcp_service_account(
+                    text,
+                    &ext,
+                    section_label,
+                    include_test_files,
+                    &mut ast_cache,
+                    &mut findings,
+                );
+            }
 
             if let Some(mut mat) = first_mat {
                 let bytes = text.as_bytes();
@@ -883,7 +895,6 @@ impl RuleEngine {
                                 }
                                 let window = &line[ws..we];
                                 let (wmask, wpack) = self.compute_prefilter_masks(window);
-                                file_mask |= wmask;
                                 if wmask != 0 {
                                     let before = findings.len();
                                     let vals = stage2_matched_map.entry(idx).or_default();
@@ -919,7 +930,6 @@ impl RuleEngine {
                             }
                         } else {
                             let (mask, pack_mask) = self.compute_prefilter_masks(line);
-                            file_mask |= mask;
                             if mask != 0 {
                                 let before = findings.len();
                                 let mut line_vals = Vec::new();
@@ -967,135 +977,23 @@ impl RuleEngine {
                 }
             }
 
-            if (file_mask & B_GCP_SA) != 0
-                && memchr::memmem::find(text.as_bytes(), b"\"service_account\"").is_some()
-                && memchr::memmem::find(text.as_bytes(), b"\"private_key\"").is_some()
-            {
-                findings.push(RawFinding {
-                    severity: Severity::Critical,
-                    category: FindingCategory::CredentialFile,
-                    rule_id: "secret.gcp_service_account".to_string(),
-                    rule_name: "GCP 서비스 계정 개인키 JSON".to_string(),
-                    location: format_location(section_label, None, "JSON 전체"),
-                    masked_match: "\"type\": \"service_account\", \"private_key\": \"****\"".to_string(),
-                    paired_id: None,
-                    remediation_hint: "GCP IAM에서 서비스 계정 키를 즉시 폐기/재발급하고 JSON 파일을 삭제하세요.".to_string(),
-                });
-            }
-
             // Structured config AST / key-path pass (JSON, XML/.config, TOML, YAML, INI)
             if is_structured && (text_has_prefilter || is_ai_cli) && findings.len() < 64 {
-                let surface =
-                    surface_kind_for(path, &ext, &file_name_lower, is_shell_history, is_remote_tool);
-                let mut seen_structured = Vec::new();
-                for entry in extract_structured_secret_entries(&ext, text, is_structured_secret_key) {
-                    if findings.len() >= 64 {
-                        break;
-                    }
-                    let val = trim_trailing_punct(entry.value.trim());
-                    let line_idx = entry.line_no.saturating_sub(1);
-                    if stage2_matched_map
-                        .get(&line_idx)
-                        .is_some_and(|vals| vals.contains(&val))
-                    {
-                        continue;
-                    }
-                    let leaf_lower = entry.leaf_key.to_ascii_lowercase();
-                    let is_conn_str = leaf_lower.contains("connection");
-                    let val_lower = val.to_ascii_lowercase();
-                    if is_conn_str {
-                        if !(val_lower.contains("password=") || val_lower.contains("pwd=")) {
-                            continue;
-                        }
-                    } else if val.contains(char::is_whitespace) {
-                        continue;
-                    }
-                    if val.chars().count() < 6
-                        || is_placeholder(val)
-                        || is_templated_secret(val)
-                        || is_sequential_string(val)
-                        || is_indirect_reference(val, true, false)
-                        || is_likely_id_string(val)
-                        || has_gitleaks_stopword(val)
-                        || has_ignored_filename_or_domain_suffix(&val_lower)
-                        || is_non_secret_value(val, true)
-                        || is_natural_language_identifier(val)
-                    {
-                        continue;
-                    }
-                    let ent = shannon_entropy(val);
-                    if ent < 2.5 || (!has_mixed_secret_classes(val) && ent < 3.2) {
-                        continue;
-                    }
-                    if !is_likely_real_secret(&CandidateContext {
-                        value: val,
-                        shannon_entropy: ent as f32,
-                        surface,
-                        key_signal: KeySignal::ExplicitSecretKey,
-                        ast_context: AstContext::StructuredCredentialNode,
-                        has_id_anchor: false,
-                        has_service_anchor: false,
-                        was_quoted: true,
-                    }) {
-                        continue;
-                    }
-                    matched_line_set.insert(line_idx);
-                    let dedup_key = format!("{}:{}", entry.line_no, entry.key_path);
-                    if seen_structured.contains(&dedup_key) {
-                        continue;
-                    }
-                    seen_structured.push(dedup_key);
-                    let f_idx = findings.len();
-                    let is_ai_session = is_ai_cli
-                        && !val.starts_with("sk-ant-api")
-                        && !val.starts_with("sk-proj-")
-                        && !val.starts_with("AKIA");
-                    if is_ai_session {
-                        findings.push(RawFinding {
-                            severity: Severity::High,
-                            category: FindingCategory::CredentialFile,
-                            rule_id: AI_CLI_SESSION_RULE_ID.to_string(),
-                            rule_name: AI_CLI_SESSION_RULE_NAME.to_string(),
-                            location: format_location(
-                                section_label,
-                                Some(entry.line_no),
-                                &entry.key_path,
-                            ),
-                            masked_match: format!("{} = {}", entry.key_path, mask_secret(val)),
-                            paired_id: None,
-                            remediation_hint: AI_CLI_SESSION_REMEDIATION.to_string(),
-                        });
-                    } else {
-                        findings.push(RawFinding {
-                            severity: Severity::High,
-                            category: FindingCategory::CredentialFile,
-                            rule_id: "secret.structured_config".to_string(),
-                            rule_name: "구조화 설정 파일 자격증명 노드".to_string(),
-                            location: format_location(
-                                section_label,
-                                Some(entry.line_no),
-                                &entry.key_path,
-                            ),
-                            masked_match: format!("{} = {}", entry.key_path, mask_secret(val)),
-                            paired_id: None,
-                            remediation_hint: "설정 파일(JSON/XML/TOML/YAML/INI)에 평문 저장된 자격증명을 제거하고 시크릿 값을 교체하세요.".to_string(),
-                        });
-                        if is_structured_password_leaf(&leaf_lower) {
-                            let lines = lazy_lines.get_or_insert_with(|| split_line_strs(text));
-                            if let Some(line_str) = lines.get(line_idx).copied()
-                                && let Some(pos) = line_str.find(val)
-                            {
-                                stage2_pw_targets.push((
-                                    f_idx,
-                                    line_idx,
-                                    pos,
-                                    pos + val.len(),
-                                    &line_str[pos..pos + val.len()],
-                                ));
-                            }
-                        }
-                    }
-                }
+                self.emit_structured_findings(
+                    path,
+                    &ext,
+                    &file_name_lower,
+                    text,
+                    section_label,
+                    is_shell_history,
+                    is_remote_tool,
+                    is_ai_cli,
+                    &stage2_matched_map,
+                    &mut matched_line_set,
+                    &mut lazy_lines,
+                    &mut stage2_pw_targets,
+                    &mut findings,
+                );
             }
 
             if !stage2_pw_targets.is_empty() {
@@ -1180,6 +1078,15 @@ impl RuleEngine {
         let mut stage2_matched_map: HashMap<usize, Vec<&str>> = HashMap::new();
         let mut stage2_pw_targets: Vec<(usize, usize, usize, usize, &str)> = Vec::new();
         let mut ast_cache: Option<Option<AstContextMap>> = None;
+
+        self.maybe_push_gcp_service_account(
+            text,
+            &ext,
+            section_label,
+            include_test_files,
+            &mut ast_cache,
+            &mut findings,
+        );
 
         for (idx, &(line, line_byte_offset)) in line_slices.iter().enumerate() {
             if findings.len() >= 64 {
@@ -1266,95 +1173,25 @@ impl RuleEngine {
             }
         }
 
-        if (text_has_prefilter || memchr::memmem::find(text.as_bytes(), b"\"service_account\"").is_some())
-            && memchr::memmem::find(text.as_bytes(), b"\"service_account\"").is_some()
-            && memchr::memmem::find(text.as_bytes(), b"\"private_key\"").is_some()
-        {
-            findings.push(RawFinding {
-                severity: Severity::Critical,
-                category: FindingCategory::CredentialFile,
-                rule_id: "secret.gcp_service_account".to_string(),
-                rule_name: "GCP 서비스 계정 개인키 JSON".to_string(),
-                location: format_location(section_label, None, "JSON 전체"),
-                masked_match: "\"type\": \"service_account\", \"private_key\": \"****\"".to_string(),
-                paired_id: None,
-                remediation_hint: "GCP IAM에서 서비스 계정 키를 즉시 폐기/재발급하고 JSON 파일을 삭제하세요.".to_string(),
-            });
-        }
-
+        let mut lazy_lines = Some(lines);
         if is_structured && findings.len() < 64 {
-            let surface =
-                surface_kind_for(path, &ext, &file_name_lower, is_shell_history, is_remote_tool);
-            let mut seen_structured = Vec::new();
-            for entry in extract_structured_secret_entries(&ext, text, is_structured_secret_key) {
-                if findings.len() >= 64 {
-                    break;
-                }
-                let val = trim_trailing_punct(entry.value.trim());
-                let line_idx = entry.line_no.saturating_sub(1);
-                if stage2_matched_map
-                    .get(&line_idx)
-                    .is_some_and(|vals| vals.contains(&val))
-                {
-                    continue;
-                }
-                let leaf_lower = entry.leaf_key.to_ascii_lowercase();
-                let is_conn_str = leaf_lower.contains("connection");
-                let val_lower = val.to_ascii_lowercase();
-                if is_conn_str {
-                    if !(val_lower.contains("password=") || val_lower.contains("pwd=")) {
-                        continue;
-                    }
-                } else if val.contains(char::is_whitespace) {
-                    continue;
-                }
-                if val.chars().count() < 6
-                    || is_placeholder(val)
-                    || is_templated_secret(val)
-                    || is_sequential_string(val)
-                    || is_indirect_reference(val, true, false)
-                    || is_likely_id_string(val)
-                    || has_gitleaks_stopword(val)
-                    || has_ignored_filename_or_domain_suffix(&val_lower)
-                    || is_non_secret_value(val, true)
-                    || is_natural_language_identifier(val)
-                {
-                    continue;
-                }
-                let ent = shannon_entropy(val);
-                if ent < 2.5 || (!has_mixed_secret_classes(val) && ent < 3.2) {
-                    continue;
-                }
-                if !is_likely_real_secret(&CandidateContext {
-                    value: val,
-                    shannon_entropy: ent as f32,
-                    surface,
-                    key_signal: KeySignal::ExplicitSecretKey,
-                    ast_context: AstContext::StructuredCredentialNode,
-                    has_id_anchor: false,
-                    has_service_anchor: false,
-                    was_quoted: true,
-                }) {
-                    continue;
-                }
-                matched_line_set.insert(line_idx);
-                let dedup_key = format!("{}:{}", entry.line_no, entry.key_path);
-                if seen_structured.contains(&dedup_key) {
-                    continue;
-                }
-                seen_structured.push(dedup_key);
-                findings.push(RawFinding {
-                    severity: Severity::High,
-                    category: FindingCategory::CredentialFile,
-                    rule_id: "secret.structured_config".to_string(),
-                    rule_name: "구조화 설정 파일 자격증명 노드".to_string(),
-                    location: format_location(section_label, Some(entry.line_no), &entry.key_path),
-                    masked_match: format!("{} = {}", entry.key_path, mask_secret(val)),
-                    paired_id: None,
-                    remediation_hint: "설정 파일(JSON/XML/TOML/YAML/INI)에 평문 저장된 자격증명을 제거하고 시크릿 값을 교체하세요.".to_string(),
-                });
-            }
+            self.emit_structured_findings(
+                path,
+                &ext,
+                &file_name_lower,
+                text,
+                section_label,
+                is_shell_history,
+                is_remote_tool,
+                is_ai_cli,
+                &stage2_matched_map,
+                &mut matched_line_set,
+                &mut lazy_lines,
+                &mut stage2_pw_targets,
+                &mut findings,
+            );
         }
+        let lines = lazy_lines.unwrap();
 
         if !stage2_pw_targets.is_empty() {
             for (f_idx, line_idx, pw_start, pw_end, pw_val) in stage2_pw_targets {
@@ -1425,8 +1262,202 @@ impl RuleEngine {
             }
         }
 
-        let _ = (text_has_prefilter, file_mask);
+        let _ = text_has_prefilter;
         findings
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn emit_structured_findings<'t>(
+        &self,
+        path: &Path,
+        ext: &str,
+        file_name_lower: &str,
+        text: &'t str,
+        section_label: Option<&str>,
+        is_shell_history: bool,
+        is_remote_tool: bool,
+        is_ai_cli: bool,
+        stage2_matched_map: &HashMap<usize, Vec<&str>>,
+        matched_line_set: &mut HashSet<usize>,
+        lazy_lines: &mut Option<Vec<&'t str>>,
+        stage2_pw_targets: &mut Vec<(usize, usize, usize, usize, &'t str)>,
+        findings: &mut Vec<RawFinding>,
+    ) {
+        let surface =
+            surface_kind_for(path, ext, file_name_lower, is_shell_history, is_remote_tool);
+        let mut seen_structured = Vec::new();
+        for entry in extract_structured_secret_entries(ext, text, is_structured_secret_key) {
+            if findings.len() >= 64 {
+                break;
+            }
+            let val = trim_trailing_punct(entry.value.trim());
+            let line_idx = entry.line_no.saturating_sub(1);
+            if stage2_matched_map
+                .get(&line_idx)
+                .is_some_and(|vals| vals.contains(&val))
+            {
+                continue;
+            }
+            let leaf_lower = entry.leaf_key.to_ascii_lowercase();
+            let is_conn_str = leaf_lower.contains("connection");
+            let val_lower = val.to_ascii_lowercase();
+            if is_conn_str {
+                if !(val_lower.contains("password=") || val_lower.contains("pwd=")) {
+                    continue;
+                }
+            } else if val.contains(char::is_whitespace) {
+                continue;
+            }
+            if val.chars().count() < 6
+                || is_placeholder(val)
+                || is_templated_secret(val)
+                || is_sequential_string(val)
+                || is_indirect_reference(val, true, false)
+                || is_likely_id_string(val)
+                || has_gitleaks_stopword(val)
+                || has_ignored_filename_or_domain_suffix(&val_lower)
+                || is_non_secret_value(val, true)
+                || is_natural_language_identifier(val)
+            {
+                continue;
+            }
+            let ent = shannon_entropy(val);
+            if ent < 2.5 || (!has_mixed_secret_classes(val) && ent < 3.2) {
+                continue;
+            }
+            if !is_likely_real_secret(&CandidateContext {
+                value: val,
+                shannon_entropy: ent as f32,
+                surface,
+                key_signal: KeySignal::ExplicitSecretKey,
+                ast_context: AstContext::StructuredCredentialNode,
+                has_id_anchor: false,
+                has_service_anchor: false,
+                was_quoted: true,
+            }) {
+                continue;
+            }
+            matched_line_set.insert(line_idx);
+            let dedup_key = format!("{}:{}", entry.line_no, entry.key_path);
+            if seen_structured.contains(&dedup_key) {
+                continue;
+            }
+            seen_structured.push(dedup_key);
+            let f_idx = findings.len();
+            let is_ai_session = is_ai_cli
+                && !val.starts_with("sk-ant-api")
+                && !val.starts_with("sk-proj-")
+                && !val.starts_with("AKIA");
+            if is_ai_session {
+                findings.push(RawFinding {
+                    severity: Severity::High,
+                    category: FindingCategory::CredentialFile,
+                    rule_id: AI_CLI_SESSION_RULE_ID.to_string(),
+                    rule_name: AI_CLI_SESSION_RULE_NAME.to_string(),
+                    location: format_location(
+                        section_label,
+                        Some(entry.line_no),
+                        &entry.key_path,
+                    ),
+                    masked_match: format!("{} = {}", entry.key_path, mask_secret(val)),
+                    paired_id: None,
+                    remediation_hint: AI_CLI_SESSION_REMEDIATION.to_string(),
+                });
+            } else {
+                findings.push(RawFinding {
+                    severity: Severity::High,
+                    category: FindingCategory::CredentialFile,
+                    rule_id: "secret.structured_config".to_string(),
+                    rule_name: "구조화 설정 파일 자격증명 노드".to_string(),
+                    location: format_location(
+                        section_label,
+                        Some(entry.line_no),
+                        &entry.key_path,
+                    ),
+                    masked_match: format!("{} = {}", entry.key_path, mask_secret(val)),
+                    paired_id: None,
+                    remediation_hint: "설정 파일(JSON/XML/TOML/YAML/INI)에 평문 저장된 자격증명을 제거하고 시크릿 값을 교체하세요.".to_string(),
+                });
+                if is_structured_password_leaf(&leaf_lower) {
+                    let lines = lazy_lines.get_or_insert_with(|| split_line_strs(text));
+                    if let Some(line_str) = lines.get(line_idx).copied()
+                        && let Some(pos) = line_str.find(val)
+                    {
+                        stage2_pw_targets.push((
+                            f_idx,
+                            line_idx,
+                            pos,
+                            pos + val.len(),
+                            &line_str[pos..pos + val.len()],
+                        ));
+                    }
+                }
+            }
+        }
+    }
+
+    fn maybe_push_gcp_service_account(
+        &self,
+        text: &str,
+        ext: &str,
+        section_label: Option<&str>,
+        include_test_files: bool,
+        ast_cache: &mut Option<Option<AstContextMap>>,
+        findings: &mut Vec<RawFinding>,
+    ) {
+        let bytes = text.as_bytes();
+        let Some(sa_pos) = memchr::memmem::find(bytes, b"\"service_account\"")
+            .or_else(|| memchr::memmem::find(bytes, b"\\\"service_account\\\""))
+        else {
+            return;
+        };
+        let has_pk_key = memchr::memmem::find(bytes, b"\"private_key\"").is_some()
+            || memchr::memmem::find(bytes, b"\\\"private_key\\\"").is_some();
+        if !has_pk_key {
+            return;
+        }
+        let Some(pem_pos) = find_real_pem_private_key(bytes) else {
+            return;
+        };
+        if is_source_code_ext(ext) {
+            let ctx = classify_ast_context(
+                ext,
+                section_label,
+                text,
+                0,
+                sa_pos,
+                sa_pos + "\"service_account\"".len(),
+                include_test_files,
+                ast_cache,
+            );
+            let pem_ctx = classify_ast_context(
+                ext,
+                section_label,
+                text,
+                0,
+                pem_pos,
+                (pem_pos + 24).min(bytes.len()),
+                include_test_files,
+                ast_cache,
+            );
+            if matches!(ctx, AstContext::Comment)
+                || matches!(pem_ctx, AstContext::Comment)
+                || (!include_test_files
+                    && (ctx == AstContext::TestScope || pem_ctx == AstContext::TestScope))
+            {
+                return;
+            }
+        }
+        findings.push(RawFinding {
+            severity: Severity::Critical,
+            category: FindingCategory::CredentialFile,
+            rule_id: "secret.gcp_service_account".to_string(),
+            rule_name: "GCP 서비스 계정 개인키 JSON".to_string(),
+            location: format_location(section_label, None, "JSON 전체"),
+            masked_match: "\"type\": \"service_account\", \"private_key\": \"****\"".to_string(),
+            paired_id: None,
+            remediation_hint: "GCP IAM에서 서비스 계정 키를 즉시 폐기/재발급하고 JSON 파일을 삭제하세요.".to_string(),
+        });
     }
 
     fn compute_prefilter_masks(&self, line: &str) -> (u64, u64) {
@@ -3135,7 +3166,10 @@ impl RuleEngine {
         }
         let mut ids = Vec::new();
         for cap in self.explicit_id_assign.captures_iter(line) {
-            if let Some(m) = cap.get(1) {
+            if let (Some(full_m), Some(m)) = (cap.get(0), cap.get(1)) {
+                if is_quoted_generic_resource_id_key(&line[full_m.start()..m.start()]) {
+                    continue;
+                }
                 let (val, s, e) = trim_match_with_offsets(line, m.start(), m.end());
                 if is_valid_paired_id_val(val) {
                     ids.push((val, s, e));
@@ -4103,6 +4137,75 @@ fn is_explicit_two_token_pw_key(key_lower: &str) -> bool {
             | "passphrase"
             | "pass"
     )
+}
+
+fn is_quoted_generic_resource_id_key(prefix: &str) -> bool {
+    let before_val = prefix.trim_end_matches(|c: char| c.is_ascii_whitespace() || matches!(c, '"' | '\''));
+    let Some(sep_trimmed) = before_val.strip_suffix(':').or_else(|| before_val.strip_suffix('=')) else {
+        return false;
+    };
+    let key_part = sep_trimmed.trim_end();
+    if !(key_part.ends_with('"') || key_part.ends_with('\'')) {
+        return false;
+    }
+    let key_unquoted = key_part
+        .trim_end_matches(['"', '\''])
+        .trim_start_matches(|c: char| !c.is_ascii_alphanumeric());
+    key_unquoted.eq_ignore_ascii_case("id") || key_unquoted.eq_ignore_ascii_case("account")
+}
+
+fn find_real_pem_private_key(bytes: &[u8]) -> Option<usize> {
+    let mut pos = 0usize;
+    while let Some(rel) = memchr::memmem::find(&bytes[pos..], b"-----BEGIN ") {
+        let abs = pos + rel;
+        let hdr_end = (abs + 48).min(bytes.len());
+        if let Some(pk_rel) = memchr::memmem::find(&bytes[abs..hdr_end], b"PRIVATE KEY-----") {
+            let mut bpos = abs + pk_rel + "PRIVATE KEY-----".len();
+            while bpos < bytes.len() {
+                let b = bytes[bpos];
+                if b.is_ascii_whitespace() {
+                    bpos += 1;
+                } else if b == b'\\'
+                    && bytes.get(bpos + 1) == Some(&b'\\')
+                    && bytes
+                        .get(bpos + 2)
+                        .is_some_and(|&c| c == b'n' || c == b'r' || c == b't')
+                {
+                    bpos += 3;
+                } else if b == b'\\'
+                    && bytes
+                        .get(bpos + 1)
+                        .is_some_and(|&c| c == b'n' || c == b'r' || c == b't')
+                {
+                    bpos += 2;
+                } else {
+                    break;
+                }
+            }
+            let body_prefix = &bytes[bpos..(bpos + 24).min(bytes.len())];
+            let mut base64_count = 0usize;
+            while bpos + base64_count < bytes.len()
+                && (bytes[bpos + base64_count].is_ascii_alphanumeric()
+                    || matches!(bytes[bpos + base64_count], b'+' | b'/' | b'='))
+            {
+                base64_count += 1;
+            }
+            if base64_count >= 16
+                && !starts_with_ascii_ci(body_prefix, b"YOUR_")
+                && !starts_with_ascii_ci(body_prefix, b"EXAMPLE")
+                && !starts_with_ascii_ci(body_prefix, b"DUMMY")
+                && !starts_with_ascii_ci(body_prefix, b"PLACEHOLDER")
+            {
+                return Some(abs);
+            }
+        }
+        pos = abs + 11;
+    }
+    None
+}
+
+fn starts_with_ascii_ci(hay: &[u8], prefix: &[u8]) -> bool {
+    hay.len() >= prefix.len() && hay[..prefix.len()].eq_ignore_ascii_case(prefix)
 }
 
 fn is_valid_paired_id_val(raw: &str) -> bool {
@@ -5176,13 +5279,17 @@ fn is_firebase_public_web_config_around(text: &str, line_start: usize, line_end:
         if fwd_end >= bytes.len() {
             break;
         }
-        let search_from = (fwd_end + 1).min(bytes.len());
-        if search_from >= bytes.len() {
-            fwd_end = bytes.len();
+        if bytes[fwd_end] == b'\r' {
+            fwd_end += 1;
+        }
+        if fwd_end < bytes.len() && bytes[fwd_end] == b'\n' {
+            fwd_end += 1;
+        }
+        if fwd_end >= bytes.len() {
             break;
         }
-        fwd_end = memchr::memchr(b'\n', &bytes[search_from..])
-            .map_or(bytes.len(), |p| search_from + p);
+        fwd_end = memchr::memchr(b'\n', &bytes[fwd_end..])
+            .map_or(bytes.len(), |p| fwd_end + p);
     }
     let contains_ci = |hay: &[u8], needle: &[u8]| {
         hay.len() >= needle.len()

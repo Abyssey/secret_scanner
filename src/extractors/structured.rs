@@ -18,6 +18,7 @@ use quick_xml::XmlVersion;
 use quick_xml::escape::resolve_xml_entity;
 use quick_xml::events::Event;
 use serde::de::{self, Deserialize, DeserializeSeed, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
+use zeroize::{Zeroize, Zeroizing};
 
 const MAX_STRUCTURED_FILE_BYTES: usize = 2 * 1024 * 1024;
 const MAX_STRUCTURED_PARSED_RAW: usize = 4096;
@@ -30,6 +31,12 @@ pub struct StructuredEntry {
     pub leaf_key: String,
     pub value: String,
     pub line_no: usize,
+}
+
+impl Drop for StructuredEntry {
+    fn drop(&mut self) {
+        self.value.zeroize();
+    }
 }
 
 pub fn is_structured_config_ext(ext: &str) -> bool {
@@ -275,7 +282,7 @@ impl<'de> Deserialize<'de> for CowStr<'de> {
 struct RawJsonEntry {
     key_path: String,
     leaf_key: String,
-    value: String,
+    value: Zeroizing<String>,
 }
 
 struct JsonWalkState<'a, F: Fn(&str, &str) -> bool> {
@@ -343,7 +350,7 @@ impl<'de, 's, 'a, F: Fn(&str, &str) -> bool> Visitor<'de> for JsonValueSeed<'s, 
             self.state.out.push(RawJsonEntry {
                 key_path: self.state.key_path.clone(),
                 leaf_key: self.leaf_key.to_owned(),
-                value: s.to_owned(),
+                value: Zeroizing::new(s.to_owned()),
             });
         }
         Ok(())
@@ -422,11 +429,11 @@ fn parse_json<'a, F: Fn(&str, &str) -> bool>(
     state
         .out
         .into_iter()
-        .map(|raw| StructuredEntry {
+        .map(|mut raw| StructuredEntry {
             line_no: find_line_for_kv_lazy(text, line_index, &raw.leaf_key, &raw.value),
             key_path: raw.key_path,
             leaf_key: raw.leaf_key,
-            value: raw.value,
+            value: std::mem::take(&mut *raw.value),
         })
         .collect()
 }
@@ -519,7 +526,7 @@ fn parse_xml<'a, F: Fn(&str, &str) -> bool>(
     let mut reader = Reader::from_str(text);
     reader.config_mut().trim_text(false);
     let mut tag_stack: Vec<String> = Vec::new();
-    let mut current_text = String::new();
+    let mut current_text = Zeroizing::new(String::new());
     let mut out = Vec::new();
 
     loop {
@@ -530,13 +537,13 @@ fn parse_xml<'a, F: Fn(&str, &str) -> bool>(
             Ok(Event::Start(e)) => {
                 let tag = e.name().as_ref().to_string();
                 tag_stack.push(tag);
-                current_text.clear();
+                current_text.zeroize();
                 collect_xml_attrs(text, &e, &tag_stack, keep_key, line_index, &mut out);
             }
             Ok(Event::Empty(e)) => {
                 let tag = e.name().as_ref().to_string();
                 tag_stack.push(tag);
-                current_text.clear();
+                current_text.zeroize();
                 collect_xml_attrs(text, &e, &tag_stack, keep_key, line_index, &mut out);
                 tag_stack.pop();
             }
@@ -557,7 +564,7 @@ fn parse_xml<'a, F: Fn(&str, &str) -> bool>(
                         });
                     }
                 }
-                current_text.clear();
+                current_text.zeroize();
                 tag_stack.pop();
             }
             Ok(Event::Text(e)) => {
@@ -598,11 +605,11 @@ fn collect_xml_attrs<'a, F: Fn(&str, &str) -> bool>(
     let Some(first) = attrs.next() else {
         return;
     };
-    let mut kv: BTreeMap<String, String> = BTreeMap::new();
+    let mut kv: BTreeMap<String, Zeroizing<String>> = BTreeMap::new();
     for attr in std::iter::once(first).chain(attrs) {
         let k = attr.key.as_ref().to_string();
         if let Ok(v_cow) = attr.normalized_value(XmlVersion::Implicit1_0) {
-            kv.insert(k, v_cow.into_owned());
+            kv.insert(k, Zeroizing::new(v_cow.into_owned()));
         }
     }
     // Skip .NET GAC / assembly identity metadata such as `<map Token="..." PublicKey="..."/>`
@@ -615,18 +622,18 @@ fn collect_xml_attrs<'a, F: Fn(&str, &str) -> bool>(
         && !v.is_empty()
         && v.len() <= 512
     {
-        let key_path = format!("{path_prefix}.{k}");
-        if keep_key(k, &key_path) {
+        let key_path = format!("{path_prefix}.{}", k.as_str());
+        if keep_key(k.as_str(), &key_path) {
             out.push(StructuredEntry {
                 key_path,
-                leaf_key: k.clone(),
-                line_no: find_line_for_kv_lazy(text, line_index, k, v),
-                value: v.clone(),
+                leaf_key: k.as_str().to_owned(),
+                line_no: find_line_for_kv_lazy(text, line_index, k.as_str(), v.as_str()),
+                value: v.as_str().to_owned(),
             });
         }
         consumed_kv_pair = true;
     }
-    for (k, v) in kv {
+    for (k, mut v) in kv {
         if consumed_kv_pair && (k == "key" || k == "value") {
             continue;
         }
@@ -637,7 +644,7 @@ fn collect_xml_attrs<'a, F: Fn(&str, &str) -> bool>(
                     key_path,
                     leaf_key: k.clone(),
                     line_no: find_line_for_kv_lazy(text, line_index, &k, &v),
-                    value: v,
+                    value: std::mem::take(&mut *v),
                 });
             }
         }
@@ -651,6 +658,13 @@ fn is_non_secret_xml_tag(tag: &str) -> bool {
     )
 }
 
+fn is_yaml_block_header(val: &str) -> bool {
+    let mut bytes = val.bytes();
+    matches!(bytes.next(), Some(b'|' | b'>'))
+        && val.len() <= 4
+        && bytes.all(|b| matches!(b, b'+' | b'-' | b'1'..=b'9'))
+}
+
 fn parse_yaml<F: Fn(&str, &str) -> bool>(text: &str, keep_key: &F) -> Vec<StructuredEntry> {
     struct BlockScalar {
         key_indent: usize,
@@ -658,7 +672,8 @@ fn parse_yaml<F: Fn(&str, &str) -> bool>(text: &str, keep_key: &F) -> Vec<Struct
         leaf_key: String,
         line_no: usize,
         fold_spaces: bool,
-        buf: String,
+        keep: bool,
+        buf: Zeroizing<String>,
     }
 
     let mut stack: Vec<(usize, String)> = Vec::new();
@@ -672,32 +687,33 @@ fn parse_yaml<F: Fn(&str, &str) -> bool>(text: &str, keep_key: &F) -> Vec<Struct
         let indent = raw_line.len() - raw_line.trim_start().len();
         if let Some(ref mut blk) = block {
             if raw_line.trim().is_empty() || indent > blk.key_indent {
-                let piece = raw_line.trim();
-                if !piece.is_empty() && blk.buf.len() < 512 {
-                    if !blk.buf.is_empty() {
-                        blk.buf.push(if blk.fold_spaces { ' ' } else { '\n' });
+                if blk.keep {
+                    let piece = raw_line.trim();
+                    if !piece.is_empty() && blk.buf.len() < 512 {
+                        if !blk.buf.is_empty() {
+                            blk.buf.push(if blk.fold_spaces { ' ' } else { '\n' });
+                        }
+                        let take = 512 - blk.buf.len();
+                        let mut end = piece.len().min(take);
+                        while end > 0 && !piece.is_char_boundary(end) {
+                            end -= 1;
+                        }
+                        blk.buf.push_str(&piece[..end]);
                     }
-                    let take = 512 - blk.buf.len();
-                    let mut end = piece.len().min(take);
-                    while end > 0 && !piece.is_char_boundary(end) {
-                        end -= 1;
-                    }
-                    blk.buf.push_str(&piece[..end]);
                 }
                 continue;
             }
             let finished = block.take().unwrap();
-            let val = finished.buf.trim().to_string();
-            if !val.is_empty()
-                && val.len() <= 512
-                && keep_key(&finished.leaf_key, &finished.key_path)
-            {
-                out.push(StructuredEntry {
-                    key_path: finished.key_path,
-                    leaf_key: finished.leaf_key,
-                    value: val,
-                    line_no: finished.line_no,
-                });
+            if finished.keep {
+                let val = finished.buf.trim().to_string();
+                if !val.is_empty() && val.len() <= 512 {
+                    out.push(StructuredEntry {
+                        key_path: finished.key_path,
+                        leaf_key: finished.leaf_key,
+                        value: val,
+                        line_no: finished.line_no,
+                    });
+                }
             }
         }
 
@@ -706,19 +722,27 @@ fn parse_yaml<F: Fn(&str, &str) -> bool>(text: &str, keep_key: &F) -> Vec<Struct
         if trimmed.is_empty() || trimmed.starts_with("---") || trimmed.starts_with("...") {
             continue;
         }
-        let body = trimmed.strip_prefix("- ").unwrap_or(trimmed).trim_start();
+        let (body, key_indent) = if let Some(after_dash) = trimmed.strip_prefix("- ") {
+            let trimmed_after = after_dash.trim_start();
+            (
+                trimmed_after,
+                indent + 2 + (after_dash.len() - trimmed_after.len()),
+            )
+        } else {
+            (trimmed, indent)
+        };
         if let Some((k_raw, v_raw)) = body.split_once(':') {
             let key = k_raw.trim().trim_matches(['"', '\'']);
             if key.is_empty() {
                 continue;
             }
-            while stack.last().is_some_and(|&(ind, _)| ind >= indent) {
+            while stack.last().is_some_and(|&(ind, _)| ind >= key_indent) {
                 stack.pop();
             }
             let val = v_raw.trim().trim_matches(['"', '\'']);
-            let is_block = matches!(val, "|" | "|-" | "|+" | ">" | ">-" | ">+");
+            let is_block = is_yaml_block_header(val);
             if val.is_empty() && !is_block {
-                stack.push((indent, key.to_string()));
+                stack.push((key_indent, key.to_string()));
                 continue;
             }
             let path = if stack.is_empty() {
@@ -733,16 +757,16 @@ fn parse_yaml<F: Fn(&str, &str) -> bool>(text: &str, keep_key: &F) -> Vec<Struct
                 joined
             };
             if is_block {
-                if keep_key(key, &path) {
-                    block = Some(BlockScalar {
-                        key_indent: indent,
-                        key_path: path,
-                        leaf_key: key.to_string(),
-                        line_no: idx + 1,
-                        fold_spaces: val.starts_with('>'),
-                        buf: String::new(),
-                    });
-                }
+                let keep = keep_key(key, &path);
+                block = Some(BlockScalar {
+                    key_indent,
+                    key_path: path,
+                    leaf_key: key.to_string(),
+                    line_no: idx + 1,
+                    fold_spaces: val.starts_with('>'),
+                    keep,
+                    buf: Zeroizing::new(String::new()),
+                });
             } else if val.len() <= 512 && keep_key(key, &path) {
                 out.push(StructuredEntry {
                     key_path: path,
@@ -753,13 +777,11 @@ fn parse_yaml<F: Fn(&str, &str) -> bool>(text: &str, keep_key: &F) -> Vec<Struct
             }
         }
     }
-    if let Some(finished) = block {
+    if let Some(finished) = block
+        && finished.keep
+    {
         let val = finished.buf.trim().to_string();
-        if !val.is_empty()
-            && val.len() <= 512
-            && out.len() < MAX_STRUCTURED_PARSED_RAW
-            && keep_key(&finished.leaf_key, &finished.key_path)
-        {
+        if !val.is_empty() && val.len() <= 512 && out.len() < MAX_STRUCTURED_PARSED_RAW {
             out.push(StructuredEntry {
                 key_path: finished.key_path,
                 leaf_key: finished.leaf_key,
@@ -922,5 +944,27 @@ mod tests {
             leaf.eq_ignore_ascii_case("password")
         });
         assert!(no_hits.is_empty());
+    }
+
+    #[test]
+    fn yaml_ignored_block_scalar_skips_nested_prose_keys() {
+        let yaml = "\
+description: |2
+  Example documentation only:
+  db_password: DocsExampleNotASecret99!
+jobs:
+  - run: |
+      echo hi
+    env:
+      API_KEY: YamlSeqSiblingSecret!2026
+api_secret: RealYamlSecret#2026!
+";
+        let hits = extract_structured_secret_entries("yaml", yaml, |leaf, _| {
+            let l = leaf.to_ascii_lowercase();
+            l.contains("password") || l.contains("secret") || l.contains("api_key")
+        });
+        assert_eq!(hits.len(), 2);
+        assert!(hits.iter().any(|h| h.leaf_key == "API_KEY" && h.value == "YamlSeqSiblingSecret!2026"));
+        assert!(hits.iter().any(|h| h.key_path == "api_secret" && h.value == "RealYamlSecret#2026!"));
     }
 }

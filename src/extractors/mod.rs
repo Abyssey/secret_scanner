@@ -17,6 +17,8 @@ use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 use zeroize::{Zeroize, Zeroizing};
+
+use crate::ast_filter::AstContextMap;
 use zip::ZipArchive;
 
 use crate::fast_walk::FastFileMeta;
@@ -52,7 +54,19 @@ pub(crate) fn read_bounded_into_scratch(
         let want = (max_bytes - buf.len()).min(chunk.len());
         match file.read(&mut chunk[..want]) {
             Ok(0) => break,
-            Ok(n) => buf.extend_from_slice(&chunk[..n]),
+            Ok(n) => {
+                if buf.len() + n > buf.capacity() {
+                    let next_cap = (buf.capacity().max(64 * 1024) * 2)
+                        .max(buf.len() + n)
+                        .min(max_bytes);
+                    let mut next_buf = Vec::with_capacity(next_cap);
+                    next_buf.extend_from_slice(buf);
+                    buf.as_mut_slice().zeroize();
+                    buf.clear();
+                    *buf = next_buf;
+                }
+                buf.extend_from_slice(&chunk[..n]);
+            }
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
             Err(e) => return Err(e),
         }
@@ -283,8 +297,8 @@ fn scan_opened_file(
 
     // 2. Streaming Seek-Based ZIP / OOXML path (handles arbitrarily large archives cleanly)
     if is_zip_or_ooxml {
-        let mut hdr = [0u8; 512];
-        let Ok(hdr_len) = file.read(&mut hdr) else {
+        let mut hdr = Zeroizing::new([0u8; 512]);
+        let Ok(hdr_len) = file.read(&mut *hdr) else {
             return results;
         };
         let hdr_slice = &hdr[..hdr_len];
@@ -587,10 +601,14 @@ fn scan_opened_file(
             }
 
             if let Some(decoded) = text::decode_text_bytes(bytes) {
-                let scan_body: &str = if ext == "rs" && !include_test_files {
-                    strip_rust_cfg_test_block(&decoded)
+                let redacted_rs = if ext == "rs" && !include_test_files {
+                    blank_rust_test_ranges(&decoded)
                 } else {
-                    &decoded
+                    None
+                };
+                let scan_body: &str = match redacted_rs {
+                    Some(ref z) => z.as_str(),
+                    None => &decoded,
                 };
                 let sec_label = is_ide_backup_file(logical_path).then_some("IDE 미저장 백업");
                 let mut hits = rules.scan_text_with_options(
@@ -659,26 +677,30 @@ pub fn is_notepad_tabstate_file(path: &Path, ext: &str) -> bool {
     lower.contains("microsoft.windowsnotepad_") && lower.contains("/tabstate/")
 }
 
-fn strip_rust_cfg_test_block(text: &str) -> &str {
-    let mut offset = 0usize;
-    let lines: Vec<&str> = text.split_inclusive('\n').collect();
-    for (idx, line) in lines.iter().enumerate() {
-        if line.trim() == "#[cfg(test)]" {
-            let next_code = lines[idx + 1..]
-                .iter()
-                .map(|l| l.trim())
-                .find(|t| !t.is_empty() && !t.starts_with('#') && !t.starts_with("//"));
-            if let Some(code) = next_code
-                && (code.starts_with("mod ")
-                    || code.starts_with("pub mod ")
-                    || code.starts_with("pub(crate) mod "))
-            {
-                return &text[..offset];
+fn blank_rust_test_ranges(text: &str) -> Option<Zeroizing<String>> {
+    let map = AstContextMap::parse_if_supported("rs", text)?;
+    let ranges = map.test_byte_ranges();
+    if ranges.is_empty() {
+        return None;
+    }
+    let mut buf = Zeroizing::new(text.as_bytes().to_vec());
+    for &(s, e) in ranges {
+        let mut start = (s as usize).min(buf.len());
+        let mut end = (e as usize).min(buf.len());
+        while start > 0 && !text.is_char_boundary(start) {
+            start -= 1;
+        }
+        while end < buf.len() && !text.is_char_boundary(end) {
+            end += 1;
+        }
+        for b in &mut buf[start..end] {
+            if *b != b'\n' && *b != b'\r' {
+                *b = b' ';
             }
         }
-        offset += line.len();
     }
-    text
+    let raw = std::mem::take(&mut *buf);
+    String::from_utf8(raw).ok().map(Zeroizing::new)
 }
 
 pub fn is_lockfile_or_generated_artifact(path: &Path) -> bool {

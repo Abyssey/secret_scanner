@@ -171,4 +171,21 @@ remediation = "Override remediation"
         assert_eq!(matches[0].name, "Overridden Doppler Rule");
         assert!(overridden.has_keywordless_rules());
     }
+
+    #[test]
+    fn supports_unicode_property_classes_in_custom_rules() {
+        let unicode_toml = r#"
+[[rules]]
+id = "custom.korean_unicode_token"
+name = "Unicode Property Rule"
+category = "secret_pattern"
+severity = "medium"
+keywords = []
+regex = '(\p{Hangul}+\s*[:=]\s*\p{L}+\d+)'
+group = 1
+remediation = "Replace exposed value."
+"#;
+        let parsed = RulePack::from_toml_str(unicode_toml).unwrap();
+        assert!(parsed.rules[0].regex.is_match("비밀번호 = Secret99"));
+    }
 }

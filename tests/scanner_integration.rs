@@ -2573,3 +2573,276 @@ fn red_team_generic_fp_guards_and_six_tier_doc_id_pw_priority() {
         "Expected doc ID/PW (tier 5, idx={memo_idx}) to rank #1 ahead of .env DB URI (tier 4, idx={env_idx})"
     );
 }
+
+#[test]
+fn red_team_v241_recall_regressions_end_to_end() {
+    let dir = TempDir::new("v241_recall");
+    fs::create_dir_all(dir.path.join(".codex")).unwrap();
+
+    // 1. TSX </tag>, Don't, ++ / 2
+    fs::write(
+        dir.path.join("Login.tsx"),
+        "export const Login = () => <div><span>Auth</span><Form api_key=\"TsxTagSecret!2026\" /></div>;\n\
+         export function Warning() { return <p>Don't leak</p>; }\n\
+         export const api_key = 'TsxAfterApos!2026';\n",
+    )
+    .unwrap();
+
+    // 2. Bash strict mode IFS=$'\n\t', trailing $", declare -x, multi-export, heredoc
+    fs::write(
+        dir.path.join("deploy.sh"),
+        "#!/usr/bin/env bash\n\
+         set -euo pipefail\n\
+         IFS=$'\\n\\t'\n\
+         echo 'starting'\n\
+         export API_KEY='ShIfsSecret!2026'\n\
+         echo \"cost: 5$\"\n\
+         export DB_PASS=\"ShDollarSecret!2026$\"\n\
+         declare -x DECL_SECRET=ShDeclSecret!2026\n\
+         export ENV=prod MULTI_PW=ShMultiSecret!2026\n",
+    )
+    .unwrap();
+
+    // 3. Rust raw string in #[doc = r#"...\"#] + #[serde(rename = "latest")]
+    fs::write(
+        dir.path.join("settings.rs"),
+        "#[doc = r#\"C:\\Users\\\"#]\n\
+         struct Settings {\n\
+             #[serde(rename = \"latest\")]\n\
+             tag: String,\n\
+         }\n\
+         pub fn connect_prod() {\n\
+             let db_password = \"RsProdSecret!2026\";\n\
+         }\n",
+    )
+    .unwrap();
+
+    // 4. Python f-string format spec & inner string
+    fs::write(
+        dir.path.join("client.py"),
+        "banner = f\"{title:'^20}\"\n\
+         api_key = \"PyAfterFill!2026\"\n\
+         url = f\"https://api.example.com?{urlencode({'api_key': 'PyInnerFstr!2026'})}\"\n",
+    )
+    .unwrap();
+
+    // 5. Long minified JSON (>64 URL windows before GCP SA private_key)
+    let mut big_gcp = String::from("{\"urls\":[");
+    for i in 0..66 {
+        if i > 0 {
+            big_gcp.push(',');
+        }
+        big_gcp.push_str(&format!("\"https://example.com/{i:03}/{}\"", "x".repeat(520)));
+    }
+    big_gcp.push_str(
+        "],\"gcp\":{\"type\":\"service_account\",\"private_key\":\"-----BEGIN PRIVATE KEY-----\\nMIIEvQIBADANBgkqhkiG9w0testbody\\n-----END PRIVATE KEY-----\\n\"}}",
+    );
+    fs::write(dir.path.join("gcp_after_66_urls.json"), big_gcp).unwrap();
+
+    // 6. Structured config paired_id promotion & AI CLI session under keywordless rule pack
+    fs::write(
+        dir.path.join("db_cfg.json"),
+        "{\n  \"username\": \"svc_admin\",\n  \"password\": \"JsonPairedPass!2026\"\n}\n",
+    )
+    .unwrap();
+    let fake_jwt = "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJ1c2VyMTIzNCJ9.sig9876543210abcd";
+    fs::write(
+        dir.path.join(".codex/auth.json"),
+        format!("{{\"tokens\":{{\"id_token\":\"{fake_jwt}\"}}}}"),
+    )
+    .unwrap();
+
+    // 7. CRLF Firebase web config: apiKey + authDomain 5 lines apart must still suppress on Windows CRLF
+    fs::write(
+        dir.path.join("firebase_crlf.js"),
+        "const cfg = {\r\n  apiKey: \"AIzaSyFakeFirebasePublicKey1234567890\",\r\n  a: 1,\r\n  b: 2,\r\n  c: 3,\r\n  d: 4,\r\n  authDomain: \"app.firebaseapp.com\"\r\n};\r\n",
+    )
+    .unwrap();
+
+    // First verify default engine
+    let default_snap = ScannerEngine::new().run_blocking_scan(ScanRequest {
+        preset: ScanPreset::CustomPaths,
+        custom_paths: vec![dir.path.to_string_lossy().into_owned()],
+        include_encrypted: false,
+        custom_keywords: vec![],
+        include_test_files: false,
+        include_wide_memo: false,
+    });
+
+    for f in ["Login.tsx", "deploy.sh", "settings.rs", "client.py"] {
+        assert!(
+            default_snap.findings.iter().any(|hit| hit.file_name == f),
+            "Expected findings in {f}"
+        );
+    }
+    assert!(
+        default_snap
+            .findings
+            .iter()
+            .filter(|hit| hit.file_name == "Login.tsx")
+            .count()
+            >= 2,
+        "Expected both TSX secrets in Login.tsx"
+    );
+    assert!(
+        default_snap
+            .findings
+            .iter()
+            .filter(|hit| hit.file_name == "deploy.sh")
+            .count()
+            >= 4,
+        "Expected all 4 bash secrets in deploy.sh"
+    );
+    assert!(
+        default_snap
+            .findings
+            .iter()
+            .any(|hit| hit.file_name == "gcp_after_66_urls.json"
+                && hit.rule_id == "secret.gcp_service_account"
+                && hit.severity == Severity::Critical),
+        "GCP Service Account JSON after >64 benign URLs must be Critical"
+    );
+    assert!(
+        !default_snap
+            .findings
+            .iter()
+            .any(|hit| hit.file_name == "firebase_crlf.js"),
+        "CRLF Firebase web config 5 lines apart must stay suppressed"
+    );
+
+    // Second verify keywordless `--rules` fallback path preserves paired_id Critical & AI CLI classification
+    let kl_pack = RulePack::from_toml_str(
+        r#"
+[[rules]]
+id = "custom.kl_rule"
+name = "Keywordless Custom Rule"
+category = "secret_pattern"
+severity = "medium"
+keywords = []
+regex = '\b(kl_[A-Za-z0-9]{16})\b'
+group = 1
+remediation = "Remove token."
+"#,
+    )
+    .unwrap();
+    let kl_snap = ScannerEngine::with_rules(RuleEngine::with_rule_pack(kl_pack)).run_blocking_scan(
+        ScanRequest {
+            preset: ScanPreset::CustomPaths,
+            custom_paths: vec![dir.path.to_string_lossy().into_owned()],
+            include_encrypted: false,
+            custom_keywords: vec![],
+            include_test_files: false,
+            include_wide_memo: false,
+        },
+    );
+    assert!(
+        kl_snap.findings.iter().any(|hit| hit.file_name == "db_cfg.json"
+            && hit.paired_id.as_deref() == Some("svc_admin")
+            && hit.severity == Severity::Critical),
+        "Keywordless rule path must preserve structured paired_id Critical promotion"
+    );
+    assert!(
+        kl_snap
+            .findings
+            .iter()
+            .any(|hit| hit.file_name == "auth.json" && hit.rule_id == "secret.ai_cli_session_token"),
+        "Keywordless rule path must preserve AI CLI session token classification"
+    );
+}
+
+#[test]
+fn red_team_v241_wave2_end_to_end() {
+    let dir = TempDir::new("v241_wave2");
+
+    // 1. Mid-file #[cfg(test)] mod helper_tests must NOT truncate production code below it
+    fs::write(
+        dir.path.join("lib.rs"),
+        "#[cfg(test)]\nmod helper_tests {\n    const TEST_PW: &str = \"RsWave2TestOnly!2026\";\n}\n\n\
+         pub fn prod_after_mod() {\n    let db_password = \"RsWave2ProdBelowMod!2026\";\n}\n",
+    )
+    .unwrap();
+
+    // 2. GCP SA: escaped JSON-in-string caught, docs & placeholder & test suppressed
+    fs::write(
+        dir.path.join("escaped_gcp.env"),
+        "GCP_SA_JSON=\"{\\\"type\\\":\\\"service_account\\\",\\\"private_key\\\":\\\"-----BEGIN PRIVATE KEY-----\\\\nMIIEvQIBADANBgkqhkiG9w0wave2test\\\\n-----END PRIVATE KEY-----\\\\n\\\"}\"\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.path.join("gcp_guide.md"),
+        "To configure auth, set `\"type\": \"service_account\"` and keep `\"private_key\"` secret.\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.path.join("gcp_placeholder.json"),
+        "{\"type\": \"service_account\", \"private_key\": \"YOUR_PRIVATE_KEY\"}\n",
+    )
+    .unwrap();
+
+    // 3. YAML CI workflow sequence `- run: |` with sibling `env:`
+    fs::write(
+        dir.path.join("workflow.yml"),
+        "jobs:\n  - run: |\n      echo deploy\n    env:\n      DEPLOY_SECRET: YamlWave2SeqSecret!2026\n",
+    )
+    .unwrap();
+
+    // 4. Quoted JSON `"id": "req-12345"` MUST NOT attach as paired_id or elevate to Critical
+    fs::write(
+        dir.path.join("event.json"),
+        "{\n  \"id\": \"req-12345\",\n  \"api_key\": \"JsonWave2ApiKey!2026\"\n}\n",
+    )
+    .unwrap();
+
+    let snap = ScannerEngine::new().run_blocking_scan(ScanRequest {
+        preset: ScanPreset::CustomPaths,
+        custom_paths: vec![dir.path.to_string_lossy().into_owned()],
+        include_encrypted: false,
+        custom_keywords: vec![],
+        include_test_files: false,
+        include_wide_memo: false,
+    });
+
+    assert!(
+        snap.findings.iter().any(|f| f.file_name == "lib.rs" && f.location.contains("7")),
+        "Production secret below mid-file #[cfg(test)] mod must still be scanned"
+    );
+    assert!(
+        !snap
+            .findings
+            .iter()
+            .any(|f| f.file_name == "lib.rs" && f.location.contains("3")),
+        "Test secret inside #[cfg(test)] mod must stay excluded when include_test_files=false"
+    );
+    assert!(
+        snap.findings
+            .iter()
+            .any(|f| f.file_name == "escaped_gcp.env" && f.rule_id == "secret.gcp_service_account"),
+        "Escaped JSON-in-string GCP SA private key in .env must be detected"
+    );
+    assert!(
+        !snap.findings.iter().any(|f| f.file_name == "gcp_guide.md"),
+        "Markdown doc mentioning service_account and private_key must NOT false-positive"
+    );
+    assert!(
+        !snap
+            .findings
+            .iter()
+            .any(|f| f.file_name == "gcp_placeholder.json"),
+        "Placeholder GCP SA JSON must NOT false-positive"
+    );
+    assert!(
+        snap.findings.iter().any(|f| f.file_name == "workflow.yml"),
+        "YAML sequence sibling env.DEPLOY_SECRET after `- run: |` must be detected"
+    );
+    let evt = snap
+        .findings
+        .iter()
+        .find(|f| f.file_name == "event.json")
+        .expect("event.json api_key must be detected");
+    assert_eq!(evt.paired_id, None, "JSON object \"id\" must not become paired_id");
+    assert_ne!(
+        evt.severity,
+        Severity::Critical,
+        "JSON resource \"id\" must not elevate severity to Critical"
+    );
+}

@@ -63,13 +63,18 @@
 - **정적 린트 (`cargo clippy --all-targets -- -D warnings`)**: 경고 **0건**
 - **UI · 폰트 · 압축 E2E (`Playwright`, `v2.4.0`)**: `/`·`app.css`·`app.js` **`Content-Encoding: gzip`**, `Pretendard` `.woff2`(400/500/600) **`HTTP 200 font/woff2`** 및 로드 확인, 외부 네트워크 요청 **`0`건**, 4xx/5xx **`0`건**, 콘솔/페이지 오류 **`0/0`**, 평문 시크릿 DOM 노출 **`0`건**
 - **메모리 · FD · 종료 스트레스 검증 (`v2.4.0` Linux ELF 10회 연속 스캔, `/home/abyss/projects`)**: 초기 `VmRSS 9,480 kB` → 10회 연속 스캔 `28,892–30,972 kB` 안정 수렴 (`VmHWM 30,972 kB`), 열려 있는 FD **`4`개 고정**, `/api/shutdown` 종료 코드 `0`
-- **ELF / PE32+ 기계어 심볼 감사**: 로컬 빌드 `dist/local-secret-audit`(`4,015,240` B, `nm -D`) 및 `dist/local-secret-audit.exe`(`3,725,312` B, `objdump -p`) 모두 아웃바운드 `connect`·`WSAConnect`·`sendto`·DNS(`getaddrinfo`)·파일삭제(`DeleteFileW`/`RemoveDirectoryW`/`unlink`)·DPAPI(`CryptUnprotectData`) 심볼 **0건**
+- **ELF / PE32+ 기계어 심볼 감사**: GitHub Releases `v2.4.0` 공식 `local-secret-audit.exe`(`3,529,216` B, `objdump -p`) 및 로컬 빌드 ELF(`4,015,240` B, `nm -D`)·PE32+(`3,725,312` B, `objdump -p`) 모두 아웃바운드 `connect`·`WSAConnect`·`sendto`·DNS(`getaddrinfo`)·파일삭제(`DeleteFileW`/`RemoveDirectoryW`/`unlink`)·DPAPI(`CryptUnprotectData`) 심볼 **0건**
 - **스캔 엔진 실측 벤치마크 (`v2.4.0`)**:
   - **Windows `.exe` `전체 검사` (Native NTFS `C:\`+`D:\` 22,905개 파일)**: **`2,587–2,922 ms`** (`v2.3.0` `14,695 ms` 대비 **5.0–5.7배 가속**, 178건 탐지 · Desktop `801–835 ms`)
   - **Linux / WSL2 `WSL 환경 검사` (`7,808`개 파일)**: **`181–197 ms` (중앙값 `194 ms`)** (`v2.3.0` `4,120 ms` 대비 **21.2배 가속**, Windows UNC 9P 경유 시 `35,664 ms`, `.env`·세션 파일 17건 탐지)
-- **로컬 빌드 산출물 SHA-256 (`dist/SHA256SUMS.txt` 기준 · 공식 GitHub Actions Release 해시는 [`v2.4.0` Release `SHA256SUMS.txt`](https://github.com/Abyssey/secret_scanner/releases/latest/download/SHA256SUMS.txt) 참고)**:
+- **공식 배포 SHA-256 ([GitHub Releases `v2.4.0`](https://github.com/Abyssey/secret_scanner/releases/tag/v2.4.0) · [`SHA256SUMS.txt`](https://github.com/Abyssey/secret_scanner/releases/latest/download/SHA256SUMS.txt), Windows `.exe` `3,529,216` B · Linux `3,990,448` B · macOS arm64 `3,465,216` B · macOS x86_64 `3,620,624` B)**:
 
 ```text
-7a5f247dd3efc773b113751003fe4379b2b4d2fcf042f9362547cb674c0a0b02  local-secret-audit
-636147612784ea33094f2d79424b6ad3b30b9e6a9ffb1d59f5643f6f343b84c4  local-secret-audit.exe
+35586eb2c3376d35638411f8e3c5be5b602a23449153d2c87e1927838795f2fe  local-secret-audit.exe
+35586eb2c3376d35638411f8e3c5be5b602a23449153d2c87e1927838795f2fe  local-secret-audit-windows-x86_64.exe
+b8fc4194c3d94231da9678542ea949b2ef09f9a17648ef208b6a0b2671ded130  local-secret-audit-macos-arm64
+2f22abfbc0e718503943c5b24aa5272b7322b2b7fba956a6ea20743ad2397052  local-secret-audit-macos-x86_64
+028f04c1a5fbf802a4d025aaf7aab6a04b9521dd00e04102bd8fdf764e5b2063  local-secret-audit-linux-x86_64
 ```
+
+*(참고: WSL2 로컬 `./scripts/build-release.sh` 크로스 컴파일 `dist/` 산출물 해시는 환경 차이로 `local-secret-audit` `7a5f247dd3efc773b113751003fe4379b2b4d2fcf042f9362547cb674c0a0b02`, `local-secret-audit.exe` `636147612784ea33094f2d79424b6ad3b30b9e6a9ffb1d59f5643f6f343b84c4`입니다.)*

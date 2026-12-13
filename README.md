@@ -27,7 +27,7 @@
   - **1회 전수조사 중심 3가지 범위**: **`전체 검사`**(PC 전체 + WSL2 시 Windows·WSL 양쪽 동시 점검), **`WSL 환경 검사`**(비WSL 개발 PC에서는 **`개발·접속 설정`**), **`특정 경로`** 3가지 라디오 선택과 단일 기본 CTA로 즉시 실행합니다.
   - **2026년 12월 기준 인포스틸러 주요 탈취 설정 파일 커버**: `.npmrc` (`_authToken`), GitHub CLI(`gh/hosts.yml`), `rclone.conf`, `mcp.json`/`.mcp.json`, WireGuard(`PrivateKey`), HashiCorp Vault(`hvs.`), Linear(`lin_api_`), Notion(`ntn_`), Groq(`gsk_`), Perplexity(`pplx-`), xAI(`xai-`), `.s3cfg`/`.boto`/`.dockercfg`/`ngrok.yml`/`credentials.tfrc.json`, `.claude.json`/`.windsurf`/`.codeium`, `Navicat`/`TablePlus`/`Termius` 등을 집중 탐지하고 IDE 확장·언어 툴체인 캐시(`.vscode-server`/`.antigravity-ide-server`/`.local/opt`/`.pyenv`/`uv`)를 자동 제외합니다.
   - **문서·메모 최우선 정렬 (`document_priority_tier`)**: 일반 텍스트 메모(`.txt`/`.md`), Office/한글/PDF 문서, 암호화 파일을 `.env`나 숨김 CLI 캐시보다 항상 상단에 우선 표시
-  - **순수 Astryx UI 모듈 (`frontend/`, `@astryxdesign/core`)**: `AppShell` · `TopNav` · `Center` · `RadioList` · `ProgressBar` · `TabList` · `ListItem` · `CodeBlock` · `Dialog` · `AlertDialog`로 군더더기 없는 3단계 플로우(범위 선택 → 검사 → 결과 조치) 구성, 행 클릭 펼침/접기 지원
+  - **순수 Astryx UI 모듈 (`frontend/`, `@astryxdesign/core`)**: `AppShell` · `TopNav` · `Center` · `RadioList` · `ProgressBar` · `TabList` · `ListItem` · `StatusDot` · `Section` · `Dialog` · `AlertDialog`로 차분한 3단계 플로우(3범위 선택 → 검사 → 그룹화 결과 조치) 구성, 행 클릭 인라인 펼침/접기 지원
   - `폴더 열기`로 Windows 네이티브 Win32 Shell COM (`SHOpenFolderAndSelectItems` 상주 STA 스레드) 및 WSL2 무서브프로세스 경로 변환(`wsl_to_windows_path`)을 통해 탐색기에서 해당 파일만 즉시 하이라이트 선택 (앱 내 자동 삭제 0%)
   - 탐색기에서 파일 삭제 후 브라우저 창으로 돌아오면 **자동으로 삭제 여부를 감지(`파일 삭제됨`)**
   - 파일 삭제 대신 비밀번호만 교체한 설정 파일용 `완료` 체크 및 상단 **`오프라인 검증`** 모달에서 실행 파일 **SHA-256 무결성 해시** 확인 가능.

@@ -456,11 +456,12 @@ impl RuleEngine {
                     | "ods"
                     | "rtf"
             );
-        let is_hidden_app_state_noext = ext.is_empty()
-            && (norm_path.contains("/.config/")
-                || norm_path.contains("/.local/")
-                || norm_path.contains("/.cache/"));
-        if is_doc_or_archive && !is_hidden_app_state_noext {
+        let is_hidden_app_config_dir = norm_path.contains("/.config/")
+            || norm_path.contains("/.local/")
+            || norm_path.contains("/.cache/")
+            || norm_path.contains("/appdata/")
+            || norm_path.contains("/library/application support/");
+        if is_doc_or_archive && !is_hidden_app_config_dir {
             let suspicious_name_tokens = [
                 "비밀번호",
                 "패스워드",
@@ -558,6 +559,8 @@ impl RuleEngine {
                 let before = findings.len();
                 self.match_high_confidence_line(
                     path,
+                    &lines,
+                    idx,
                     line,
                     line_no,
                     section_label,
@@ -631,6 +634,8 @@ impl RuleEngine {
     fn match_high_confidence_line(
         &self,
         path: &Path,
+        lines: &[&str],
+        idx: usize,
         line: &str,
         line_no: usize,
         section_label: Option<&str>,
@@ -735,6 +740,9 @@ impl RuleEngine {
         for &(re, rule_id, rule_name, min_ent) in vendor_checks {
             if let Some(m) = re.find(line) {
                 let s = m.as_str();
+                if rule_id == "secret.google_api_key" && is_firebase_public_web_config(lines, idx) {
+                    continue;
+                }
                 if !is_placeholder(s)
                     && !has_gitleaks_stopword(s)
                     && !is_sequential_string(s)
@@ -1764,11 +1772,20 @@ pub fn check_manual_review_memo(
     .iter()
     .any(|prefix| stem.starts_with(prefix));
 
+    let avg_line_chars = non_empty_lines
+        .iter()
+        .map(|l| l.chars().count())
+        .sum::<usize>()
+        / non_empty_lines.len().max(1);
     let small_desktop_txt = ext == "txt"
-        && non_empty_lines.len() <= 80
+        && size_bytes <= 4_096
+        && non_empty_lines.len() <= 40
+        && avg_line_chars <= 90
         && (is_manual_memo_priority_dir(path) || untitled_or_memo_name);
 
-    if untitled_or_memo_name || small_desktop_txt {
+    if (untitled_or_memo_name && size_bytes <= 4_096 && non_empty_lines.len() <= 60)
+        || small_desktop_txt
+    {
         let mut signals = Vec::new();
         if non_empty_lines
             .iter()
@@ -2203,6 +2220,19 @@ fn is_ai_cli_auth_file(path: &Path) -> bool {
         || norm.ends_with("/.claude/.credentials.json")
         || norm.ends_with("/.claude/credentials.json")
         || norm.ends_with("/.claude.json")
+        || norm.ends_with("/.config/antigravity/plugin-secrets.json")
+}
+
+fn is_firebase_public_web_config(lines: &[&str], idx: usize) -> bool {
+    let start = idx.saturating_sub(5);
+    let end = (idx + 5).min(lines.len().saturating_sub(1));
+    lines[start..=end].iter().any(|l| {
+        let lower = l.to_ascii_lowercase();
+        lower.contains("authdomain")
+            || lower.contains(".firebaseapp.com")
+            || lower.contains("messagingsenderid")
+            || lower.contains("measurementid")
+    })
 }
 
 fn is_public_non_auth_jwt(line: &str, match_start: usize, token: &str) -> bool {
@@ -2315,10 +2345,32 @@ mod tests {
         assert!(engine.scan_filename(Path::new("/home/u/.config/rclone/rclone.conf")).is_some());
         assert!(engine.scan_filename(Path::new("/home/u/.vscode-server/extensions/foo/.npmrc")).is_none());
         assert!(engine.scan_filename(Path::new("/home/u/.config/antigravity/credential-user-scope")).is_none());
+        assert!(engine.scan_filename(Path::new("/home/u/.config/antigravity/plugin-secrets.json")).is_none());
 
-        // Trailing-punct snake_case arg & ASCII `pw:` in zig/py source must stay suppressed
-        let src_fp = "api_key=chosen_key,\npub extern \"c\" fn pw_dup(pw: [*c]const u8) ?*passwd\n";
-        assert!(engine.scan_text(Path::new("/tmp/openbsd.zig"), None, src_fp, 80, false, &[]).is_empty());
+        // Trailing-punct dotted attr & ASCII `pw:` in zig/py & Firebase Web SDK public apiKey must stay suppressed
+        let src_fp = "api_key=chosen_key,\napi_key=chosen.api_key,\npub extern \"c\" fn pw_dup(pw: [*c]const u8) ?*passwd\n";
+        assert!(engine.scan_text(Path::new("/tmp/openbsd.zig"), None, src_fp, 120, false, &[]).is_empty());
+
+        let fake_firebase = format!("{}SyCqyCcs2R2e7AegGjvFAwG98wlamtbHvZY", "AIza");
+        let fb_html = format!(
+            "<script>const cfg = {{ apiKey: \"{fake_firebase}\", authDomain: \"app.firebaseapp.com\" }};</script>"
+        );
+        assert!(engine.scan_text(Path::new("/tmp/app.html"), None, &fb_html, fb_html.len() as u64, false, &[]).is_empty());
+        let env_google = format!("GOOGLE_API_KEY={fake_firebase}\n");
+        assert!(!engine.scan_text(Path::new("/tmp/.env"), None, &env_google, env_google.len() as u64, false, &[]).is_empty());
+
+        // Large long-line court judgment prose under Desktop should not trigger Layer E manual review memo
+        let long_prose = format!("{}\n", "판결 주문 및 변론 요지 ".repeat(20)).repeat(15);
+        assert!(
+            check_manual_review_memo(
+                Path::new("/mnt/c/Users/User/Desktop/수원지방법원_판결.txt"),
+                long_prose.len() as u64,
+                None,
+                &long_prose,
+                false,
+            )
+            .is_none()
+        );
     }
 
     #[test]

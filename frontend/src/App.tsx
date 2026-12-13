@@ -4,14 +4,13 @@ import { AppShell } from "@astryxdesign/core/AppShell";
 import { Card } from "@astryxdesign/core/Card";
 import { Center } from "@astryxdesign/core/Center";
 import { EmptyState } from "@astryxdesign/core/EmptyState";
-import { Layout, LayoutContent, VStack } from "@astryxdesign/core/Layout";
+import { Layout, LayoutContent } from "@astryxdesign/core/Layout";
 import { useToast } from "@astryxdesign/core/Toast";
 import { api } from "./api";
 import { useColorMode } from "./colorMode";
 import { ResultsSection } from "./components/ResultsSection";
 import { ScanLaunchStage } from "./components/ScanLaunchStage";
 import { ScanProgressStage } from "./components/ScanProgressStage";
-import { ScanSummaryBar } from "./components/ScanSummaryBar";
 import { ScannerTopNav } from "./components/ScannerTopNav";
 import { VerifyBinaryDialog } from "./components/VerifyBinaryDialog";
 import { formatCount } from "./format";
@@ -57,7 +56,6 @@ export function App() {
 
   const pollTimerRef = useRef<number | null>(null);
   const sweepTimerRef = useRef<number | null>(null);
-  const autoExpandedRunRef = useRef<boolean>(false);
 
   const stopPolling = useCallback(() => {
     if (pollTimerRef.current !== null) {
@@ -74,16 +72,6 @@ export function App() {
         stopPolling();
         if (snap.status !== "idle") {
           setShowSetup(false);
-        }
-        if (!autoExpandedRunRef.current && snap.findings.length > 0) {
-          const firstActionable = snap.findings.find(
-            (f) => f.category !== "manual_review_memo",
-          );
-          const target = firstActionable ?? snap.findings[0];
-          if (target) {
-            setExpandedPaths(new Set([target.path]));
-            autoExpandedRunRef.current = true;
-          }
         }
       }
     } catch (err) {
@@ -188,7 +176,6 @@ export function App() {
       return;
     }
 
-    autoExpandedRunRef.current = false;
     setExpandedPaths(new Set());
     setAcknowledgedPaths(new Set());
     setTab("unresolved");
@@ -372,31 +359,25 @@ export function App() {
           height="auto"
           content={
             <LayoutContent>
-              <VStack gap={4}>
-                <ScanSummaryBar
-                  preset={preset}
-                  isWsl={isWsl}
-                  os={os}
-                  scannedFiles={snapshot.scanned_files}
-                  elapsedMs={snapshot.elapsed_ms}
-                  onChangeScope={() => setShowSetup(true)}
-                  onRescan={() => void handleStart()}
-                />
-                <ResultsSection
-                  snapshot={snapshot}
-                  tab={tab}
-                  onTabChange={setTab}
-                  query={query}
-                  onQueryChange={setQuery}
-                  acknowledgedPaths={acknowledgedPaths}
-                  expandedPaths={expandedPaths}
-                  onToggleExpand={handleToggleExpand}
-                  onReveal={(id) => void handleReveal(id)}
-                  onToggleAck={handleToggleAck}
-                  onCopyPath={(p) => void handleCopyPath(p)}
-                  onRecheck={() => void handleRecheck(false)}
-                />
-              </VStack>
+              <ResultsSection
+                snapshot={snapshot}
+                preset={preset}
+                isWsl={isWsl}
+                os={os}
+                tab={tab}
+                onTabChange={setTab}
+                query={query}
+                onQueryChange={setQuery}
+                acknowledgedPaths={acknowledgedPaths}
+                expandedPaths={expandedPaths}
+                onToggleExpand={handleToggleExpand}
+                onReveal={(id) => void handleReveal(id)}
+                onToggleAck={handleToggleAck}
+                onCopyPath={(p) => void handleCopyPath(p)}
+                onRecheck={() => void handleRecheck(false)}
+                onChangeScope={() => setShowSetup(true)}
+                onRescan={() => void handleStart()}
+              />
             </LayoutContent>
           }
         />

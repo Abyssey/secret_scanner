@@ -1079,3 +1079,48 @@ fn detects_2026_config_and_vpn_targets_while_skipping_toolchain_noise() {
             .any(|f| f.path.ends_with(".npmrc") || f.path.ends_with("openbsd.zig"))
     );
 }
+
+#[test]
+fn suppresses_firebase_public_key_indirect_jsonl_ref_and_long_prose_txt() {
+    let dir = TempDir::new("fp2026b");
+    fs::create_dir_all(dir.path.join(".config/antigravity")).unwrap();
+    fs::write(
+        dir.path.join(".config/antigravity/plugin-secrets.json"),
+        "{\"token\":{\"access_token\":\"eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJ1c2VyIn0.signaturevalue123456\"}}\n",
+    )
+    .unwrap();
+
+    fs::create_dir_all(dir.path.join("Desktop")).unwrap();
+    let long_verdict = format!("{}\n", "판결 요지 및 사건 경위 설명 ".repeat(15)).repeat(18);
+    fs::write(dir.path.join("Desktop/판결문.txt"), &long_verdict).unwrap();
+    fs::write(dir.path.join("Desktop/일반메모.txt"), "사과나무 1234\n").unwrap();
+
+    fs::write(
+        dir.path.join("transcript.jsonl"),
+        "{\"line\":\"api_key=chosen.api_key,\"}\n",
+    )
+    .unwrap();
+
+    let fake_g = format!("{}SyCqyCcs2R2e7AegGjvFAwG98wlamtbHvZY", "AIza");
+    fs::write(
+        dir.path.join("tree.html"),
+        format!("<script>init(\"{{\\\"apiKey\\\":\\\"{fake_g}\\\",\\\"authDomain\\\":\\\"x.firebaseapp.com\\\"}}\")</script>"),
+    )
+    .unwrap();
+
+    let scanner = ScannerEngine::new();
+    let snap = scanner.run_blocking_scan(ScanRequest {
+        preset: ScanPreset::CustomPaths,
+        custom_paths: vec![dir.path.to_string_lossy().into_owned()],
+        include_encrypted: true,
+        custom_keywords: vec![],
+        include_test_files: false,
+    });
+
+    assert!(!snap.findings.iter().any(|f| f.path.ends_with("transcript.jsonl")));
+    assert!(!snap.findings.iter().any(|f| f.path.ends_with("tree.html")));
+    assert!(!snap.findings.iter().any(|f| f.path.ends_with("판결문.txt")));
+    assert!(snap.findings.iter().any(|f| f.path.ends_with("일반메모.txt") && f.rule_id == "memo.manual_review"));
+    assert!(snap.findings.iter().any(|f| f.path.ends_with("plugin-secrets.json") && f.rule_id == "secret.ai_cli_session_token"));
+    assert!(!snap.findings.iter().any(|f| f.path.ends_with("plugin-secrets.json") && f.rule_id == "file.password_filename"));
+}

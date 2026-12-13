@@ -142,6 +142,37 @@ pub fn is_indirect_reference(val: &str, was_quoted: bool, is_source_code: bool) 
         return true;
     }
 
+    if !was_quoted {
+        let clean = trimmed.trim_end_matches([',', ';', ')', ']', '}']);
+        if let Some((prefix, attr)) = clean.rsplit_once('.')
+            && !prefix.is_empty()
+            && prefix
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'.')
+            && matches!(
+                attr.to_ascii_lowercase().as_str(),
+                "key"
+                    | "api_key"
+                    | "apikey"
+                    | "secret"
+                    | "secret_key"
+                    | "secretkey"
+                    | "password"
+                    | "passwd"
+                    | "pwd"
+                    | "pass"
+                    | "token"
+                    | "auth_token"
+                    | "access_token"
+                    | "access_key"
+                    | "private_key"
+                    | "client_secret"
+            )
+        {
+            return true;
+        }
+    }
+
     if !was_quoted && is_source_code {
         if trimmed.starts_with('&') || trimmed.starts_with('*') {
             return true;
@@ -284,6 +315,7 @@ mod tests {
         assert!(is_indirect_reference("redis.password", false, true));
         assert!(is_indirect_reference("this.accessKey", false, true));
         assert!(is_indirect_reference("cfg.api_key", false, true));
+        assert!(is_indirect_reference("chosen.api_key,", false, false));
         assert!(is_indirect_reference("&str", false, true));
         assert!(is_indirect_reference("str", false, true));
 

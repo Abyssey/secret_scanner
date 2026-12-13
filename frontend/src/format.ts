@@ -1,9 +1,8 @@
 import type { Finding, FindingCategory, FileGroup, ResultsTab, Severity } from "./types";
 
 const NUMBER_FMT = new Intl.NumberFormat("ko-KR");
-const DATE_FMT = new Intl.DateTimeFormat("ko-KR", {
+const DATE_SHORT_FMT = new Intl.DateTimeFormat("ko-KR", {
   dateStyle: "short",
-  timeStyle: "short",
 });
 
 export const CATEGORY_LABELS: Record<FindingCategory, string> = {
@@ -24,19 +23,38 @@ export const SEVERITY_LABELS: Record<Severity, string> = {
   info: "확인",
 };
 
-export type SemanticBadgeVariant = "error" | "orange" | "yellow" | "blue" | "green" | "neutral";
+const DOC_EXTS = new Set([
+  "txt",
+  "md",
+  "xlsx",
+  "xls",
+  "docx",
+  "doc",
+  "pptx",
+  "ppt",
+  "hwp",
+  "hwpx",
+  "pdf",
+  "csv",
+  "tsv",
+  "rtf",
+  "odt",
+  "ods",
+]);
 
-export function severityVariant(severity: Severity): SemanticBadgeVariant {
-  switch (severity) {
-    case "critical":
-      return "error";
-    case "high":
-      return "orange";
-    case "medium":
-      return "yellow";
-    case "info":
-      return "blue";
-  }
+export function formatCount(value: number): string {
+  return NUMBER_FMT.format(value);
+}
+
+export function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${NUMBER_FMT.format(bytes)} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+export function formatDateShort(epoch: number | null): string {
+  if (!epoch) return "";
+  return DATE_SHORT_FMT.format(new Date(epoch * 1000));
 }
 
 export function severityRank(severity: Severity): number {
@@ -52,19 +70,35 @@ export function severityRank(severity: Severity): number {
   }
 }
 
-export function formatCount(value: number): string {
-  return NUMBER_FMT.format(value);
+export function statusDotVariant(
+  group: Pick<FileGroup, "removed" | "acknowledged" | "maxSeverity">,
+): "success" | "error" | "warning" | "neutral" {
+  if (group.removed || group.acknowledged) return "success";
+  switch (group.maxSeverity) {
+    case "critical":
+      return "error";
+    case "high":
+    case "medium":
+      return "warning";
+    case "info":
+      return "neutral";
+  }
 }
 
-export function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${NUMBER_FMT.format(bytes)} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
-
-export function formatEpoch(epoch: number | null): string {
-  if (!epoch) return "";
-  return DATE_FMT.format(new Date(epoch * 1000));
+export function isDocumentPriorityGroup(group: FileGroup): boolean {
+  if (
+    group.items.some(
+      (i) =>
+        i.category === "password_document" ||
+        i.category === "encrypted_file" ||
+        i.category === "manual_review_memo",
+    )
+  ) {
+    return true;
+  }
+  const dotIdx = group.fileName.lastIndexOf(".");
+  if (dotIdx === -1) return false;
+  return DOC_EXTS.has(group.fileName.slice(dotIdx + 1).toLowerCase());
 }
 
 export function isResolvedFinding(

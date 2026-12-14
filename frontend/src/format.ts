@@ -229,7 +229,10 @@ export function groupFindings(
 
     if (q) {
       const displayName = formatDisplayFileName(f.path, f.file_name);
-      const alias = displayName === "Windows 스티커 메모" ? " 스티커노트 sticky notes" : "";
+      const alias =
+        displayName === "Windows 스티커 메모"
+          ? " 스티커노트 sticky notes onenote notes.sdk"
+          : "";
       const hay = `${f.path} ${f.file_name} ${displayName}${alias} ${f.rule_name} ${f.location} ${f.paired_id ?? ""}`.toLowerCase();
       if (!hay.includes(q)) {
         continue;
@@ -329,9 +332,23 @@ export function groupBySeveritySection(
 export function isAppNoteDatabasePath(path: string, fileName: string): boolean {
   const lowerPath = path.replace(/\\/g, "/").toLowerCase();
   const lowerName = fileName.toLowerCase();
+  const isDbLike =
+    lowerName.endsWith(".db") ||
+    lowerName.endsWith(".db-wal") ||
+    lowerName.endsWith(".sqlite") ||
+    lowerName.endsWith(".sqlite-wal") ||
+    lowerName.endsWith(".sqlite3") ||
+    lowerName.endsWith(".sqlite3-wal");
   return (
     lowerPath.includes("microsoft.microsoftstickynotes_") ||
     lowerName.startsWith("plum.sqlite") ||
+    lowerName.startsWith("notes.sdk") ||
+    lowerName === "stickynotes.snt" ||
+    (isDbLike &&
+      (lowerPath.includes("microsoft.office.onenote_") ||
+        lowerPath.includes("/microsoft/onenote/") ||
+        lowerPath.includes("/microsoft/stickynotes/") ||
+        lowerPath.includes("/microsoft/sticky notes/"))) ||
     lowerPath.includes("group.com.apple.notes") ||
     lowerName.startsWith("notestore.sqlite") ||
     (lowerPath.includes("microsoft.windowsnotepad_") && lowerPath.includes("/tabstate/"))
@@ -341,9 +358,23 @@ export function isAppNoteDatabasePath(path: string, fileName: string): boolean {
 export function formatDisplayFileName(path: string, fileName: string): string {
   const lowerPath = path.replace(/\\/g, "/").toLowerCase();
   const lowerName = fileName.toLowerCase();
+  const isDbLike =
+    lowerName.endsWith(".db") ||
+    lowerName.endsWith(".db-wal") ||
+    lowerName.endsWith(".sqlite") ||
+    lowerName.endsWith(".sqlite-wal") ||
+    lowerName.endsWith(".sqlite3") ||
+    lowerName.endsWith(".sqlite3-wal");
   if (
     lowerPath.includes("microsoft.microsoftstickynotes_") ||
-    lowerName.startsWith("plum.sqlite")
+    lowerName.startsWith("plum.sqlite") ||
+    lowerName.startsWith("notes.sdk") ||
+    lowerName === "stickynotes.snt" ||
+    (isDbLike &&
+      (lowerPath.includes("microsoft.office.onenote_") ||
+        lowerPath.includes("/microsoft/onenote/") ||
+        lowerPath.includes("/microsoft/stickynotes/") ||
+        lowerPath.includes("/microsoft/sticky notes/")))
   ) {
     return "Windows 스티커 메모";
   }

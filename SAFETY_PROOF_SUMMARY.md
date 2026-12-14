@@ -54,26 +54,22 @@
 
 ---
 
-## 5. 최신 검증 및 바이너리 요약 (`v2.4.3`)
+## 5. 최신 검증 및 바이너리 요약 (`v2.4.4`)
 
-- **바이너리 경량화 & 100% Pure Rust (`v2.3.0 → v2.4.3`)**:
-  - **공식 GitHub Releases (CI)**: Windows `.exe` `12,148,224 B → 3,825,664 B` (`3.65 MiB`, **-68.5%**), Linux `12,792,360 B → 4,317,232 B` (`4.12 MiB`, **-66.3%**), macOS arm64 `12,062,000 B → 3,746,016 B` (`3.57 MiB`, **-68.9%**), macOS x86_64 `12,320,440 B → 3,903,384 B` (`3.72 MiB`, **-68.3%**)
-  - **로컬 WSL2 크로스 빌드 (`dist/`)**: Linux ELF `12,787,392 B → 4,342,904 B` (`4.14 MiB`, **-66.0%**), Windows MinGW `.exe` `12,464,128 B → 4,022,272 B` (`3.84 MiB`, **-67.7%**, `opt-level = "s"`, Fat LTO, `regex` Unicode 지원, 빌드타임 gzip UI + `Pretendard` 바이너리 임베딩)
-- **자동화 테스트 (`cargo test --all-targets`)**: 총 **94개 테스트 통과** (단위 54 + 통합 36 + 보안감사 4, 실패 0건 — Windows 스티커 메모 WAL 오버플로우 페이지 재조립·최신 유효 프레임 선택·삭제 노트 제외·비키워드 `<IP> → <ID> → <PW>` 탐지·중복 라인 제거, 제로카피 RFC 7519 JWT 판별, CWE-532 진단 로그 정밀도, RFC 3986 URI, WSL UNC 폴더 열기 안전성 포함) + **`npx astryx doctor --built .`** (`28 pass, 0 warn, 0 fail`) + **`impeccable detect --json --changed`** (`[]`)
+- **바이너리 경량화 & 100% Pure Rust (`v2.3.0 → v2.4.4`)**:
+  - **로컬 WSL2 크로스 빌드 (`dist/`)**: Linux ELF `12,787,392 B → 4,393,656 B` (`4.19 MiB`, **-65.6%**), Windows MinGW `.exe` `12,464,128 B → 4,070,912 B` (`3.88 MiB`, **-67.3%**, `opt-level = "s"`, Fat LTO, `regex` Unicode 지원, 빌드타임 gzip UI + `Pretendard` 바이너리 임베딩)
+- **자동화 테스트 (`cargo test --all-targets`)**: 총 **98개 테스트 통과** (단위 57 + 통합 37 + 보안감사 4, 실패 0건 — 신버전 Windows 스티커 메모/OneNote Notes SDK `notes.sdk_*.db`·`.db-wal` JSON 리치텍스트·HTML·압축 BLOB·DB↔WAL 교차 오버플로우·WAL 덮어쓰기 스킵·소프트 삭제 제외, 기존 `plum.sqlite*`, 구형 `StickyNotes.snt` OLE2/RTF, Office `OTele`·캐시 가지치기, 제로카피 RFC 7519 JWT, CWE-532 진단 로그, RFC 3986 URI, WSL UNC 폴더 열기 안전성 포함) + **`npx astryx doctor --built .`** (`28 pass, 0 warn, 0 fail`) + **`impeccable detect --json --changed`** (`[]`)
 - **정적 린트 (`cargo clippy --all-targets -- -D warnings`)**: 경고 **0건**
-- **UI/UX 검증 (`v2.4.3`)**: Apple HIG 기반 Inset Grouped 위험도별 카드 섹션(라이트 `#f5f5f7` / `#ffffff`, 다크 `#0f0f11` / `#222225`, 중복 `StatusDot`·이중 선택 테두리 제거)을 Playwright Chromium 라이트/다크 모드에서 콘솔·페이지 오류 `0건`, 외부 요청 `0건`, 가로 오버플로우 `0px`로 확인 완료
-- **ELF / PE32+ 기계어 심볼 감사 (`v2.4.3`)**: GitHub Actions Linux ELF(`4,317,232 B`, `nm -D`) 및 로컬 빌드 ELF(`4,342,904 B`, `nm -D`)·Windows PE32+(`4,022,272 B`, `objdump -p`) 모두 아웃바운드 `connect`·`WSAConnect`·`sendto`·DNS(`getaddrinfo`)·파일삭제(`DeleteFileW`/`RemoveDirectoryW`/`unlink`)·DPAPI(`CryptUnprotectData`) 심볼 **0건**
-- **실측 스캔 검증 (`v2.4.3`)**:
-  - **Windows `.exe` `전체 검사` (Native NTFS `C:\`+`D:\`)**: `9,967개` 대상 파일(스킵 `231개`) **`3,859 ms`**(`3.86초`) 완료 — 총 `21개` 파일(`49건`), 그중 `Windows 스티커 메모`(`plum.sqlite-wal`) 실제 계정·비밀번호 **5건**(중복 `0건`, 일반 학습·업무 메모 오탐 `0건`) 정상 검출
+- **UI/UX 검증 (`v2.4.3–v2.4.4`)**: Apple HIG 기반 Inset Grouped 위험도별 카드 섹션(라이트 `#f5f5f7` / `#ffffff`, 다크 `#0f0f11` / `#222225`, `notes.sdk_*.db*`·`plum.sqlite*`·`StickyNotes.snt` 통합 `Windows 스티커 메모` 표시) + JSX 순수성 `ZERO_VIOLATIONS` · `impeccable detect []` 확인 완료
+- **ELF / PE32+ 기계어 심볼 감사 (`v2.4.4`)**: 로컬 빌드 Linux ELF(`4,393,656 B`, `nm -D`) 및 Windows PE32+(`4,070,912 B`, `objdump -p`) 모두 아웃바운드 `connect`·`WSAConnect`·`sendto`·DNS(`getaddrinfo`)·파일삭제(`DeleteFileW`/`RemoveDirectoryW`/`unlink`)·DPAPI(`CryptUnprotectData`) 심볼 **0건**
+- **실측 스캔 검증 (`v2.4.4`)**:
+  - **Windows `.exe` `전체 검사` (Native NTFS `C:\`+`D:\`)**: `9,974개` 대상 파일(스킵 `231개`) **`3,903 ms`**(`3.90초`) 완료 — 총 `21개` 파일(`49건`), `Windows 스티커 메모`(`plum.sqlite-wal`) 실제 계정·비밀번호 **5건**(중복 `0건`, 일반 메모·Office `*_Rules.xml`/`OTele` 오탐 `0건`) 정상 검출
   - **Windows `.exe` → WSL UNC (`\\wsl.localhost\Ubuntu\home`)**: **`7,668–8,565 ms`** (`v2.4.1` `37,936 ms` 대비 **4.4–4.9배 가속**, WSL2 Linux 직접 실행 시 **`214 ms`** · 100% 동일 검출)
-- **공식 배포 SHA-256 ([GitHub Releases `v2.4.3`](https://github.com/Abyssey/secret_scanner/releases/tag/v2.4.3) · [`SHA256SUMS.txt`](https://github.com/Abyssey/secret_scanner/releases/latest/download/SHA256SUMS.txt), Windows `.exe` `3,825,664` B · Linux `4,317,232` B · macOS arm64 `3,746,016` B · macOS x86_64 `3,903,384` B)**:
+- **로컬 빌드 SHA-256 (`dist/SHA256SUMS.txt`, 공식 GitHub Releases `v2.4.4` 체크섬 동기화 예정)**:
 
 ```text
-ed6ba4508b9a849390d9ebb52eb10dd12e72b5007f8bc44967d9f8349ebb883e  local-secret-audit.exe
-ed6ba4508b9a849390d9ebb52eb10dd12e72b5007f8bc44967d9f8349ebb883e  local-secret-audit-windows-x86_64.exe
-4f80a68ab3afd2d71d59603f1262cfd290b437fd75d7564aefa6b6aee3d0a345  local-secret-audit-macos-arm64
-053c3f9d0109c35e78991ea1d6b30bc412b4c6669861644ad4d58750f46213df  local-secret-audit-macos-x86_64
-e1bd0330c6e772dc89f81223cf526fcb6cb4240fb7ee7d5674849616ef142c7f  local-secret-audit-linux-x86_64
+757313eba1406457f5670baac07d405da1a8e06fe3d1557794f60f732f7e6c58  local-secret-audit
+1e0d2a141ad88d4e49d2fec5c703b8428f843dc78dc9ea730b0705e4bc7a9558  local-secret-audit.exe
 ```
 
-*(참고: WSL2 로컬 `./scripts/build-release.sh` 크로스 컴파일 `dist/` 산출물 해시는 환경 차이로 `local-secret-audit` `562c597b4bd8fdbef49d21883929515384c6988226787ed2d102e1089416f657`, `local-secret-audit.exe` `9a8c1a3d42263b00a7fccdb43a521376b0c47f29cda9aa3dfb9e7bdbedcea800`이며, `v2.4.0` Linux ELF 10회 연속 스캔 `/home/abyss/projects` 스트레스 검증에서는 `VmRSS 9,480 kB → 28,892–30,972 kB`, `VmHWM 30,972 kB`, 열려 있는 FD `4`개 고정을 확인했습니다.)*
+*(참고: `v2.4.0` Linux ELF 10회 연속 스캔 `/home/abyss/projects` 스트레스 검증에서는 `VmRSS 9,480 kB → 28,892–30,972 kB`, `VmHWM 30,972 kB`, 열려 있는 FD `4`개 고정을 확인했습니다.)*

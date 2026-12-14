@@ -3153,3 +3153,177 @@ fn severity_first_ordering_separates_critical_high_medium_info() {
     assert!(pos("auth.json") < pos("memo_hint.txt"));
     assert!(pos("memo_hint.txt") < pos("메모.txt"));
 }
+
+#[test]
+fn scans_new_sticky_notes_notes_sdk_db_wal_and_legacy_snt_end_to_end() {
+    let dir = TempDir::new("notes_sdk_e2e");
+
+    let onenote_cache = dir
+        .path
+        .join("AppData")
+        .join("Local")
+        .join("Microsoft")
+        .join("OneNote")
+        .join("16.0")
+        .join("cache");
+    fs::create_dir_all(&onenote_cache).unwrap();
+
+    // Build a synthetic SQLite3 `notes.sdk_9f8e7d6c.db` with a JSON rich-text Sticky Note
+    // containing `<IP:port> -> <Account ID> -> <Password>` (no "비밀번호" word) + a benign note.
+    let build_single_note_page = |hdr_off: usize, text: &str| -> Vec<u8> {
+        let page_size = 4096usize;
+        let mut page = vec![0u8; page_size];
+        if hdr_off == 100 {
+            page[..16].copy_from_slice(b"SQLite format 3\0");
+            page[16..18].copy_from_slice(&(page_size as u16).to_be_bytes());
+            page[56..60].copy_from_slice(&1u32.to_be_bytes());
+        }
+        page[hdr_off] = 0x0D;
+        page[hdr_off + 3..hdr_off + 5].copy_from_slice(&1u16.to_be_bytes());
+
+        let encode_varint = |v: u64| -> Vec<u8> {
+            if v <= 0x7F {
+                return vec![v as u8];
+            }
+            let mut out = Vec::new();
+            let mut started = false;
+            for shift in (0..9).rev() {
+                let chunk = ((v >> (shift * 7)) & 0x7F) as u8;
+                if chunk != 0 || started || shift == 0 {
+                    started = true;
+                    out.push(if shift > 0 { chunk | 0x80 } else { chunk });
+                }
+            }
+            out
+        };
+        let stype = 13u64 + (text.len() as u64) * 2;
+        let sb = encode_varint(stype);
+        let mut rec = vec![(1 + sb.len()) as u8];
+        rec.extend_from_slice(&sb);
+        rec.extend_from_slice(text.as_bytes());
+
+        let mut cell = encode_varint(rec.len() as u64);
+        cell.push(1);
+        cell.extend_from_slice(&rec);
+        let off = page_size - cell.len();
+        page[hdr_off + 8..hdr_off + 10].copy_from_slice(&(off as u16).to_be_bytes());
+        page[off..off + cell.len()].copy_from_slice(&cell);
+        page
+    };
+
+    let json_note = r#"{"document":{"blocks":[{"content":[{"text":"98.10.200.232:67"}]},{"content":[{"text":"NEW-SDK-01"}]},{"content":[{"text":"sdk_ops_991_pwd!"}]}]}}"#;
+    let db_bytes = build_single_note_page(100, json_note);
+    let db_path = onenote_cache.join("notes.sdk_9f8e7d6c.db");
+    fs::write(&db_path, &db_bytes).unwrap();
+
+    // Companion `notes.sdk_9f8e7d6c.db-wal` holding an HTML note on page 2
+    let html_note = "<p>id : wal_sdk_user</p><p>pw : <b>WalSdk&amp;Pass!2026</b></p>";
+    let wal_page2 = build_single_note_page(0, html_note);
+    let mut wal = vec![0u8; 32];
+    wal[0..4].copy_from_slice(&0x377F_0682u32.to_be_bytes());
+    wal[8..12].copy_from_slice(&4096u32.to_be_bytes());
+    wal[16..20].copy_from_slice(&0x1020_3040u32.to_be_bytes());
+    wal[20..24].copy_from_slice(&0x5060_7080u32.to_be_bytes());
+    let mut fh = [0u8; 24];
+    fh[0..4].copy_from_slice(&2u32.to_be_bytes());
+    fh[8..12].copy_from_slice(&0x1020_3040u32.to_be_bytes());
+    fh[12..16].copy_from_slice(&0x5060_7080u32.to_be_bytes());
+    wal.extend_from_slice(&fh);
+    wal.extend_from_slice(&wal_page2);
+    fs::write(onenote_cache.join("notes.sdk_9f8e7d6c.db-wal"), &wal).unwrap();
+
+    // Office telemetry `.exe.db` in OTele must NOT trigger any findings
+    let otele = dir
+        .path
+        .join("AppData")
+        .join("Local")
+        .join("Microsoft")
+        .join("Office")
+        .join("OTele");
+    fs::create_dir_all(&otele).unwrap();
+    fs::write(
+        otele.join("excel.exe.db"),
+        build_single_note_page(100, "pw : IgnoredTelemetry!99"),
+    )
+    .unwrap();
+
+    // Legacy Windows `StickyNotes.snt` OLE2/RTF compound file
+    let legacy_dir = dir
+        .path
+        .join("AppData")
+        .join("Roaming")
+        .join("Microsoft")
+        .join("Sticky Notes");
+    fs::create_dir_all(&legacy_dir).unwrap();
+    let mut snt_cur = std::io::Cursor::new(Vec::new());
+    {
+        let mut comp = cfb::CompoundFile::create(&mut snt_cur).unwrap();
+        let mut s = comp.create_stream("/0").unwrap();
+        std::io::Write::write_all(
+            &mut s,
+            br#"{\rtf1\ansi id : snt_admin\par pw : LegacySnt!2026\par }"#,
+        )
+        .unwrap();
+    }
+    fs::write(legacy_dir.join("StickyNotes.snt"), snt_cur.into_inner()).unwrap();
+
+    let engine = ScannerEngine::new();
+    let snap = engine.run_blocking_scan(ScanRequest {
+        preset: ScanPreset::CustomPaths,
+        custom_paths: vec![dir.path.to_string_lossy().to_string()],
+        include_encrypted: true,
+        custom_keywords: vec![],
+        include_test_files: false,
+        include_wide_memo: false,
+    });
+
+    let db_hits: Vec<_> = snap
+        .findings
+        .iter()
+        .filter(|f| f.file_name == "notes.sdk_9f8e7d6c.db")
+        .collect();
+    assert_eq!(db_hits.len(), 1, "expected 1 JSON notes.sdk DB hit, got {:#?}", snap.findings);
+    assert_eq!(db_hits[0].severity, Severity::Critical);
+    assert_eq!(db_hits[0].paired_id.as_deref(), Some("NEW-SDK-01"));
+
+    let wal_hits: Vec<_> = snap
+        .findings
+        .iter()
+        .filter(|f| f.file_name == "notes.sdk_9f8e7d6c.db-wal")
+        .collect();
+    assert_eq!(wal_hits.len(), 1, "expected 1 HTML notes.sdk WAL hit, got {:#?}", snap.findings);
+    assert_eq!(wal_hits[0].severity, Severity::Critical);
+    assert_eq!(wal_hits[0].paired_id.as_deref(), Some("wal_sdk_user"));
+
+    let snt_hits: Vec<_> = snap
+        .findings
+        .iter()
+        .filter(|f| f.file_name == "StickyNotes.snt")
+        .collect();
+    assert_eq!(snt_hits.len(), 1, "expected 1 legacy StickyNotes.snt hit, got {:#?}", snap.findings);
+    assert_eq!(snt_hits[0].severity, Severity::Critical);
+    assert_eq!(snt_hits[0].paired_id.as_deref(), Some("snt_admin"));
+
+    assert!(
+        snap.findings.iter().all(|f| f.file_name != "excel.exe.db"),
+        "Office OTele excel.exe.db must be skipped"
+    );
+
+    // Also verify single-file `--path notes.sdk_9f8e7d6c.db` automatically pulls in companion `-wal`!
+    let single_snap = engine.run_blocking_scan(ScanRequest {
+        preset: ScanPreset::CustomPaths,
+        custom_paths: vec![db_path.to_string_lossy().to_string()],
+        include_encrypted: true,
+        custom_keywords: vec![],
+        include_test_files: false,
+        include_wide_memo: false,
+    });
+    assert!(
+        single_snap.findings.iter().any(|f| f.file_name == "notes.sdk_9f8e7d6c.db"),
+        "single-file scan must detect base DB"
+    );
+    assert!(
+        single_snap.findings.iter().any(|f| f.file_name == "notes.sdk_9f8e7d6c.db-wal"),
+        "single-file scan of .db must also include companion -wal"
+    );
+}

@@ -3723,13 +3723,19 @@ fn surface_kind_for(
         return SurfaceKind::StructuredNode;
     }
     if crate::targets::path_bytes_contains_ci(path, b"stickynotes")
+        || crate::targets::path_bytes_contains_ci(path, b"sticky notes")
         || crate::targets::path_bytes_contains_ci(path, b"onenote")
+        || crate::targets::path_bytes_contains_ci(path, b"notes.sdk")
         || crate::targets::path_bytes_contains_ci(path, b"backups")
+        || ext == "snt"
     {
         let path_lower = path.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
         if path_lower.contains("stickynotes")
+            || path_lower.contains("sticky notes")
             || path_lower.contains("onenote")
+            || path_lower.contains("notes.sdk")
             || path_lower.contains("/backups/")
+            || ext == "snt"
         {
             return SurfaceKind::MemoApp;
         }

@@ -624,6 +624,8 @@ pub fn classify_open_action(path: &Path) -> FileOpenAction {
             | "db"
             | "sqlite"
             | "sqlite3"
+            | "sqlite3-wal"
+            | "sqlite3-shm"
             | "sqlite-wal"
             | "sqlite-shm"
             | "db-wal"
@@ -632,6 +634,7 @@ pub fn classify_open_action(path: &Path) -> FileOpenAction {
             | "wal"
             | "shm"
             | "one"
+            | "snt"
             | "kdbx"
             | "p12"
             | "pfx"
@@ -695,9 +698,15 @@ pub fn open_file_safely(path: &Path) -> Result<String, String> {
             .unwrap_or_default();
         let lower_path = path.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
         let is_note_db = lower_name.starts_with("plum.sqlite")
+            || lower_name.starts_with("notes.sdk")
             || lower_name.starts_with("notestore.sqlite")
             || lower_name.ends_with(".one")
+            || lower_name.ends_with(".snt")
             || lower_path.contains("microsoft.microsoftstickynotes_")
+            || lower_path.contains("microsoft.office.onenote_")
+            || lower_path.contains("/microsoft/onenote/")
+            || lower_path.contains("/microsoft/stickynotes/")
+            || lower_path.contains("/microsoft/sticky notes/")
             || lower_path.contains("group.com.apple.notes");
         return Ok(if is_note_db {
             "앱 전용 메모 데이터베이스는 안전을 위해 저장 폴더 위치만 열었습니다. 해당 메모 앱에서 직접 삭제하세요."

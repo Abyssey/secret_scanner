@@ -107,7 +107,10 @@ pub fn file_ext_lower(path: &Path) -> String {
 
 pub fn is_target_note_sqlite(path: &Path) -> bool {
     let is_db_ext = with_file_ext_lower(path, |ext| {
-        matches!(ext, "sqlite" | "sqlite-wal" | "sqlite3" | "db")
+        matches!(
+            ext,
+            "sqlite" | "sqlite-wal" | "sqlite3" | "sqlite3-wal" | "db" | "db-wal"
+        )
     });
     if !is_db_ext {
         return false;
@@ -115,16 +118,27 @@ pub fn is_target_note_sqlite(path: &Path) -> bool {
     let Some(name_str) = path.file_name().and_then(|n| n.to_str()) else {
         return false;
     };
-    let exact_note_db = with_ascii_lower(name_str, |name| {
-        matches!(
+    let (exact_note_db, is_office_telemetry_db) = with_ascii_lower(name_str, |name| {
+        let exact = matches!(
             name,
             "plum.sqlite" | "plum.sqlite-wal" | "notestore.sqlite" | "notestore.sqlite-wal"
-        )
+        ) || name.starts_with("notes.sdk");
+        let otele = name.ends_with(".exe.db") || name.ends_with(".exe.db-wal");
+        (exact, otele)
     });
+    if is_office_telemetry_db {
+        return false;
+    }
     if exact_note_db {
         return true;
     }
     if !(path_bytes_contains_ci(path, b"microsoftstickynotes_")
+        || path_bytes_contains_ci(path, b"microsoft.office.onenote_")
+        || path_bytes_contains_ci(path, b"onenote")
+        || path_bytes_contains_ci(path, b"stickynotes")
+        || path_bytes_contains_ci(path, b"sticky notes")
+        || path_bytes_contains_ci(path, b"microsoft/notes")
+        || path_bytes_contains_ci(path, b"microsoft\\notes")
         || path_bytes_contains_ci(path, b"joplin")
         || path_bytes_contains_ci(path, b"smemo")
         || path_bytes_contains_ci(path, b"memoit")
@@ -134,11 +148,51 @@ pub fn is_target_note_sqlite(path: &Path) -> bool {
     }
     let lower = path.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
     lower.contains("/microsoft.microsoftstickynotes_")
+        || lower.contains("/microsoft.office.onenote_")
+        || lower.contains("/microsoft/onenote/")
+        || lower.contains("/microsoft/stickynotes/")
+        || lower.contains("/microsoft/sticky notes/")
+        || lower.contains("/microsoft/notes/")
+        || lower.contains("/microsoft/office/16.0/onenote/")
+        || lower.contains("/microsoft/office/16.0/stickynotes/")
+        || lower.contains("/microsoft/office/16.0/notes/")
         || lower.contains("/joplin/")
         || lower.contains("/joplin-desktop/")
         || lower.contains("/smemo/")
         || lower.contains("/memoit/")
         || lower.contains("/group.com.apple.notes/")
+}
+
+fn read_companion_sqlite_bytes(path: &Path) -> Option<Zeroizing<Vec<u8>>> {
+    let name_str = path.file_name()?.to_str()?;
+    let lower_name = name_str.to_ascii_lowercase();
+    let companion_path = if lower_name.ends_with("-wal") && name_str.len() > 4 {
+        path.with_file_name(&name_str[..name_str.len() - 4])
+    } else if lower_name.ends_with(".db")
+        || lower_name.ends_with(".sqlite")
+        || lower_name.ends_with(".sqlite3")
+    {
+        let mut os = path.as_os_str().to_os_string();
+        os.push("-wal");
+        PathBuf::from(os)
+    } else {
+        return None;
+    };
+
+    let meta = std::fs::metadata(&companion_path).ok()?;
+    if !meta.is_file() || meta.len() < 32 || meta.len() > MAX_SQLITE_FILE_BYTES {
+        return None;
+    }
+    let mut comp_file = File::open(&companion_path).ok()?;
+    let mut comp_buf = Zeroizing::new(Vec::with_capacity(meta.len() as usize));
+    if read_bounded_into_scratch(&mut comp_file, &mut comp_buf, MAX_SQLITE_FILE_BYTES as usize)
+        .is_ok()
+        && !comp_buf.is_empty()
+    {
+        Some(comp_buf)
+    } else {
+        None
+    }
 }
 
 pub fn is_ide_backup_file(path: &Path) -> bool {
@@ -380,14 +434,19 @@ fn scan_opened_file(
         return results;
     }
 
-    // 3. Target SQLite Note DB / WAL (`plum.sqlite`, `plum.sqlite-wal`, `NoteStore.sqlite`)
+    // 3. Target SQLite Note DB / WAL (`plum.sqlite*`, `notes.sdk_*.db*`, `NoteStore.sqlite*`)
     if is_note_sqlite {
+        let companion = read_companion_sqlite_bytes(path);
         with_scratch_read(|bytes| {
             let cap = size_bytes.min(MAX_SQLITE_FILE_BYTES) as usize;
             bytes.reserve(cap);
             let _ = read_bounded_into_scratch(&mut file, bytes, MAX_SQLITE_FILE_BYTES as usize);
             if sqlite_strings::is_sqlite_header(bytes) || sqlite_strings::is_wal_header(bytes) {
-                for (label, section_text) in sqlite_strings::extract_sqlite_text_sections(logical_path, bytes) {
+                for (label, section_text) in sqlite_strings::extract_sqlite_text_sections_with_companion(
+                    logical_path,
+                    bytes,
+                    companion.as_deref().map(Vec::as_slice),
+                ) {
                     let sec_len = (section_text.len() as u64).max(1);
                     let sec_zero = Zeroizing::new(section_text);
                     let mut hits = rules.scan_text_with_options(
@@ -430,10 +489,10 @@ fn scan_opened_file(
         return results;
     }
 
-    // 5. Standard containers (.hwp, .xls/.doc/.ppt, .pdf, .eml, .msg, .one) and plain text/configs
+    // 5. Standard containers (.hwp, .xls/.doc/.ppt, .pdf, .eml, .msg, .one, .snt) and plain text/configs
     let known_doc_or_mail = matches!(
         ext,
-        "hwp" | "xls" | "doc" | "ppt" | "pdf" | "eml" | "msg" | "one"
+        "hwp" | "xls" | "doc" | "ppt" | "pdf" | "eml" | "msg" | "one" | "snt"
     );
     let read_limit = if known_doc_or_mail {
         MAX_CONTAINER_FILE_BYTES
@@ -540,6 +599,21 @@ fn scan_opened_file(
                     Some(&label),
                     &sec_zero,
                     size_bytes,
+                    include_wide_memo,
+                    custom_keywords,
+                    include_test_files,
+                );
+                results.append(&mut hits);
+            }
+        } else if ext == "snt" {
+            for (label, section_text) in ole_strings::extract_legacy_sticky_notes_snt(bytes) {
+                let sec_len = (section_text.len() as u64).max(1);
+                let sec_zero = Zeroizing::new(section_text);
+                let mut hits = rules.scan_text_with_options(
+                    logical_path,
+                    Some(&label),
+                    &sec_zero,
+                    sec_len,
                     include_wide_memo,
                     custom_keywords,
                     include_test_files,
@@ -843,6 +917,8 @@ pub fn is_skip_binary_ext(ext: &str) -> bool {
             | "fon"
             | "sqlite"
             | "sqlite3"
+            | "sqlite3-wal"
+            | "sqlite3-shm"
             | "db"
             | "db3"
             | "db-wal"

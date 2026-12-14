@@ -265,7 +265,25 @@ pub fn resolve_targets(preset: ScanPreset, custom_paths: &[String]) -> Vec<PathB
             for p in custom_paths {
                 let trimmed = p.trim();
                 if !trimmed.is_empty() {
-                    raw.push(PathBuf::from(trimmed));
+                    let pb = PathBuf::from(trimmed);
+                    // When a user explicitly targets a single SQLite note DB file (e.g.
+                    // `notes.sdk_*.db` or `plum.sqlite`), also include its active sibling
+                    // `-wal` file so un-checkpointed notes are never missed.
+                    if pb.is_file() {
+                        let lower = trimmed.to_ascii_lowercase();
+                        if lower.ends_with(".db")
+                            || lower.ends_with(".sqlite")
+                            || lower.ends_with(".sqlite3")
+                        {
+                            let mut wal_os = pb.as_os_str().to_os_string();
+                            wal_os.push("-wal");
+                            let wal_pb = PathBuf::from(wal_os);
+                            if wal_pb.is_file() {
+                                raw.push(wal_pb);
+                            }
+                        }
+                    }
+                    raw.push(pb);
                 }
             }
         }
@@ -375,6 +393,9 @@ fn push_app_config_roots(raw: &mut Vec<PathBuf>) {
             "OpenVPN Connect",
             "Notepad++/backup",
             "Microsoft/Windows/PowerShell/PSReadLine",
+            "Microsoft/Sticky Notes",
+            "Microsoft/StickyNotes",
+            "Microsoft/OneNote",
             "WinSCP.ini",
         ] {
             raw.push(roaming.join(sub));
@@ -385,7 +406,18 @@ fn push_app_config_roots(raw: &mut Vec<PathBuf>) {
         raw.push(data_local.join("Packages/Microsoft.WindowsTerminal_8wekyb3d8bbwe/LocalState"));
         raw.push(data_local.join("Packages/Microsoft.WindowsNotepad_8wekyb3d8bbwe/LocalState/TabState"));
         raw.push(data_local.join("Packages/Microsoft.MicrosoftStickyNotes_8wekyb3d8bbwe/LocalState"));
+        raw.push(data_local.join("Packages/Microsoft.MicrosoftStickyNotes_8wekyb3d8bbwe/LocalCache"));
+        raw.push(data_local.join("Packages/Microsoft.Office.OneNote_8wekyb3d8bbwe/LocalState"));
+        raw.push(data_local.join("Packages/Microsoft.Office.OneNote_8wekyb3d8bbwe/LocalCache"));
         raw.push(data_local.join("Microsoft/OneNote"));
+        raw.push(data_local.join("Microsoft/StickyNotes"));
+        raw.push(data_local.join("Microsoft/Sticky Notes"));
+        raw.push(data_local.join("Microsoft/Notes"));
+        raw.push(data_local.join("Microsoft/Office/16.0/OneNote"));
+        raw.push(data_local.join("Microsoft/Office/16.0/StickyNotes"));
+        raw.push(data_local.join("Microsoft/Office/16.0/Notes"));
+        raw.push(data_local.join("Microsoft/Office/StickyNotes"));
+        raw.push(data_local.join("Microsoft/Office/Notes"));
         raw.push(data_local.join("SMemo"));
         raw.push(data_local.join("MemoIt"));
     }
@@ -424,10 +456,24 @@ fn push_windows_roaming_configs(user_dir: &Path, raw: &mut Vec<PathBuf>) {
         "AppData/Roaming/OpenVPN Connect",
         "AppData/Roaming/Notepad++/backup",
         "AppData/Roaming/Microsoft/Windows/PowerShell/PSReadLine",
+        "AppData/Roaming/Microsoft/Sticky Notes",
+        "AppData/Roaming/Microsoft/StickyNotes",
+        "AppData/Roaming/Microsoft/OneNote",
         "AppData/Roaming/WinSCP.ini",
         "AppData/Local/Packages/Microsoft.WindowsNotepad_8wekyb3d8bbwe/LocalState/TabState",
         "AppData/Local/Packages/Microsoft.MicrosoftStickyNotes_8wekyb3d8bbwe/LocalState",
+        "AppData/Local/Packages/Microsoft.MicrosoftStickyNotes_8wekyb3d8bbwe/LocalCache",
+        "AppData/Local/Packages/Microsoft.Office.OneNote_8wekyb3d8bbwe/LocalState",
+        "AppData/Local/Packages/Microsoft.Office.OneNote_8wekyb3d8bbwe/LocalCache",
         "AppData/Local/Microsoft/OneNote",
+        "AppData/Local/Microsoft/StickyNotes",
+        "AppData/Local/Microsoft/Sticky Notes",
+        "AppData/Local/Microsoft/Notes",
+        "AppData/Local/Microsoft/Office/16.0/OneNote",
+        "AppData/Local/Microsoft/Office/16.0/StickyNotes",
+        "AppData/Local/Microsoft/Office/16.0/Notes",
+        "AppData/Local/Microsoft/Office/StickyNotes",
+        "AppData/Local/Microsoft/Office/Notes",
         "OpenVPN/config",
     ] {
         raw.push(user_dir.join(sub));
@@ -611,10 +657,16 @@ pub fn should_skip_dir(path: &Path) -> bool {
         return false;
     };
     let mut name_has_skip_match = false;
+    let mut is_cache_dir = false;
     let mut is_uwp_cache_name = false;
+    let mut is_uwp_local_cache = false;
     let mut is_extensions_dir = false;
     let mut is_ide_server_runtime_subdir = false;
     with_ascii_lower(name, |lower| {
+        if lower == "cache" {
+            is_cache_dir = true;
+            return;
+        }
         name_has_skip_match = matches!(
             lower,
             "system volume information"
@@ -679,7 +731,6 @@ pub fn should_skip_dir(path: &Path) -> bool {
                 | "dist"
                 | "out"
                 | ".cache"
-                | "cache"
                 | "caches"
                 | "code cache"
                 | "gpucache"
@@ -746,6 +797,7 @@ pub fn should_skip_dir(path: &Path) -> bool {
             is_extensions_dir = lower == "extensions";
             is_ide_server_runtime_subdir =
                 matches!(lower, "bin" | "extensions" | "cli" | "data");
+            is_uwp_local_cache = lower == "localcache";
             is_uwp_cache_name = matches!(
                 lower,
                 "localcache"
@@ -754,9 +806,20 @@ pub fn should_skip_dir(path: &Path) -> bool {
                     | "ac"
                     | "settings"
                     | "systemappdata"
+                    | "diagoutputdir"
             );
         }
     });
+    if is_cache_dir {
+        // Keep OneNote / Sticky Notes offline note caches (e.g. `Microsoft/OneNote/16.0/cache`),
+        // while pruning all unrelated browser/runtime `cache` folders immediately.
+        let is_note_cache = path_bytes_contains_ci(path, b"onenote")
+            || path_bytes_contains_ci(path, b"stickynotes")
+            || path_bytes_contains_ci(path, b"sticky notes");
+        if !is_note_cache {
+            return true;
+        }
+    }
     if name_has_skip_match {
         return true;
     }
@@ -903,9 +966,37 @@ pub fn should_skip_dir(path: &Path) -> bool {
         }
         if top == "microsoft"
             && let Some(sub) = parts.next()
-            && sub != "onenote"
         {
-            return true;
+            if matches!(sub, "onenote" | "stickynotes" | "sticky notes" | "notes") {
+                // Keep OneNote and Sticky Notes local stores (including `notes.sdk_*.db`).
+            } else if sub == "office" {
+                if let Some(sub2) = parts.next() {
+                    if matches!(
+                        sub2,
+                        "onenote" | "stickynotes" | "sticky notes" | "notes" | "notessdk"
+                    ) {
+                        // Direct Office notes directory
+                    } else if matches!(sub2, "16.0" | "15.0") {
+                        if let Some(sub3) = parts.next()
+                            && !matches!(
+                                sub3,
+                                "onenote"
+                                    | "stickynotes"
+                                    | "sticky notes"
+                                    | "notes"
+                                    | "notessdk"
+                                    | "cache"
+                            )
+                        {
+                            return true;
+                        }
+                    } else {
+                        return true;
+                    }
+                }
+            } else {
+                return true;
+            }
         }
     }
 
@@ -959,18 +1050,21 @@ pub fn should_skip_dir(path: &Path) -> bool {
             if top == "microsoft"
                 && let Some(sub) = parts.next()
             {
-                if sub != "windows" {
+                if matches!(sub, "sticky notes" | "stickynotes" | "onenote") {
+                    // Legacy StickyNotes.snt and Roaming OneNote stores
+                } else if sub == "windows" {
+                    if let Some(sub2) = parts.next() {
+                        if sub2 != "powershell" {
+                            return true;
+                        }
+                        if let Some(sub3) = parts.next()
+                            && sub3 != "psreadline"
+                        {
+                            return true;
+                        }
+                    }
+                } else {
                     return true;
-                }
-                if let Some(sub2) = parts.next() {
-                    if sub2 != "powershell" {
-                        return true;
-                    }
-                    if let Some(sub3) = parts.next()
-                        && sub3 != "psreadline"
-                    {
-                        return true;
-                    }
                 }
             }
             if matches!(top, "code" | "cursor" | "windsurf")
@@ -983,17 +1077,37 @@ pub fn should_skip_dir(path: &Path) -> bool {
     }
 
     // Inside AppData/Local/Packages, keep Windows 11 Notepad TabState, Windows Terminal,
-    // and Sticky Notes (`plum.sqlite`), skipping heavy UWP caches and all unrelated UWP apps.
+    // Sticky Notes (`plum.sqlite`, `notes.sdk_*.db`), and OneNote (`Microsoft.Office.OneNote_*`),
+    // skipping heavy UWP caches and all unrelated UWP apps.
     if let Some((_, after)) = path_lower.split_once("/appdata/local/packages/") {
-        let pkg = after.split('/').next().unwrap_or("");
-        let is_target_uwp = pkg.starts_with("microsoft.windowsnotepad_")
-            || pkg.starts_with("microsoft.windowsterminal_")
-            || pkg.starts_with("microsoft.microsoftstickynotes_");
+        let mut segs = after.split('/');
+        let pkg = segs.next().unwrap_or("");
+        let is_notes_uwp = pkg.starts_with("microsoft.microsoftstickynotes_")
+            || pkg.starts_with("microsoft.office.onenote_");
+        let is_target_uwp = is_notes_uwp
+            || pkg.starts_with("microsoft.windowsnotepad_")
+            || pkg.starts_with("microsoft.windowsterminal_");
         if !is_target_uwp {
             return true;
         }
-        if is_uwp_cache_name {
-            return true;
+        let uwp_sub = segs.next().unwrap_or("");
+        let sub_is_uwp_cache = matches!(
+            uwp_sub,
+            "localcache"
+                | "tempstate"
+                | "roamingstate"
+                | "ac"
+                | "settings"
+                | "systemappdata"
+                | "diagoutputdir"
+        );
+        if is_uwp_cache_name || sub_is_uwp_cache {
+            let allow_notes_local_cache = is_notes_uwp
+                && uwp_sub == "localcache"
+                && (!is_uwp_cache_name || is_uwp_local_cache);
+            if !allow_notes_local_cache {
+                return true;
+            }
         }
     }
 
@@ -1148,7 +1262,9 @@ pub fn is_manual_memo_priority_dir(path: &Path) -> bool {
                 "tabstate",
                 "notepad++",
                 "stickynotes",
+                "sticky notes",
                 "onenote",
+                "notes.sdk",
                 "backups",
                 "scratches",
                 "바탕 화면",
@@ -1169,7 +1285,12 @@ pub fn is_manual_memo_priority_dir(path: &Path) -> bool {
         || lower.contains("/tabstate/")
         || lower.contains("/notepad++/backup/")
         || lower.contains("/microsoft.microsoftstickynotes_")
+        || lower.contains("/microsoft.office.onenote_")
         || lower.contains("/microsoft/onenote/")
+        || lower.contains("/microsoft/stickynotes/")
+        || lower.contains("/microsoft/sticky notes/")
+        || lower.contains("/microsoft/notes/")
+        || lower.contains("/notes.sdk")
         || lower.contains("/backups/")
         || lower.contains("/scratches/")
         || lower.contains("/바탕 화면/")
@@ -1338,7 +1459,13 @@ pub fn document_priority_tier(path: &Path, category: FindingCategory) -> u8 {
             | "eml"
             | "msg"
             | "one"
+            | "snt"
     ) || norm.contains("/microsoft.microsoftstickynotes_")
+        || norm.contains("/microsoft.office.onenote_")
+        || norm.contains("/microsoft/onenote/")
+        || norm.contains("/microsoft/stickynotes/")
+        || norm.contains("/microsoft/sticky notes/")
+        || norm.contains("/notes.sdk")
         || norm.contains("/backups/") {
         return 2;
     }
@@ -1671,5 +1798,58 @@ drivers /usr/lib/wsl/drivers 9p ro,nosuid 0 0\n";
             clean_display_path(Path::new(r"\\?\UNC\wsl.localhost\Ubuntu\home\abyss\.env")),
             r"\\wsl.localhost\Ubuntu\home\abyss\.env"
         );
+    }
+
+    #[test]
+    fn allows_new_sticky_notes_and_onenote_paths_while_pruning_office_caches() {
+        for root in ["/mnt/c/Users/User", r"C:\Users\User"] {
+            let sep = if root.contains('\\') { "\\" } else { "/" };
+            let p = |rel: &str| format!("{root}{sep}{}", rel.replace('/', sep));
+
+            assert!(!should_skip_dir(Path::new(&p(
+                "AppData/Local/Microsoft/OneNote/16.0/cache"
+            ))));
+            assert!(!should_skip_dir(Path::new(&p(
+                "AppData/Local/Microsoft/Office/16.0/OneNote"
+            ))));
+            assert!(!should_skip_dir(Path::new(&p(
+                "AppData/Local/Microsoft/Office/16.0/StickyNotes"
+            ))));
+            assert!(!should_skip_dir(Path::new(&p(
+                "AppData/Local/Microsoft/StickyNotes"
+            ))));
+            assert!(!should_skip_dir(Path::new(&p(
+                "AppData/Local/Packages/Microsoft.Office.OneNote_8wekyb3d8bbwe/LocalState"
+            ))));
+            assert!(!should_skip_dir(Path::new(&p(
+                "AppData/Local/Packages/Microsoft.Office.OneNote_8wekyb3d8bbwe/LocalCache"
+            ))));
+            assert!(!should_skip_dir(Path::new(&p(
+                "AppData/Roaming/Microsoft/Sticky Notes"
+            ))));
+
+            // Heavy Office / browser caches must still be pruned!
+            assert!(should_skip_dir(Path::new(&p(
+                "AppData/Local/Microsoft/Office/OTele"
+            ))));
+            assert!(should_skip_dir(Path::new(&p(
+                "AppData/Local/Microsoft/Office/16.0/OfficeFileCache"
+            ))));
+            assert!(should_skip_dir(Path::new(&p(
+                "AppData/Local/Microsoft/Office/16.0/WebServiceCache"
+            ))));
+            assert!(should_skip_dir(Path::new(&p(
+                "AppData/Local/Microsoft/Office/16.0/Wef"
+            ))));
+            assert!(should_skip_dir(Path::new(&p(
+                "AppData/Local/Microsoft/Edge/User Data/Default/cache"
+            ))));
+            assert!(should_skip_dir(Path::new(&p(
+                "AppData/Local/Packages/Microsoft.Office.OneNote_8wekyb3d8bbwe/TempState"
+            ))));
+            assert!(should_skip_dir(Path::new(&p(
+                "AppData/Local/Packages/Microsoft.WindowsNotepad_8wekyb3d8bbwe/LocalCache"
+            ))));
+        }
     }
 }

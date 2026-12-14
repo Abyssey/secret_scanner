@@ -1,11 +1,15 @@
 //! Pure-Rust read-only SQLite3 DB & `-wal` B-tree text extractor.
-//! Used to scan Windows Sticky Notes (`plum.sqlite`, `plum.sqlite-wal`), Joplin,
+//! Used to scan Windows Sticky Notes (`plum.sqlite`, `plum.sqlite-wal`,
+//! OneNote/Notes SDK `notes.sdk_*.db`, `notes.sdk_*.db-wal`), Joplin,
 //! macOS Notes (`NoteStore.sqlite`), etc. without C `libsqlite3` FFI or disk writes.
 
 use std::collections::{BTreeMap, HashSet};
+use std::io::Read;
 use std::path::Path;
 
 use encoding_rs::{UTF_16BE, UTF_16LE};
+use flate2::read::{GzDecoder, ZlibDecoder};
+use serde_json::Value;
 use zeroize::Zeroizing;
 
 const SQLITE_HEADER_MAGIC: &[u8; 16] = b"SQLite format 3\0";
@@ -36,8 +40,29 @@ pub fn is_wal_header(bytes: &[u8]) -> bool {
     magic == WAL_MAGIC_LE || magic == WAL_MAGIC_BE
 }
 
+pub fn is_sticky_notes_path_lower(path_lower: &str) -> bool {
+    path_lower.contains("microsoft.microsoftstickynotes_")
+        || path_lower.contains("microsoft.office.onenote_")
+        || path_lower.contains("/microsoft/stickynotes/")
+        || path_lower.contains("/microsoft/sticky notes/")
+        || path_lower.contains("/microsoft/onenote/")
+        || path_lower.contains("plum.sqlite")
+        || path_lower
+            .rsplit('/')
+            .next()
+            .is_some_and(|name| name.starts_with("notes.sdk"))
+}
+
 pub fn extract_sqlite_text_sections(path_hint: &Path, bytes: &[u8]) -> Vec<(String, String)> {
-    let blocks = extract_sqlite_bytes_only(bytes);
+    extract_sqlite_text_sections_with_companion(path_hint, bytes, None)
+}
+
+pub fn extract_sqlite_text_sections_with_companion(
+    path_hint: &Path,
+    bytes: &[u8],
+    companion_bytes: Option<&[u8]>,
+) -> Vec<(String, String)> {
+    let blocks = extract_sqlite_bytes_with_companion(bytes, companion_bytes);
     if blocks.is_empty() {
         return Vec::new();
     }
@@ -45,18 +70,17 @@ pub fn extract_sqlite_text_sections(path_hint: &Path, bytes: &[u8]) -> Vec<(Stri
         .to_string_lossy()
         .replace('\\', "/")
         .to_ascii_lowercase();
-    let base_label =
-        if path_lower.contains("microsoft.microsoftstickynotes_") || path_lower.contains("plum.sqlite") {
-            if path_lower.ends_with("-wal") {
-                "Sticky Notes(WAL)"
-            } else {
-                "Sticky Notes DB"
-            }
-        } else if path_lower.ends_with("-wal") {
-            "SQLite 메모(WAL)"
+    let base_label = if is_sticky_notes_path_lower(&path_lower) {
+        if path_lower.ends_with("-wal") {
+            "Sticky Notes(WAL)"
         } else {
-            "SQLite 메모 DB"
-        };
+            "Sticky Notes DB"
+        }
+    } else if path_lower.ends_with("-wal") {
+        "SQLite 메모(WAL)"
+    } else {
+        "SQLite 메모 DB"
+    };
 
     if blocks.len() == 1 {
         let only = blocks.into_iter().next().unwrap_or_default();
@@ -76,110 +100,170 @@ pub fn extract_sqlite_text_sections(path_hint: &Path, bytes: &[u8]) -> Vec<(Stri
 }
 
 pub fn extract_sqlite_bytes_only(bytes: &[u8]) -> Vec<String> {
+    extract_sqlite_bytes_with_companion(bytes, None)
+}
+
+fn parse_sqlite_header_params(bytes: &[u8]) -> Option<(usize, usize, SqliteTextEncoding)> {
+    if !is_sqlite_header(bytes) {
+        return None;
+    }
+    let raw_ps = u16::from_be_bytes([bytes[16], bytes[17]]) as usize;
+    let page_size = if raw_ps == 1 { 65_536 } else { raw_ps };
+    let reserved = bytes[20] as usize;
+    let usable_size = page_size.saturating_sub(reserved);
+    let enc = match u32::from_be_bytes([bytes[56], bytes[57], bytes[58], bytes[59]]) {
+        2 => SqliteTextEncoding::Utf16Le,
+        3 => SqliteTextEncoding::Utf16Be,
+        _ => SqliteTextEncoding::Utf8,
+    };
+    if (512..=65_536).contains(&page_size) && page_size.is_power_of_two() && usable_size >= 480 {
+        Some((page_size, usable_size, enc))
+    } else {
+        None
+    }
+}
+
+fn collect_latest_wal_pages(wal_bytes: &[u8]) -> Option<(usize, BTreeMap<u32, &[u8]>)> {
+    if !is_wal_header(wal_bytes) {
+        return None;
+    }
+    let page_size = u32::from_be_bytes([wal_bytes[8], wal_bytes[9], wal_bytes[10], wal_bytes[11]])
+        as usize;
+    if !(512..=65_536).contains(&page_size) || !page_size.is_power_of_two() {
+        return None;
+    }
+    let header_salts = &wal_bytes[16..24];
+    let mut latest_pages: BTreeMap<u32, &[u8]> = BTreeMap::new();
+    let mut off = 32usize;
+    while off + 24 + page_size <= wal_bytes.len() {
+        let pg_no = u32::from_be_bytes([
+            wal_bytes[off],
+            wal_bytes[off + 1],
+            wal_bytes[off + 2],
+            wal_bytes[off + 3],
+        ]);
+        let frame_salts = &wal_bytes[off + 8..off + 16];
+        if frame_salts != header_salts {
+            break;
+        }
+        if pg_no > 0 {
+            latest_pages.insert(pg_no, &wal_bytes[off + 24..off + 24 + page_size]);
+        }
+        off += 24 + page_size;
+    }
+    Some((page_size, latest_pages))
+}
+
+pub fn extract_sqlite_bytes_with_companion(
+    bytes: &[u8],
+    companion_bytes: Option<&[u8]>,
+) -> Vec<String> {
     let mut seen = HashSet::new();
     let mut out = Vec::new();
     let mut total_bytes = 0usize;
 
-    if is_sqlite_header(bytes) {
-        let raw_ps = u16::from_be_bytes([bytes[16], bytes[17]]) as usize;
-        let page_size = if raw_ps == 1 { 65_536 } else { raw_ps };
-        let reserved = bytes[20] as usize;
-        let usable_size = page_size.saturating_sub(reserved);
-        let enc = match u32::from_be_bytes([bytes[56], bytes[57], bytes[58], bytes[59]]) {
-            2 => SqliteTextEncoding::Utf16Le,
-            3 => SqliteTextEncoding::Utf16Be,
-            _ => SqliteTextEncoding::Utf8,
+    if let Some((page_size, usable_size, enc)) = parse_sqlite_header_params(bytes) {
+        // When a valid companion `-wal` exists alongside the main DB, pages rewritten in the
+        // WAL are skipped here (they are scanned in their latest form via the WAL file) while
+        // still serving WAL overflow lookups so non-overridden pages never resurrect deleted rows.
+        let wal_overlay = companion_bytes
+            .and_then(collect_latest_wal_pages)
+            .filter(|(wal_ps, _)| *wal_ps == page_size)
+            .map(|(_, pages)| pages);
+
+        let get_page = |pg: u32| -> Option<&[u8]> {
+            if let Some(ref wal_pages) = wal_overlay
+                && let Some(p) = wal_pages.get(&pg).copied()
+            {
+                return Some(p);
+            }
+            let start = (pg as usize).checked_sub(1)?.checked_mul(page_size)?;
+            let end = start.checked_add(page_size)?;
+            bytes.get(start..end)
         };
-        if (512..=65_536).contains(&page_size)
-            && page_size.is_power_of_two()
-            && usable_size >= 480
+
+        let page_count = bytes.len() / page_size;
+        for page_idx in 0..page_count {
+            if total_bytes >= MAX_EXTRACTED_BYTES {
+                break;
+            }
+            let pg_no = (page_idx + 1) as u32;
+            if wal_overlay
+                .as_ref()
+                .is_some_and(|wal_pages| wal_pages.contains_key(&pg_no))
+            {
+                continue;
+            }
+            let start = page_idx * page_size;
+            let page = &bytes[start..start + page_size];
+            let hdr_off = if page_idx == 0 { 100 } else { 0 };
+            parse_leaf_table_page(
+                &get_page,
+                page,
+                hdr_off,
+                usable_size,
+                enc,
+                &mut seen,
+                &mut out,
+                &mut total_bytes,
+            );
+        }
+    } else if let Some((page_size, latest_pages)) = collect_latest_wal_pages(bytes) {
+        let base_params = companion_bytes
+            .and_then(parse_sqlite_header_params)
+            .filter(|(base_ps, _, _)| *base_ps == page_size);
+        let base_db = if base_params.is_some() {
+            companion_bytes
+        } else {
+            None
+        };
+
+        let mut wal_enc = base_params.map(|(_, _, e)| e).unwrap_or(SqliteTextEncoding::Utf8);
+        let mut usable_size = base_params.map(|(_, u, _)| u).unwrap_or(page_size);
+        if let Some(pg1) = latest_pages.get(&1)
+            && pg1.starts_with(SQLITE_HEADER_MAGIC)
         {
-            let get_page = |pg: u32| -> Option<&[u8]> {
-                let start = (pg as usize).checked_sub(1)?.checked_mul(page_size)?;
-                let end = start.checked_add(page_size)?;
-                bytes.get(start..end)
+            wal_enc = match u32::from_be_bytes([pg1[56], pg1[57], pg1[58], pg1[59]]) {
+                2 => SqliteTextEncoding::Utf16Le,
+                3 => SqliteTextEncoding::Utf16Be,
+                _ => SqliteTextEncoding::Utf8,
             };
-            let page_count = bytes.len() / page_size;
-            for page_idx in 0..page_count {
-                if total_bytes >= MAX_EXTRACTED_BYTES {
-                    break;
-                }
-                let start = page_idx * page_size;
-                let page = &bytes[start..start + page_size];
-                let hdr_off = if page_idx == 0 { 100 } else { 0 };
-                parse_leaf_table_page(
-                    &get_page,
-                    page,
-                    hdr_off,
-                    usable_size,
-                    enc,
-                    &mut seen,
-                    &mut out,
-                    &mut total_bytes,
-                );
+            let reserved = pg1[20] as usize;
+            let candidate_usable = page_size.saturating_sub(reserved);
+            if candidate_usable >= 480 {
+                usable_size = candidate_usable;
             }
         }
-    } else if is_wal_header(bytes) {
-        let page_size = u32::from_be_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]) as usize;
-        if (512..=65_536).contains(&page_size) && page_size.is_power_of_two() {
-            let header_salts = &bytes[16..24];
-            let mut latest_pages: BTreeMap<u32, &[u8]> = BTreeMap::new();
-            let mut off = 32usize;
-            while off + 24 + page_size <= bytes.len() {
-                let pg_no = u32::from_be_bytes([
-                    bytes[off],
-                    bytes[off + 1],
-                    bytes[off + 2],
-                    bytes[off + 3],
-                ]);
-                let frame_salts = &bytes[off + 8..off + 16];
-                if frame_salts != header_salts {
-                    break;
-                }
-                if pg_no > 0 {
-                    latest_pages.insert(pg_no, &bytes[off + 24..off + 24 + page_size]);
-                }
-                off += 24 + page_size;
-            }
 
-            let mut wal_enc = SqliteTextEncoding::Utf8;
-            let mut usable_size = page_size;
-            if let Some(pg1) = latest_pages.get(&1)
-                && pg1.starts_with(SQLITE_HEADER_MAGIC)
-            {
-                wal_enc = match u32::from_be_bytes([pg1[56], pg1[57], pg1[58], pg1[59]]) {
-                    2 => SqliteTextEncoding::Utf16Le,
-                    3 => SqliteTextEncoding::Utf16Be,
-                    _ => SqliteTextEncoding::Utf8,
-                };
-                let reserved = pg1[20] as usize;
-                let candidate_usable = page_size.saturating_sub(reserved);
-                if candidate_usable >= 480 {
-                    usable_size = candidate_usable;
-                }
+        let get_page = |pg: u32| -> Option<&[u8]> {
+            if let Some(p) = latest_pages.get(&pg).copied() {
+                return Some(p);
             }
+            let db = base_db?;
+            let start = (pg as usize).checked_sub(1)?.checked_mul(page_size)?;
+            let end = start.checked_add(page_size)?;
+            db.get(start..end)
+        };
 
-            let get_page = |pg: u32| -> Option<&[u8]> { latest_pages.get(&pg).copied() };
-            for (&pg_no, &page) in &latest_pages {
-                if total_bytes >= MAX_EXTRACTED_BYTES {
-                    break;
-                }
-                let hdr_off = if pg_no == 1 && page.starts_with(SQLITE_HEADER_MAGIC) {
-                    100
-                } else {
-                    0
-                };
-                parse_leaf_table_page(
-                    &get_page,
-                    page,
-                    hdr_off,
-                    usable_size,
-                    wal_enc,
-                    &mut seen,
-                    &mut out,
-                    &mut total_bytes,
-                );
+        for (&pg_no, &page) in &latest_pages {
+            if total_bytes >= MAX_EXTRACTED_BYTES {
+                break;
             }
+            let hdr_off = if pg_no == 1 && page.starts_with(SQLITE_HEADER_MAGIC) {
+                100
+            } else {
+                0
+            };
+            parse_leaf_table_page(
+                &get_page,
+                page,
+                hdr_off,
+                usable_size,
+                wal_enc,
+                &mut seen,
+                &mut out,
+                &mut total_bytes,
+            );
         }
     }
 
@@ -332,9 +416,12 @@ fn extract_cell_text<'a>(
         }
         let col_len = serial_type_len(stype);
         let is_text = stype >= 13 && (stype & 1) == 1;
+        let is_blob = stype >= 12 && (stype & 1) == 0;
         let end = data_pos.saturating_add(col_len).min(record.len());
         let decoded = if is_text && col_len >= 2 && data_pos < end {
             decode_sqlite_text_col(&record[data_pos..end], enc)
+        } else if is_blob && col_len >= 4 && data_pos < end {
+            decode_sqlite_blob_col(&record[data_pos..end])
         } else {
             None
         };
@@ -372,12 +459,578 @@ fn extract_cell_text<'a>(
     }
 
     let mut row_lines = Vec::new();
+    let mut row_seen: HashSet<String> = HashSet::new();
     for (_, txt_opt) in &decoded_cols {
-        if let Some(txt) = txt_opt.as_deref() {
-            push_cleaned_sqlite_lines(txt, &mut row_lines);
+        let Some(txt) = txt_opt.as_deref() else {
+            continue;
+        };
+        match extract_structured_note_text(txt) {
+            StructuredNoteOutcome::Deleted => return,
+            StructuredNoteOutcome::Extracted(unwrapped) => {
+                push_cleaned_sqlite_lines_dedup(&unwrapped, &mut row_seen, &mut row_lines);
+            }
+            StructuredNoteOutcome::RawFallback => {
+                push_cleaned_sqlite_lines_dedup(txt, &mut row_seen, &mut row_lines);
+            }
         }
     }
     push_note_block(row_lines, seen, out, total_bytes);
+}
+
+enum StructuredNoteOutcome {
+    Deleted,
+    Extracted(String),
+    RawFallback,
+}
+
+fn extract_structured_note_text(raw: &str) -> StructuredNoteOutcome {
+    let trimmed = raw.trim().trim_end_matches('\0');
+    if trimmed.is_empty() || trimmed.len() > MAX_OVERFLOW_PAYLOAD_BYTES {
+        return StructuredNoteOutcome::RawFallback;
+    }
+    if (trimmed.starts_with('{') && trimmed.ends_with('}'))
+        || (trimmed.starts_with('[') && trimmed.ends_with(']'))
+    {
+        return extract_note_text_from_json(trimmed, 0);
+    }
+    if looks_like_html(trimmed) {
+        let plain = strip_html_to_lines(trimmed);
+        if !plain.trim().is_empty() {
+            return StructuredNoteOutcome::Extracted(plain);
+        }
+    }
+    StructuredNoteOutcome::RawFallback
+}
+
+fn extract_note_text_from_json(trimmed: &str, depth: u8) -> StructuredNoteOutcome {
+    if depth > 2 {
+        return StructuredNoteOutcome::RawFallback;
+    }
+    let Ok(val) = serde_json::from_str::<Value>(trimmed) else {
+        return StructuredNoteOutcome::RawFallback;
+    };
+    if is_json_note_deleted(&val) {
+        return StructuredNoteOutcome::Deleted;
+    }
+    if !is_json_note_document_shape(&val) {
+        return StructuredNoteOutcome::RawFallback;
+    }
+    let mut lines: Vec<String> = Vec::new();
+    let mut seen_lines: HashSet<String> = HashSet::new();
+    collect_json_note_lines(&val, depth, &mut seen_lines, &mut lines);
+    if lines.is_empty() {
+        StructuredNoteOutcome::RawFallback
+    } else {
+        StructuredNoteOutcome::Extracted(lines.join("\n"))
+    }
+}
+
+fn is_json_note_deleted(val: &Value) -> bool {
+    let Value::Object(map) = val else {
+        return false;
+    };
+    for (k, v) in map {
+        let kl = k.to_ascii_lowercase();
+        if matches!(kl.as_str(), "isdeleted" | "is_deleted" | "deleted")
+            && (matches!(v, Value::Bool(true)) || v.as_i64() == Some(1))
+        {
+            return true;
+        }
+        if matches!(kl.as_str(), "deletedat" | "deleted_at") {
+            match v {
+                Value::Null => {}
+                Value::Bool(b) if !*b => {}
+                Value::Number(n) if n.as_i64() == Some(0) => {}
+                Value::String(s) if s.trim().is_empty() || s.trim() == "0" => {}
+                _ => return true,
+            }
+        }
+    }
+    false
+}
+
+fn is_json_note_document_shape(val: &Value) -> bool {
+    match val {
+        Value::Object(map) => map.keys().any(|k| {
+            let kl = k.to_ascii_lowercase();
+            matches!(
+                kl.as_str(),
+                "document"
+                    | "blocks"
+                    | "paragraphs"
+                    | "bodyhtml"
+                    | "body_html"
+                    | "contenthtml"
+                    | "content_html"
+                    | "plaintext"
+                    | "plain_text"
+                    | "notetext"
+                    | "note_text"
+                    | "previewtext"
+                    | "preview_text"
+                    | "ops"
+                    | "body"
+                    | "text"
+                    | "html"
+                    | "content"
+                    | "children"
+                    | "nodes"
+                    | "runs"
+                    | "inlines"
+                    | "markdown"
+            )
+        }),
+        Value::Array(arr) => arr.iter().take(8).any(is_json_note_document_shape),
+        _ => false,
+    }
+}
+
+fn is_json_metadata_key(kl: &str) -> bool {
+    matches!(
+        kl,
+        "id" | "remoteid"
+            | "remote_id"
+            | "parentid"
+            | "parent_id"
+            | "localid"
+            | "local_id"
+            | "serverid"
+            | "server_id"
+            | "objectid"
+            | "object_id"
+            | "changekey"
+            | "change_key"
+            | "etag"
+            | "theme"
+            | "color"
+            | "windowposition"
+            | "window_position"
+            | "createdat"
+            | "created_at"
+            | "updatedat"
+            | "updated_at"
+            | "modifiedat"
+            | "modified_at"
+            | "deletedat"
+            | "deleted_at"
+            | "type"
+            | "kind"
+            | "version"
+            | "schemaversion"
+            | "schema_version"
+            | "fontfamily"
+            | "font_family"
+            | "fontsize"
+            | "font_size"
+            | "style"
+            | "styles"
+            | "attributes"
+            | "marks"
+            | "syncstate"
+            | "sync_state"
+            | "clientid"
+            | "client_id"
+            | "userid"
+            | "user_id"
+            | "accountid"
+            | "account_id"
+            | "source"
+            | "sourceapp"
+            | "mimetype"
+            | "mime_type"
+    )
+}
+
+fn is_json_text_leaf_key(kl: &str) -> bool {
+    matches!(
+        kl,
+        "text"
+            | "plaintext"
+            | "plain_text"
+            | "body"
+            | "bodyhtml"
+            | "body_html"
+            | "html"
+            | "contenthtml"
+            | "content_html"
+            | "title"
+            | "content"
+            | "value"
+            | "insert"
+            | "markdown"
+            | "notetext"
+            | "note_text"
+            | "snippet"
+            | "previewtext"
+            | "preview_text"
+            | "description"
+            | "document"
+    )
+}
+
+fn push_unwrapped_text_fragment(
+    frag: &str,
+    depth: u8,
+    seen_lines: &mut HashSet<String>,
+    lines: &mut Vec<String>,
+) {
+    let trimmed = frag.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    if depth < 2
+        && ((trimmed.starts_with('{') && trimmed.ends_with('}'))
+            || (trimmed.starts_with('[') && trimmed.ends_with(']')))
+        && let StructuredNoteOutcome::Extracted(nested) =
+            extract_note_text_from_json(trimmed, depth + 1)
+    {
+        push_cleaned_sqlite_lines_dedup(&nested, seen_lines, lines);
+        return;
+    }
+    if looks_like_html(trimmed) {
+        let plain = strip_html_to_lines(trimmed);
+        push_cleaned_sqlite_lines_dedup(&plain, seen_lines, lines);
+    } else {
+        push_cleaned_sqlite_lines_dedup(trimmed, seen_lines, lines);
+    }
+}
+
+fn try_join_inline_text_runs(arr: &[Value]) -> Option<String> {
+    if arr.is_empty() {
+        return None;
+    }
+    let mut joined = String::new();
+    let mut saw_inline_leaf = false;
+    for item in arr {
+        let Value::Object(obj) = item else {
+            return None;
+        };
+        // If an item itself contains nested blocks/children arrays, it's a block list, not inline runs.
+        if obj.keys().any(|k| {
+            let kl = k.to_ascii_lowercase();
+            matches!(kl.as_str(), "blocks" | "children" | "paragraphs" | "nodes")
+        }) {
+            return None;
+        }
+        let mut found_text = None;
+        for (k, v) in obj {
+            let kl = k.to_ascii_lowercase();
+            if matches!(kl.as_str(), "text" | "insert" | "value")
+                && let Value::String(s) = v
+            {
+                found_text = Some(s.as_str());
+                break;
+            }
+        }
+        if let Some(s) = found_text {
+            saw_inline_leaf = true;
+            joined.push_str(s);
+        } else if obj.get("type").and_then(Value::as_str).is_some_and(|t| {
+            t.eq_ignore_ascii_case("hardBreak") || t.eq_ignore_ascii_case("lineBreak")
+        }) {
+            joined.push('\n');
+        } else {
+            return None;
+        }
+    }
+    saw_inline_leaf.then_some(joined)
+}
+
+fn collect_json_note_lines(
+    val: &Value,
+    depth: u8,
+    seen_lines: &mut HashSet<String>,
+    lines: &mut Vec<String>,
+) {
+    match val {
+        Value::Array(arr) => {
+            if let Some(inline_joined) = try_join_inline_text_runs(arr) {
+                push_unwrapped_text_fragment(&inline_joined, depth, seen_lines, lines);
+                return;
+            }
+            for item in arr {
+                collect_json_note_lines(item, depth, seen_lines, lines);
+            }
+        }
+        Value::Object(map) => {
+            // Process richer structured content fields before fallback preview fields so
+            // deduplication keeps complete multi-line bodies over truncated previews.
+            let mut entries: Vec<(&String, &Value)> = map.iter().collect();
+            entries.sort_by_key(|(k, _)| {
+                let kl = k.to_ascii_lowercase();
+                if matches!(kl.as_str(), "title" | "document" | "blocks" | "paragraphs" | "bodyhtml" | "body_html" | "contenthtml" | "content_html" | "html" | "body" | "content" | "ops") {
+                    0u8
+                } else if matches!(kl.as_str(), "previewtext" | "preview_text" | "snippet") {
+                    2u8
+                } else {
+                    1u8
+                }
+            });
+            for (k, v) in entries {
+                let kl = k.to_ascii_lowercase();
+                if is_json_metadata_key(&kl) {
+                    continue;
+                }
+                if matches!(kl.as_str(), "previewtext" | "preview_text" | "snippet")
+                    && !lines.is_empty()
+                {
+                    continue;
+                }
+                match v {
+                    Value::String(s) if is_json_text_leaf_key(&kl) => {
+                        push_unwrapped_text_fragment(s, depth, seen_lines, lines);
+                    }
+                    Value::Array(arr) => {
+                        if let Some(inline_joined) = try_join_inline_text_runs(arr) {
+                            push_unwrapped_text_fragment(&inline_joined, depth, seen_lines, lines);
+                        } else {
+                            for item in arr {
+                                collect_json_note_lines(item, depth, seen_lines, lines);
+                            }
+                        }
+                    }
+                    Value::Object(_) => {
+                        collect_json_note_lines(v, depth, seen_lines, lines);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn looks_like_html(s: &str) -> bool {
+    if !s.contains('<') || !s.contains('>') {
+        return false;
+    }
+    let lower = s.to_ascii_lowercase();
+    [
+        "<p>", "<p ", "</p>", "<div>", "<div ", "</div>", "<br>", "<br/>", "<br />", "<span",
+        "</span>", "<li>", "<li ", "</li>", "<tr>", "</tr>", "<td", "</td>", "<html", "<body",
+        "<!doctype", "<strong>", "<b>", "<em>", "<h1", "<h2", "<h3",
+    ]
+    .iter()
+    .any(|tag| lower.contains(tag))
+}
+
+fn strip_html_to_lines(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let bytes = raw.as_bytes();
+    let mut i = 0usize;
+    let mut skip_until_close: Option<&'static str> = None;
+
+    while i < bytes.len() {
+        if let Some(close_tag) = skip_until_close {
+            if bytes[i] == b'<'
+                && raw[i..].len() >= close_tag.len()
+                && raw[i..i + close_tag.len()].eq_ignore_ascii_case(close_tag)
+            {
+                i += close_tag.len();
+                skip_until_close = None;
+                continue;
+            }
+            i += 1;
+            continue;
+        }
+        if bytes[i] == b'<'
+            && let Some(rel_end) = raw[i..].find('>')
+        {
+            let tag_inner = raw[i + 1..i + rel_end].trim();
+            let tag_lower = tag_inner
+                .split(|c: char| c.is_ascii_whitespace() || c == '/')
+                .find(|s| !s.is_empty())
+                .map(|s| s.to_ascii_lowercase())
+                .unwrap_or_default();
+            let is_closing = tag_inner.starts_with('/');
+            if !is_closing && tag_lower == "style" {
+                skip_until_close = Some("</style>");
+            } else if !is_closing && tag_lower == "script" {
+                skip_until_close = Some("</script>");
+            } else if matches!(
+                tag_lower.as_str(),
+                "br" | "p" | "div" | "li" | "tr" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6"
+            ) {
+                if !out.ends_with('\n') && !out.is_empty() {
+                    out.push('\n');
+                }
+            } else if is_closing && matches!(tag_lower.as_str(), "td" | "th") {
+                out.push('\t');
+            }
+            i += rel_end + 1;
+            continue;
+        }
+        if bytes[i] == b'&'
+            && let Some((decoded_char, consumed_len)) = decode_html_entity(&raw[i..])
+        {
+            out.push(decoded_char);
+            i += consumed_len;
+            continue;
+        }
+        if let Some(ch) = raw[i..].chars().next() {
+            out.push(ch);
+            i += ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    out
+}
+
+fn decode_html_entity(s: &str) -> Option<(char, usize)> {
+    let semi = s.get(..12).unwrap_or(s).find(';')?;
+    let ent = &s[1..semi];
+    let ch = match ent {
+        "amp" => '&',
+        "lt" => '<',
+        "gt" => '>',
+        "quot" => '"',
+        "apos" => '\'',
+        "nbsp" => ' ',
+        _ if ent.starts_with("#x") || ent.starts_with("#X") => {
+            u32::from_str_radix(&ent[2..], 16).ok().and_then(char::from_u32)?
+        }
+        _ if ent.starts_with('#') => ent[1..].parse::<u32>().ok().and_then(char::from_u32)?,
+        _ => return None,
+    };
+    Some((ch, semi + 1))
+}
+
+fn decode_sqlite_blob_col(slice: &[u8]) -> Option<String> {
+    if slice.len() < 4 || slice.len() > MAX_OVERFLOW_PAYLOAD_BYTES {
+        return None;
+    }
+    // Reject media, archive, executable, and PDF binary blobs immediately.
+    if slice.starts_with(&[0x89, b'P', b'N', b'G'])
+        || slice.starts_with(&[0xFF, 0xD8, 0xFF])
+        || slice.starts_with(b"GIF8")
+        || slice.starts_with(b"RIFF")
+        || slice.starts_with(b"BM")
+        || slice.starts_with(b"%PDF")
+        || slice.starts_with(b"PK\x03\x04")
+        || slice.starts_with(b"OggS")
+        || slice.starts_with(b"ID3")
+        || slice.starts_with(SQLITE_HEADER_MAGIC)
+    {
+        return None;
+    }
+
+    let mut decompressed: Option<Zeroizing<Vec<u8>>> = None;
+    if slice.starts_with(&[0x1F, 0x8B]) {
+        let mut out = Zeroizing::new(Vec::new());
+        let mut dec = GzDecoder::new(slice).take(MAX_OVERFLOW_PAYLOAD_BYTES as u64);
+        if dec.read_to_end(&mut out).is_ok() && !out.is_empty() {
+            decompressed = Some(out);
+        }
+    } else if slice[0] == 0x78 && matches!(slice[1], 0x01 | 0x5E | 0x9C | 0xDA) {
+        let mut out = Zeroizing::new(Vec::new());
+        let mut dec = ZlibDecoder::new(slice).take(MAX_OVERFLOW_PAYLOAD_BYTES as u64);
+        if dec.read_to_end(&mut out).is_ok() && !out.is_empty() {
+            decompressed = Some(out);
+        }
+    }
+
+    let payload: &[u8] = decompressed.as_deref().map(Vec::as_slice).unwrap_or(slice);
+
+    if let Some(txt) = decode_sqlite_text_col(payload, SqliteTextEncoding::Utf8) {
+        let trimmed = txt.trim().trim_end_matches('\0');
+        if is_plausible_note_blob_text(trimmed) {
+            return Some(trimmed.to_string());
+        }
+    }
+
+    // Fallback for compact binary/protobuf note blobs (e.g. Apple Notes gzipped protobuf
+    // or Notes SDK binary envelopes): carve valid printable UTF-8 note text segments.
+    carve_utf8_note_runs_from_blob(payload)
+}
+
+fn is_plausible_note_blob_text(s: &str) -> bool {
+    let total = s.chars().count();
+    if total < 4 {
+        return false;
+    }
+    let printable = s
+        .chars()
+        .filter(|c| !c.is_control() || matches!(*c, '\n' | '\r' | '\t'))
+        .count();
+    if printable * 100 < total * 85 {
+        return false;
+    }
+    s.contains('\n')
+        || s.contains(' ')
+        || s.contains(':')
+        || s.contains('=')
+        || s.contains('{')
+        || s.contains('<')
+        || s.chars().any(|c| ('\u{AC00}'..='\u{D7A3}').contains(&c))
+}
+
+fn carve_utf8_note_runs_from_blob(payload: &[u8]) -> Option<String> {
+    let mut lines: Vec<String> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut cur = String::new();
+    let mut i = 0usize;
+
+    let flush_run = |cur: &mut String, seen: &mut HashSet<String>, lines: &mut Vec<String>| {
+        for raw_line in cur.lines() {
+            let t = raw_line.trim();
+            if t.chars().count() >= 4
+                && !is_sqlite_note_noise_token(t)
+                && (t.contains(' ')
+                    || t.contains(':')
+                    || t.contains('=')
+                    || t.contains('.')
+                    || t.contains('/')
+                    || t.contains('{')
+                    || t.contains('<')
+                    || t.chars().any(|c| ('\u{AC00}'..='\u{D7A3}').contains(&c)))
+                && seen.insert(t.to_string())
+            {
+                lines.push(t.to_string());
+            }
+        }
+        cur.clear();
+    };
+
+    while i < payload.len() && lines.len() < 256 {
+        let slice = &payload[i..];
+        match std::str::from_utf8(slice) {
+            Ok(valid) => {
+                for ch in valid.chars() {
+                    if !ch.is_control() || matches!(ch, '\n' | '\r' | '\t') {
+                        cur.push(ch);
+                    } else {
+                        flush_run(&mut cur, &mut seen, &mut lines);
+                    }
+                }
+                break;
+            }
+            Err(err) => {
+                let good = err.valid_up_to();
+                if good > 0
+                    && let Ok(valid) = std::str::from_utf8(&slice[..good])
+                {
+                    for ch in valid.chars() {
+                        if !ch.is_control() || matches!(ch, '\n' | '\r' | '\t') {
+                            cur.push(ch);
+                        } else {
+                            flush_run(&mut cur, &mut seen, &mut lines);
+                        }
+                    }
+                }
+                flush_run(&mut cur, &mut seen, &mut lines);
+                i += good + err.error_len().unwrap_or(1);
+            }
+        }
+    }
+    flush_run(&mut cur, &mut seen, &mut lines);
+
+    let joined = lines.join("\n");
+    if is_plausible_note_blob_text(&joined) {
+        Some(joined)
+    } else {
+        None
+    }
 }
 
 fn is_sqlite_schema_ddl_row(cols: &[(u64, Option<String>)]) -> bool {
@@ -419,12 +1072,68 @@ fn push_cleaned_sqlite_lines(raw: &str, lines_out: &mut Vec<String>) {
     }
 }
 
+fn push_cleaned_sqlite_lines_dedup(
+    raw: &str,
+    row_seen: &mut HashSet<String>,
+    lines_out: &mut Vec<String>,
+) {
+    let trimmed = raw.trim().trim_end_matches('\0');
+    if trimmed.is_empty() || is_sqlite_note_noise_token(trimmed) {
+        return;
+    }
+    let cleaned = strip_sticky_notes_markup(trimmed);
+    for line in cleaned.lines() {
+        let l = line.trim();
+        if l.is_empty() || is_sqlite_note_noise_token(l) {
+            continue;
+        }
+        if row_seen.insert(l.to_string()) {
+            lines_out.push(l.to_string());
+        }
+    }
+}
+
 fn is_sqlite_note_noise_token(s: &str) -> bool {
     let lower = s.to_ascii_lowercase();
     matches!(
         lower.as_str(),
-        "note" | "yellow" | "green" | "pink" | "purple" | "blue" | "gray" | "charcoal"
+        "note"
+            | "stickynote"
+            | "sticky_note"
+            | "yellow"
+            | "green"
+            | "pink"
+            | "purple"
+            | "blue"
+            | "gray"
+            | "charcoal"
+            | "white"
+            | "active"
+            | "deleted"
+            | "synced"
+            | "local"
+            | "true"
+            | "false"
+            | "null"
     ) || is_pure_uuid_like(s)
+        || is_iso_timestamp_like(s)
+}
+
+fn is_iso_timestamp_like(s: &str) -> bool {
+    let b = s.as_bytes();
+    b.len() >= 19
+        && b.len() <= 35
+        && b[4] == b'-'
+        && b[7] == b'-'
+        && matches!(b[10], b'T' | b't' | b' ')
+        && b[13] == b':'
+        && b[16] == b':'
+        && b[0..4].iter().all(u8::is_ascii_digit)
+        && b[5..7].iter().all(u8::is_ascii_digit)
+        && b[8..10].iter().all(u8::is_ascii_digit)
+        && b[11..13].iter().all(u8::is_ascii_digit)
+        && b[14..16].iter().all(u8::is_ascii_digit)
+        && b[17..19].iter().all(u8::is_ascii_digit)
 }
 
 fn push_note_block(
@@ -829,5 +1538,152 @@ mod tests {
         assert!(!combined.contains("DeletedNotePass!99"), "soft-deleted note must be skipped");
         assert!(!combined.contains("StaleWalPass!1"), "superseded frame must be replaced by latest");
         assert!(!combined.contains("WrongSaltSecret!"), "mismatched salt frame must stop WAL read");
+    }
+
+    #[test]
+    fn extracts_notes_sdk_json_blocks_html_gzip_blob_and_companion_wal_overflow() {
+        use flate2::{Compression, write::GzEncoder};
+        use std::io::Write as _;
+
+        let page_size = 4096usize;
+        let build_record_cols = |cols: &[(bool, &[u8])]| -> Vec<u8> {
+            let mut hdr_body = Vec::new();
+            for &(is_blob, data) in cols {
+                let stype = if is_blob {
+                    12u64 + (data.len() as u64) * 2
+                } else {
+                    13u64 + (data.len() as u64) * 2
+                };
+                hdr_body.extend_from_slice(&encode_varint(stype));
+            }
+            let mut hdr_len = hdr_body.len() + 1;
+            let mut hdr_prefix = encode_varint(hdr_len as u64);
+            if hdr_prefix.len() + hdr_body.len() != hdr_len {
+                hdr_len = hdr_prefix.len() + hdr_body.len();
+                hdr_prefix = encode_varint(hdr_len as u64);
+            }
+            let mut rec = Vec::new();
+            rec.extend_from_slice(&hdr_prefix);
+            rec.extend_from_slice(&hdr_body);
+            for &(_, data) in cols {
+                rec.extend_from_slice(data);
+            }
+            rec
+        };
+
+        // Row 1: New Sticky Notes JSON rich-text block tree with bold-split inline runs + previewText
+        let json_note = r#"{
+            "id": "11111111-2222-3333-4444-555555555555",
+            "document": {
+                "type": "document",
+                "blocks": [
+                    {"type": "paragraph", "content": [{"type": "text", "text": "10.20.30.40:5432"}]},
+                    {"type": "paragraph", "content": [{"type": "text", "text": "SDK-OPS-01"}]},
+                    {"type": "paragraph", "content": [{"type": "text", "text": "Sdk"}, {"type": "text", "text": "Note!789"}]}
+                ]
+            },
+            "previewText": "10.20.30.40:5432 SDK-OPS-01 SdkNote!789"
+        }"#;
+        let rec_json = build_record_cols(&[
+            (false, b"11111111-2222-3333-4444-555555555555"),
+            (false, json_note.as_bytes()),
+            (false, b"2026-12-14T09:00:00Z"),
+        ]);
+
+        // Row 2: HTML note body stored in a gzipped BLOB column
+        let html_note = "<div class=\"note\"><p>id : html_ops</p><p>pw : <strong>Html&amp;Pass!2026</strong></p></div>";
+        let mut gz = GzEncoder::new(Vec::new(), Compression::default());
+        gz.write_all(html_note.as_bytes()).unwrap();
+        let gz_bytes = gz.finish().unwrap();
+        let rec_html_blob = build_record_cols(&[(true, &gz_bytes)]);
+
+        // Row 3: Soft-deleted JSON note must be skipped
+        let deleted_json = r#"{"isDeleted":true,"document":{"blocks":[{"content":[{"text":"pw : DeletedJson!99"}]}]}}"#;
+        let rec_deleted = build_record_cols(&[(false, deleted_json.as_bytes())]);
+
+        let mut page1 = vec![0u8; page_size];
+        page1[..16].copy_from_slice(SQLITE_HEADER_MAGIC);
+        page1[16..18].copy_from_slice(&(page_size as u16).to_be_bytes());
+        page1[56..60].copy_from_slice(&1u32.to_be_bytes()); // UTF-8
+        page1[100] = LEAF_TABLE_PAGE_TYPE;
+        page1[103..105].copy_from_slice(&3u16.to_be_bytes());
+
+        let mut cursor = page_size;
+        let mut ptrs = Vec::new();
+        for (rowid, rec) in [(1u8, &rec_json), (2u8, &rec_html_blob), (3u8, &rec_deleted)] {
+            let mut cell = encode_varint(rec.len() as u64);
+            cell.push(rowid);
+            cell.extend_from_slice(rec);
+            cursor -= cell.len();
+            page1[cursor..cursor + cell.len()].copy_from_slice(&cell);
+            ptrs.push(cursor as u16);
+        }
+        for (idx, ptr) in ptrs.iter().enumerate() {
+            page1[108 + idx * 2..110 + idx * 2].copy_from_slice(&ptr.to_be_bytes());
+        }
+
+        // Page 2 in base DB holds an OLD note that will be overridden by companion `-wal`,
+        // plus page 3 in base DB holds overflow bytes referenced by the WAL frame for page 2!
+        let old_page2 = build_single_leaf_page_with_text(page_size, 0, "비밀번호 : StaleBaseDb!1");
+        let pad = "a".repeat(4200);
+        let wal_overflow_text = format!("98.10.200.232:67\nWAL-BASE-01\nWalOverflow!99\n{pad}");
+        let wal_rec = build_record_cols(&[(false, wal_overflow_text.as_bytes())]);
+        let total_p = wal_rec.len() as u64;
+        let x_max = (page_size - 35) as u64;
+        let m = (((page_size - 12) * 32 / 255) - 23) as u64;
+        let k = m + ((total_p - m) % ((page_size - 4) as u64));
+        let local_len = if k <= x_max { k as usize } else { m as usize };
+        assert!(total_p > x_max);
+
+        let mut wal_page2 = vec![0u8; page_size];
+        wal_page2[0] = LEAF_TABLE_PAGE_TYPE;
+        wal_page2[3..5].copy_from_slice(&1u16.to_be_bytes());
+        let mut wcell = encode_varint(total_p);
+        wcell.push(1);
+        wcell.extend_from_slice(&wal_rec[..local_len]);
+        wcell.extend_from_slice(&3u32.to_be_bytes()); // overflow page 3 lives in BASE DB!
+        let woff = page_size - wcell.len();
+        wal_page2[woff..woff + wcell.len()].copy_from_slice(&wcell);
+        wal_page2[8..10].copy_from_slice(&(woff as u16).to_be_bytes());
+
+        let mut base_page3_overflow = vec![0u8; page_size];
+        let rem = &wal_rec[local_len..];
+        let take = rem.len().min(page_size - 4);
+        base_page3_overflow[4..4 + take].copy_from_slice(&rem[..take]);
+
+        let mut base_db = Vec::new();
+        base_db.extend_from_slice(&page1);
+        base_db.extend_from_slice(&old_page2);
+        base_db.extend_from_slice(&base_page3_overflow);
+
+        let mut wal = vec![0u8; 32];
+        wal[0..4].copy_from_slice(&WAL_MAGIC_LE.to_be_bytes());
+        wal[8..12].copy_from_slice(&(page_size as u32).to_be_bytes());
+        wal[16..20].copy_from_slice(&0xAABB_CCDDu32.to_be_bytes());
+        wal[20..24].copy_from_slice(&0x1234_5678u32.to_be_bytes());
+        let mut fh = [0u8; 24];
+        fh[0..4].copy_from_slice(&2u32.to_be_bytes());
+        fh[8..12].copy_from_slice(&0xAABB_CCDDu32.to_be_bytes());
+        fh[12..16].copy_from_slice(&0x1234_5678u32.to_be_bytes());
+        wal.extend_from_slice(&fh);
+        wal.extend_from_slice(&wal_page2);
+
+        let db_path = Path::new(r"C:\Users\User\AppData\Local\Microsoft\OneNote\16.0\cache\notes.sdk_a1b2c3.db");
+        let wal_path = Path::new(r"C:\Users\User\AppData\Local\Microsoft\OneNote\16.0\cache\notes.sdk_a1b2c3.db-wal");
+
+        let db_sections = extract_sqlite_text_sections_with_companion(db_path, &base_db, Some(&wal));
+        assert_eq!(db_sections.len(), 2, "expected 2 active notes in base DB, got {db_sections:#?}");
+        assert!(db_sections[0].0.starts_with("Sticky Notes DB"));
+        let db_all = db_sections.iter().map(|(_, t)| t.as_str()).collect::<Vec<_>>().join("\n---\n");
+        assert!(db_all.contains("10.20.30.40:5432\nSDK-OPS-01\nSdkNote!789"));
+        assert!(db_all.contains("id : html_ops\npw : Html&Pass!2026"));
+        assert!(!db_all.contains("DeletedJson!99"), "soft-deleted JSON note must be skipped");
+        assert!(!db_all.contains("StaleBaseDb!1"), "WAL-overridden DB page must be skipped in DB pass");
+
+        let wal_sections = extract_sqlite_text_sections_with_companion(wal_path, &wal, Some(&base_db));
+        assert_eq!(wal_sections.len(), 1);
+        assert_eq!(wal_sections[0].0, "Sticky Notes(WAL)");
+        assert!(wal_sections[0].1.contains("98.10.200.232:67\nWAL-BASE-01\nWalOverflow!99"));
+        assert!(wal_sections[0].1.contains(&pad), "cross-file WAL->base DB overflow must reassemble");
     }
 }

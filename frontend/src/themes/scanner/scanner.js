@@ -324,8 +324,7 @@ export const scannerTheme = {
       "selected": {
         "--color-text-secondary": "light-dark(#474747, #c6c6c6)",
         "backgroundColor": "var(--color-neutral)",
-        "color": "var(--color-text-primary)",
-        "boxShadow": "inset 0 0 0 1px var(--color-border-emphasized)"
+        "color": "var(--color-text-primary)"
       }
     },
     "tree-list-item": {
@@ -493,6 +492,16 @@ export const scannerTheme = {
         "borderRadius": "10px",
         "fontSize": "0.8125rem",
         "lineHeight": "1.6"
+      }
+    },
+    "layout-panel": {
+      "base": {
+        "backgroundColor": "var(--color-background-body)"
+      }
+    },
+    "layout-content": {
+      "base": {
+        "backgroundColor": "var(--color-background-surface)"
       }
     },
     "dialog": {

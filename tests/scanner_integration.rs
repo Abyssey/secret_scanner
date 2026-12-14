@@ -951,7 +951,8 @@ fn suppresses_dockerfile_test_templates_tableau_and_classifies_ai_cli_tokens() {
         "Expected .gemini/oauth_creds.json classified as secret.ai_cli_session_token"
     );
 
-    // Document-first priority: user password document must sort ahead of AI CLI auth & code
+    // Severity-first priority: Critical AWS key ranks above High findings,
+    // and within High, user password document ranks ahead of AI CLI auth cache.
     let doc_idx = snap
         .findings
         .iter()
@@ -968,8 +969,8 @@ fn suppresses_dockerfile_test_templates_tableau_and_classifies_ai_cli_tokens() {
         .position(|f| f.file_name == "Dockerfile.prod")
         .expect("Dockerfile.prod must exist");
     assert!(
-        doc_idx < auth_idx && doc_idx < docker_idx,
-        "Expected user document (idx={doc_idx}) to rank ahead of AI CLI cache (idx={auth_idx}) and code/Dockerfile (idx={docker_idx})"
+        docker_idx < doc_idx && doc_idx < auth_idx,
+        "Expected Critical Dockerfile AWS key (idx={docker_idx}) ahead of High user document (idx={doc_idx}), and High document ahead of High AI CLI cache (idx={auth_idx})"
     );
     for noise in [
         "noise_samples.md",
@@ -1630,6 +1631,60 @@ fn scans_sticky_notes_sqlite_db_and_wal_in_memory() {
         .expect("plum.sqlite-wal Sticky Notes password must be detected");
     assert!(wal_hit.location.contains("Sticky Notes(WAL)"));
     assert!(!wal_hit.masked_match.contains("walLive4829"));
+}
+
+#[test]
+fn scans_sticky_notes_anchored_ip_account_pw_without_pw_keyword_in_default_mode() {
+    let dir = TempDir::new("sticky_anchored_default");
+    let state_dir = dir
+        .path
+        .join("Packages")
+        .join("Microsoft.MicrosoftStickyNotes_8wekyb3d8bbwe")
+        .join("LocalState");
+    fs::create_dir_all(&state_dir).unwrap();
+
+    let login_page = build_sqlite_leaf_page(
+        4096,
+        0,
+        "\\id=a1b2c3d4 FTP서버\n\\id=b2c3d4e5 호스트 /사용자명/비번/포트\n\\id=c3d4e5f6 10.20.30.40:5432\n\\id=d4e5f6a7 OPS-BIG-01\n\\id=e5f6a7b8 ops_big01_999_pwd!\n\\id=f6a7b8c9 22",
+    );
+    let benign_page = build_sqlite_leaf_page(
+        4096,
+        0,
+        "\\id=99990001 1. 데이터 학습\n\\id=99990002 2. 시각화 보드 만들기\n\\id=99990003 3. 버스 정류장 노선",
+    );
+    let mut wal = vec![0u8; 32 + (24 + 4096) * 2];
+    wal[0..4].copy_from_slice(&0x377F_0682u32.to_be_bytes());
+    wal[8..12].copy_from_slice(&4096u32.to_be_bytes());
+    // Frame 1 -> page 2
+    wal[32..36].copy_from_slice(&2u32.to_be_bytes());
+    wal[32 + 24..32 + 24 + 4096].copy_from_slice(&login_page);
+    // Frame 2 -> page 3
+    let f2 = 32 + 24 + 4096;
+    wal[f2..f2 + 4].copy_from_slice(&3u32.to_be_bytes());
+    wal[f2 + 24..f2 + 24 + 4096].copy_from_slice(&benign_page);
+    fs::write(state_dir.join("plum.sqlite-wal"), &wal).unwrap();
+
+    let snap = ScannerEngine::new().run_blocking_scan(ScanRequest {
+        preset: ScanPreset::CustomPaths,
+        custom_paths: vec![dir.path.to_string_lossy().into_owned()],
+        include_encrypted: false,
+        custom_keywords: vec![],
+        include_test_files: false,
+        include_wide_memo: false,
+    });
+
+    assert_eq!(
+        snap.findings.len(),
+        1,
+        "Expected exactly 1 anchored Sticky Notes hit in default mode, got {:#?}",
+        snap.findings
+    );
+    let hit = &snap.findings[0];
+    assert_eq!(hit.severity, Severity::Critical);
+    assert_eq!(hit.paired_id.as_deref(), Some("OPS-BIG-01"));
+    assert!(!hit.masked_match.contains("ops_big01_999_pwd!"));
+    assert!(hit.location.contains("Sticky Notes(WAL) #1"));
 }
 
 #[test]
@@ -3023,4 +3078,78 @@ fn v242_vendor_agnostic_log_jwt_uri_and_template_precision() {
         1,
         "auth.json should report only live refresh_token (skipping expired id_token), got {auth_hits:#?}"
     );
+}
+
+#[test]
+fn severity_first_ordering_separates_critical_high_medium_info() {
+    let dir = TempDir::new("severity_order");
+    let codex_dir = dir.path.join(".codex");
+    fs::create_dir_all(&codex_dir).unwrap();
+
+    // Critical (paired ID/PW memo, tier 5)
+    fs::write(
+        dir.path.join("accounts.txt"),
+        "id : root_ops\npw : CritPass!2026\n",
+    )
+    .unwrap();
+    // Critical (AWS key in .env, tier 2)
+    let aws_key = ["AKIA", "9988776655443322"].concat();
+    fs::write(dir.path.join(".env"), format!("AWS_ACCESS_KEY_ID={aws_key}\n")).unwrap();
+    // High (unpaired password doc, tier 3)
+    fs::write(dir.path.join("ops_note.txt"), "서버 비밀번호: HighNote99!\n").unwrap();
+    // High (AI CLI session token, tier 1)
+    let live_jwt =
+        "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJ1c2VyMTIzIn0.sigLiveToken99887766";
+    fs::write(
+        codex_dir.join("auth.json"),
+        format!("{{\"tokens\":{{\"access_token\":\"{live_jwt}\"}}}}\n"),
+    )
+    .unwrap();
+    // Medium (wide-memo standalone password line without paired ID)
+    fs::write(dir.path.join("memo_hint.txt"), "사내 메모\nMedPass99!\n").unwrap();
+    // Info (manual review memo — plain filename with no secret tokens)
+    fs::write(dir.path.join("메모.txt"), "사내 포털 안내 문구입니다.\n").unwrap();
+
+    let snap = ScannerEngine::new().run_blocking_scan(ScanRequest {
+        preset: ScanPreset::CustomPaths,
+        custom_paths: vec![dir.path.to_string_lossy().into_owned()],
+        include_encrypted: false,
+        custom_keywords: vec![],
+        include_test_files: false,
+        include_wide_memo: true,
+    });
+
+    // Verify monotonically non-increasing severity ranks across all findings!
+    for pair in snap.findings.windows(2) {
+        let a_rank = if pair[0].severity == Severity::Info {
+            0
+        } else {
+            pair[0].severity.rank()
+        };
+        let b_rank = if pair[1].severity == Severity::Info {
+            0
+        } else {
+            pair[1].severity.rank()
+        };
+        assert!(
+            a_rank >= b_rank,
+            "Findings must be strictly sorted highest severity first, but {:?} ({}) preceded {:?} ({})",
+            pair[0].severity,
+            pair[0].file_name,
+            pair[1].severity,
+            pair[1].file_name
+        );
+    }
+
+    let pos = |name: &str| {
+        snap.findings
+            .iter()
+            .position(|f| f.file_name == name)
+            .unwrap_or_else(|| panic!("expected finding for {name}, got {:#?}", snap.findings))
+    };
+    assert!(pos("accounts.txt") < pos(".env"));
+    assert!(pos(".env") < pos("ops_note.txt"));
+    assert!(pos("ops_note.txt") < pos("auth.json"));
+    assert!(pos("auth.json") < pos("memo_hint.txt"));
+    assert!(pos("memo_hint.txt") < pos("메모.txt"));
 }

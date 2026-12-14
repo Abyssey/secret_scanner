@@ -101,6 +101,13 @@ export interface FileGroup {
   items: Finding[];
 }
 
+export interface SeveritySection {
+  severity: Severity;
+  label: string;
+  hint: string;
+  groups: FileGroup[];
+}
+
 export type ResultsTab =
   | "unresolved"
   | "documents"

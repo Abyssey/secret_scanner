@@ -5,6 +5,7 @@ import {
   ClipboardDocumentIcon,
   FolderOpenIcon,
 } from "@heroicons/react/24/outline";
+import { Badge } from "@astryxdesign/core/Badge";
 import { Banner } from "@astryxdesign/core/Banner";
 import { Button } from "@astryxdesign/core/Button";
 import { CodeBlock } from "@astryxdesign/core/CodeBlock";
@@ -22,6 +23,8 @@ import {
   formatBytes,
   formatCount,
   formatDateShort,
+  formatDisplayFileName,
+  isAppNoteDatabasePath,
   parseLineNumber,
   statusDotVariant,
 } from "@/format";
@@ -83,6 +86,20 @@ export function FileDetailInspector({
   ];
 
   const isEncryptedGroup = group.items.some((item) => item.category === "encrypted_file");
+  const isAppNoteDb = isAppNoteDatabasePath(group.path, group.fileName);
+  const displayTitle = formatDisplayFileName(group.path, group.fileName);
+  const baseBannerDescription = group.removed
+    ? "사용한 계정·키의 재발급까지 마쳤다면 추가 조치가 필요하지 않습니다."
+    : group.hasPairedId
+      ? `노출 ID: ${group.pairedIds.join(", ")} — 즉시 계정이 탈취될 수 있습니다. 해당 계정의 비밀번호를 먼저 변경한 뒤 PC에서 파일을 삭제하세요.`
+      : isEncryptedGroup
+        ? "비밀번호로 잠겨 있어 내부 확인이 불가합니다. 유출 시 공격자에게 '중요한 정보가 들어 있는 파일'이라는 표지판이자 오프라인 크래킹 표적이 되므로, 계정 정보가 있다면 교체 후 삭제를 권장합니다."
+        : uniqueHints.join(" ");
+  const bannerDescription =
+    !group.removed && isAppNoteDb
+      ? `${baseBannerDescription} (스티커 메모·노트 앱을 열어 해당 메모를 직접 삭제하세요.)`
+      : baseBannerDescription;
+
   const bannerStatus = group.removed
     ? "success"
     : group.hasPairedId
@@ -97,14 +114,6 @@ export function FileDetailInspector({
       : isEncryptedGroup
         ? "암호화 파일 조치 안내"
         : "권장 조치 안내";
-  const bannerDescription = group.removed
-    ? "사용한 계정·키의 재발급까지 마쳤다면 추가 조치가 필요하지 않습니다."
-    : group.hasPairedId
-      ? `노출 ID: ${group.pairedIds.join(", ")} — 즉시 계정이 탈취될 수 있습니다. 해당 계정의 비밀번호를 먼저 변경한 뒤 PC에서 파일을 삭제하세요.`
-      : isEncryptedGroup
-        ? "비밀번호로 잠겨 있어 내부 확인이 불가합니다. 유출 시 공격자에게 '중요한 정보가 들어 있는 파일'이라는 표지판이자 오프라인 크래킹 표적이 되므로, 계정 정보가 있다면 교체 후 삭제를 권장합니다."
-        : uniqueHints.join(" ");
-
   const severityLabel = group.removed ? "파일 삭제됨" : SEVERITY_LABELS[group.maxSeverity];
 
   const handleCopy = () => {
@@ -133,7 +142,7 @@ export function FileDetailInspector({
           </Text>
         </HStack>
 
-        <Heading level={2}>{group.fileName}</Heading>
+        <Heading level={2}>{displayTitle}</Heading>
 
         <HStack gap={2} vAlign="center" wrap="wrap">
           <StackItem size="fill">
@@ -182,7 +191,7 @@ export function FileDetailInspector({
       <Divider />
 
       <VStack gap={3}>
-        <Heading level={4}>{`탐지 근거 (${formatCount(group.items.length)}건)`}</Heading>
+        <Heading level={4} accessibilityLevel={3}>{`탐지 근거 (${formatCount(group.items.length)}건)`}</Heading>
 
         <VStack gap={3}>
           {group.items.map((item) => {
@@ -194,9 +203,14 @@ export function FileDetailInspector({
               <VStack key={item.id} gap={1.5}>
                 <HStack hAlign="between" vAlign="center" gap={2} wrap="wrap">
                   <StackItem size="fill">
-                    <Text type="label" weight="semibold">
-                      {item.rule_name}
-                    </Text>
+                    <HStack gap={1.5} vAlign="center" wrap="wrap">
+                      <Text type="label" weight="semibold">
+                        {item.rule_name}
+                      </Text>
+                      {item.severity !== group.maxSeverity ? (
+                        <Badge variant="neutral" label={SEVERITY_LABELS[item.severity]} />
+                      ) : null}
+                    </HStack>
                   </StackItem>
                   <StackItem size="static">
                     <HStack gap={2} vAlign="center" wrap="wrap">

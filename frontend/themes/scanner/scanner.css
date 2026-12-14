@@ -422,7 +422,6 @@
     --color-text-secondary: light-dark(#474747, #c6c6c6);
     background-color: var(--color-neutral);
     color: var(--color-text-primary);
-    box-shadow: inset 0 0 0 1px var(--color-border-emphasized);
   }
 
   .astryx-tree-list-item[data-selected="selected"] {
@@ -602,6 +601,14 @@
     border-radius: 10px;
     font-size: 0.8125rem;
     line-height: 1.6;
+  }
+
+  .astryx-layout-panel {
+    background-color: var(--color-background-body);
+  }
+
+  .astryx-layout-content {
+    background-color: var(--color-background-surface);
   }
 
   .astryx-dialog {

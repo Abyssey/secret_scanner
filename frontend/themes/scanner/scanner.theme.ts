@@ -123,11 +123,20 @@ export const scannerTheme = defineTheme({
         lineHeight: '1.6',
       },
     },
+    'layout-panel': {
+      base: {
+        backgroundColor: 'var(--color-background-body)',
+      },
+    },
+    'layout-content': {
+      base: {
+        backgroundColor: 'var(--color-background-surface)',
+      },
+    },
     item: {
       selected: {
         backgroundColor: 'var(--color-neutral)',
         color: 'var(--color-text-primary)',
-        boxShadow: 'inset 0 0 0 1px var(--color-border-emphasized)',
       },
     },
     dialog: {

@@ -515,8 +515,8 @@ fn sort_findings(findings: &mut [Finding]) {
         let sev = if is_info { 0u8 } else { f.severity.rank() };
         (
             is_info,
-            std::cmp::Reverse(tier),
             std::cmp::Reverse(sev),
+            std::cmp::Reverse(tier),
             std::cmp::Reverse(f.modified_epoch),
             f.path.clone(),
             f.id.clone(),

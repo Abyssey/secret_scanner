@@ -13,7 +13,7 @@
 
 2. **엄격한 읽기 전용 (Read-Only 100%)**
    - `src/` 전체에서 파일 삭제(`remove_file`, `remove_dir`, `remove_dir_all`) 및 디스크 쓰기(`fs::write`, `File::create`, `OpenOptions`) 호출이 0건입니다.
-   - 탐지된 파일의 삭제는 반드시 사용자가 `파일 열기`(텍스트 편집기/기본 뷰어) 또는 `폴더 열기`(OS 탐색기)로 직접 확인한 뒤 수행(`clean_display_path`로 `\\?\UNC\` 포함 안전 변환)하며, Unix 자식 프로세스 회수와 Win32 COM `CoUninitialize` RAII 정리를 통해 좀비 프로세스나 핸들 누수를 남기지 않습니다.
+   - 탐지된 파일의 삭제는 반드시 사용자가 `파일 열기`(텍스트 편집기/기본 뷰어) 또는 `폴더 열기`(OS 탐색기)로 직접 확인한 뒤 수행하며, Windows 로컬 경로와 WSL UNC·확장 경로(`\\wsl.localhost\...`, `\\?\UNC\...`) 모두 Win32 Shell COM(`SHOpenFolderAndSelectItems` 및 최심부 유효 디렉터리 폴백)으로 안전하게 처리합니다. SQLite·WAL·OneNote 같은 앱 DB 파일은 편집기 대신 폴더 위치 열기(`RevealOnly`)로 제한하고, Unix 자식 프로세스 회수와 Win32 COM `CoUninitialize` RAII 정리를 통해 좀비 프로세스나 핸들 누수를 남기지 않습니다.
 
 3. **2차 유출 ("보물지도" 생성) 차단**
    - 탐지된 시크릿 원문, 파일/스트림 추출기 스레드 로컬 버퍼, 로컬 HTTP 서버 세션 토큰·요청 본문은 모두 `zeroize::Zeroizing`으로 감싸 마스킹 직후 즉시 `0`으로 소거하며 `Finding`/`RawFinding`의 `Drop`에서도 일괄 덮어씁니다.

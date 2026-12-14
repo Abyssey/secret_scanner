@@ -1,4 +1,11 @@
-import type { Finding, FindingCategory, FileGroup, ResultsTab, Severity } from "./types";
+import type {
+  Finding,
+  FindingCategory,
+  FileGroup,
+  ResultsTab,
+  Severity,
+  SeveritySection,
+} from "./types";
 
 const NUMBER_FMT = new Intl.NumberFormat("ko-KR");
 const DATE_SHORT_FMT = new Intl.DateTimeFormat("ko-KR", {
@@ -21,6 +28,20 @@ export const SEVERITY_LABELS: Record<Severity, string> = {
   high: "주의",
   medium: "점검",
   info: "확인",
+};
+
+const SEVERITY_SECTION_ORDER: readonly Severity[] = [
+  "critical",
+  "high",
+  "medium",
+  "info",
+];
+
+const SEVERITY_SECTION_HINTS: Record<Severity, string> = {
+  critical: "즉시 조치",
+  high: "우선 확인",
+  medium: "직접 검토",
+  info: "참고 메모",
 };
 
 const DOC_EXTS = new Set([
@@ -70,19 +91,25 @@ export function severityRank(severity: Severity): number {
   }
 }
 
+export function severityStatusDotVariant(
+  severity: Severity,
+): "error" | "warning" | "neutral" {
+  switch (severity) {
+    case "critical":
+      return "error";
+    case "high":
+      return "warning";
+    case "medium":
+    case "info":
+      return "neutral";
+  }
+}
+
 export function statusDotVariant(
   group: Pick<FileGroup, "removed" | "maxSeverity">,
 ): "success" | "error" | "warning" | "neutral" {
   if (group.removed) return "success";
-  switch (group.maxSeverity) {
-    case "critical":
-      return "error";
-    case "high":
-    case "medium":
-      return "warning";
-    case "info":
-      return "neutral";
-  }
+  return severityStatusDotVariant(group.maxSeverity);
 }
 
 export function severityBadgeVariant(
@@ -168,6 +195,13 @@ export function computeTabCounts(
   };
 }
 
+function isAiCliOnlyGroup(group: FileGroup): boolean {
+  return (
+    group.items.length > 0 &&
+    group.items.every((item) => item.rule_id === "secret.ai_cli_session_token")
+  );
+}
+
 export function groupFindings(
   findings: readonly Finding[],
   tab: ResultsTab,
@@ -194,7 +228,9 @@ export function groupFindings(
     }
 
     if (q) {
-      const hay = `${f.path} ${f.file_name} ${f.rule_name} ${f.location} ${f.paired_id ?? ""}`.toLowerCase();
+      const displayName = formatDisplayFileName(f.path, f.file_name);
+      const alias = displayName === "Windows 스티커 메모" ? " 스티커노트 sticky notes" : "";
+      const hay = `${f.path} ${f.file_name} ${displayName}${alias} ${f.rule_name} ${f.location} ${f.paired_id ?? ""}`.toLowerCase();
       if (!hay.includes(q)) {
         continue;
       }
@@ -232,14 +268,98 @@ export function groupFindings(
 
   const groups = Array.from(map.values());
   for (const g of groups) {
-    if (g.hasPairedId && g.items.length > 1) {
-      g.items.sort(
-        (a, b) => Number(Boolean(b.paired_id)) - Number(Boolean(a.paired_id)),
-      );
+    if (g.items.length > 1) {
+      g.items.sort((a, b) => {
+        const sevDiff = severityRank(b.severity) - severityRank(a.severity);
+        if (sevDiff !== 0) return sevDiff;
+        return Number(Boolean(b.paired_id)) - Number(Boolean(a.paired_id));
+      });
+    }
+    if (g.items[0]) {
+      g.firstId = g.items[0].id;
     }
   }
-  groups.sort((a, b) => Number(b.hasPairedId) - Number(a.hasPairedId));
+  groups.sort((a, b) => {
+    const sevDiff = severityRank(b.maxSeverity) - severityRank(a.maxSeverity);
+    if (sevDiff !== 0) return sevDiff;
+    const pairedDiff = Number(b.hasPairedId) - Number(a.hasPairedId);
+    if (pairedDiff !== 0) return pairedDiff;
+    const docDiff =
+      Number(isDocumentPriorityGroup(b)) - Number(isDocumentPriorityGroup(a));
+    if (docDiff !== 0) return docDiff;
+    const aiDiff = Number(isAiCliOnlyGroup(a)) - Number(isAiCliOnlyGroup(b));
+    if (aiDiff !== 0) return aiDiff;
+    const countDiff = b.items.length - a.items.length;
+    if (countDiff !== 0) return countDiff;
+    const modDiff = (b.modifiedEpoch ?? 0) - (a.modifiedEpoch ?? 0);
+    if (modDiff !== 0) return modDiff;
+    return a.fileName.localeCompare(b.fileName, "ko-KR");
+  });
   return groups;
+}
+
+export function groupBySeveritySection(
+  groups: readonly FileGroup[],
+): SeveritySection[] {
+  const buckets: Record<Severity, FileGroup[]> = {
+    critical: [],
+    high: [],
+    medium: [],
+    info: [],
+  };
+
+  for (const group of groups) {
+    buckets[group.maxSeverity].push(group);
+  }
+
+  const sections: SeveritySection[] = [];
+  for (const severity of SEVERITY_SECTION_ORDER) {
+    const items = buckets[severity];
+    if (items.length === 0) continue;
+    sections.push({
+      severity,
+      label: SEVERITY_LABELS[severity],
+      hint: SEVERITY_SECTION_HINTS[severity],
+      groups: items,
+    });
+  }
+  return sections;
+}
+
+export function isAppNoteDatabasePath(path: string, fileName: string): boolean {
+  const lowerPath = path.replace(/\\/g, "/").toLowerCase();
+  const lowerName = fileName.toLowerCase();
+  return (
+    lowerPath.includes("microsoft.microsoftstickynotes_") ||
+    lowerName.startsWith("plum.sqlite") ||
+    lowerPath.includes("group.com.apple.notes") ||
+    lowerName.startsWith("notestore.sqlite") ||
+    (lowerPath.includes("microsoft.windowsnotepad_") && lowerPath.includes("/tabstate/"))
+  );
+}
+
+export function formatDisplayFileName(path: string, fileName: string): string {
+  const lowerPath = path.replace(/\\/g, "/").toLowerCase();
+  const lowerName = fileName.toLowerCase();
+  if (
+    lowerPath.includes("microsoft.microsoftstickynotes_") ||
+    lowerName.startsWith("plum.sqlite")
+  ) {
+    return "Windows 스티커 메모";
+  }
+  if (
+    lowerPath.includes("group.com.apple.notes") ||
+    lowerName.startsWith("notestore.sqlite")
+  ) {
+    return "Apple 메모";
+  }
+  if (
+    lowerPath.includes("microsoft.windowsnotepad_") &&
+    lowerPath.includes("/tabstate/")
+  ) {
+    return "Windows 메모장 임시탭";
+  }
+  return fileName;
 }
 
 export function compactParentPath(fullPath: string): string {

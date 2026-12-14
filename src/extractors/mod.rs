@@ -388,12 +388,13 @@ fn scan_opened_file(
             let _ = read_bounded_into_scratch(&mut file, bytes, MAX_SQLITE_FILE_BYTES as usize);
             if sqlite_strings::is_sqlite_header(bytes) || sqlite_strings::is_wal_header(bytes) {
                 for (label, section_text) in sqlite_strings::extract_sqlite_text_sections(logical_path, bytes) {
+                    let sec_len = (section_text.len() as u64).max(1);
                     let sec_zero = Zeroizing::new(section_text);
                     let mut hits = rules.scan_text_with_options(
                         logical_path,
                         Some(&label),
                         &sec_zero,
-                        size_bytes,
+                        sec_len,
                         include_wide_memo,
                         custom_keywords,
                         include_test_files,

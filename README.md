@@ -1,16 +1,16 @@
 # secret_scanner (`local-secret-audit`)
 
-PC에 남아 있는 비밀번호 메모, `.env` 설정, 암호화 파일을 빠르게 찾아내는 오프라인·읽기 전용 점검 도구입니다. 긴급 보안 공지(계정 비밀번호·인증키 재발급 및 패스워드 파일 삭제) 대응용으로 Rust로 만들었습니다.
+PC에 남아 있는 비밀번호 메모, `.env` 설정, 암호화 파일을 빠르게 찾아내는 오프라인·읽기 전용 로컬 보안 점검 도구입니다. 긴급 보안 공지(계정 비밀번호·인증키 재발급 및 패스워드 파일 삭제) 대응용으로 Rust로 작성했습니다.
 
-- **외부 통신 0% (`connect` / `HTTP` / `DNS` 미포함)**: 비행기 모드나 랜선을 뽑은 상태에서도 똑같이 작동합니다.
-- **자동 삭제·수정 0%**: 파일을 수정하거나 지우는 API를 넣지 않았습니다. 점검 뒤 파일이나 폴더를 열어 직접 확인하고 삭제하면 됩니다.
+- **외부 통신 0%**: `connect` / `HTTP` / `TLS` / `DNS` 코드 자체를 포함하지 않아 비행기 모드나 랜선을 뽑은 상태에서도 똑같이 작동합니다.
+- **자동 삭제·수정 0%**: 파일을 수정하거나 지우는 API가 없습니다. 점검 뒤 파일이나 폴더를 열어 직접 확인하고 삭제합니다.
 - 임직원 공유용 1페이지 안전성 요약: [SAFETY_PROOF_SUMMARY.md](SAFETY_PROOF_SUMMARY.md) · 보안팀 감사 가이드: [SECURITY.md](SECURITY.md)
 
 ---
 
 ## 1. 다운로드 (설치 없이 바로 실행)
 
-별도 설치 프로그램이나 런타임(Python/Node) 없이 아래 파일 **1개만 받아 바로 실행**하면 됩니다.
+별도 설치 과정이나 런타임(Python/Node) 없이 아래 파일 **1개만 내려받아 바로 실행**하면 됩니다.
 
 | 운영체제 | 다운로드 파일 | 용도 |
 | :--- | :--- | :--- |
@@ -27,15 +27,23 @@ PC에 남아 있는 비밀번호 메모, `.env` 설정, 암호화 파일을 빠�
 ### Windows 사용자
 
 1. 위 표에서 [**`local-secret-audit.exe`**](https://github.com/Abyssey/secret_scanner/releases/latest/download/local-secret-audit.exe)를 내려받아 **더블클릭**합니다.
-2. 처음 실행할 때 `Windows의 PC 보호(SmartScreen)` 파란 경고 창이 뜨면 **`추가 정보`** → **`실행`**을 누릅니다. *(코드 서명이 없는 단독 실행 파일에 뜨는 기본 안내입니다. 걱정되면 랜선을 뽑거나 Wi-Fi를 끈 상태로 실행해도 됩니다.)*
-3. 브라우저에 점검 화면(`http://127.0.0.1`, 오프라인 인라인 내장 **Pretendard** · **Apple HIG 기반 모노크롬 화이트/차콜 UI · OS `prefers-color-scheme` 및 동작 감소 자동 추적**)이 열리면 기본 선택인 **`전체 검사`** 그대로 **`전체 검사 시작`**(`Enter`)을 누릅니다. Windows에서는 연결된 `C:\`, `D:\`, `E:\` 등 로컬 고정 디스크를 모두 탐색하며, **`WSL 환경 검사`**를 선택하면 `wsl.exe -l -q`로 설치된 배포판을 찾아 `\\wsl.localhost\<배포판>\home`(`\\wsl$\...` 폴백, 긴 경로 `\\?\UNC\` 포함)의 `.env`·SSH·클라우드·AI 설정을 직접 스캔합니다(WSL 미설치 시 안내 배너 표시, 실행 중 `Esc` 중지 가능). *(필요하면 **추가 옵션**에서 사내 포털명이나 본인 ID를 넣거나, **`추측성 메모 패턴까지 넓게 찾기 (오탐 포함)`**(CLI: `--wide-memo`)과 테스트 코드 포함 여부를 켤 수 있습니다.)*
-4. 검사가 끝나면 균일한 2행 좌측 목록(`↑`/`↓` 이동, `/`/`⌘K` 검색, `Esc` 초기화)과 우측 상세 패널(`최대폭 780px`·`파일 열기`/`폴더 열기` 2버튼·`경로 복사` 즉시 확인 피드백)로 결과가 나뉩니다. **`전체`**, **`문서 · 메모`**, **`환경 · 설정`**, **`암호화 파일`** 탭을 차례로 확인하며, **`암호화 파일`** 선택 시 상세 패널 단일 경고 배너로 오프라인 크래킹 표적 위험과 교체 후 삭제 기준을 안내합니다(파일 삭제 후 창 복귀 시 자동 정리).
-5. 정리가 끝나면 오른쪽 위 루비 **`종료`** 버튼을 눌러 메모리에 남은 점검 데이터를 지우고 끝냅니다. (우측 상단에는 테마 전환과 `종료` 버튼만 배치했습니다.)
+2. 처음 실행할 때 `Windows의 PC 보호(SmartScreen)` 파란 경고 창이 뜨면 **`추가 정보`** → **`실행`**을 누릅니다. *(코드 서명이 없는 단독 실행 파일에 뜨는 기본 안내입니다. 불안하면 Wi-Fi를 끄거나 랜선을 뽑은 상태로 실행해도 됩니다.)*
+3. 브라우저에 로컬 점검 화면(`http://127.0.0.1`)이 열리면 검사 범위를 선택하고 **`전체 검사 시작`**(`Enter`)을 누릅니다.
+   - **`전체 검사`** *(기본값)*: 연결된 로컬 고정 드라이브(`C:\`, `D:\`, `E:\` 등) 전체를 검사합니다.
+   - **`WSL 환경 검사`**: 설치된 WSL 배포판(`wsl.exe -l -q`)을 자동으로 찾아 `\\wsl.localhost\<배포판>\home`의 `.env`·SSH·클라우드·AI 설정을 검사합니다.
+   - **`특정 경로`**: 선택한 폴더나 파일만 지정해 검사합니다.
+   - **`추가 옵션`**: 사내 시스템명·본인 ID를 직접 추가하거나, **`추측성 메모 패턴까지 넓게 찾기 (오탐 포함)`**(`--wide-memo`)·테스트 코드 포함 여부를 켤 수 있습니다.
+4. 검사가 끝나면 **좌측 위험도별 카드 목록**(`긴급 · 즉시 조치` → `주의 · 우선 확인` → `점검 · 직접 검토` → `확인 · 참고 메모`)과 **우측 상세 패널**로 결과가 나뉩니다.
+   - 상단 탭(**`전체`**, **`문서 · 메모`**, **`환경 · 설정`**, **`암호화 파일`**), 검색(`/` 또는 `⌘K`, `Esc` 초기화), 방향키(`↑`/`↓`)로 빠르게 검토할 수 있습니다.
+   - **`ID/PW 동시 노출`** 파일은 최상단에 붉은 배지로 강조됩니다. 비밀번호를 먼저 변경한 뒤 **`파일 열기`**, **`폴더 열기`**, **`경로 복사`**로 직접 정리하세요.
+   - **Windows 스티커 메모**(`plum.sqlite-wal`)는 목록에 **`Windows 스티커 메모`**로 표시됩니다. 바이너리 DB 파일이므로 메모장으로 열지 않고 탐색기 위치 열기와 스티커 메모 앱 내 직접 삭제 안내를 제공합니다.
+   - 파일을 삭제한 뒤 브라우저 창으로 돌아오면 목록에서 자동으로 정리됩니다. 범위를 바꾸거나 다시 검사하려면 우측 상단 **`검사 설정`** / **`재검사`** 버튼을 누릅니다.
+5. 정리가 끝나면 우측 상단 붉은 **`종료`** 버튼을 눌러 메모리에 남은 점검 데이터를 비우고 마칩니다.
 
 ### macOS / Linux / WSL2 사용자
 
 ```bash
-# macOS (Apple Silicon 예시) — 다운로드 폴더 기준
+# macOS (Apple Silicon 예시 — 다운로드 폴더 기준)
 chmod +x ~/Downloads/local-secret-audit-macos-arm64
 xattr -d com.apple.quarantine ~/Downloads/local-secret-audit-macos-arm64 2>/dev/null || true
 ~/Downloads/local-secret-audit-macos-arm64
@@ -45,33 +53,58 @@ chmod +x ./local-secret-audit-linux-x86_64
 ./local-secret-audit-linux-x86_64
 ```
 
-### 오프라인 동작 직접 확인
+### 오프라인 동작·무결성(SHA-256) 직접 확인
 
-- **실행 파일 무결성(SHA-256) 및 안전성 확인**: 초기 화면 하단 **`외부 전송 0% · 파일 자동 삭제 없음 · 메모리 즉시 소거 · 오프라인 검증`** 문구를 누르면 macOS "정보 가져오기" 스타일 표(`MetadataList`)와 바이너리 자체가 계산한 64자리 실시간 **SHA-256 해시**를 바로 대조할 수 있습니다.
+- 초기 화면 하단 **`외부 전송 0% · 파일 자동 삭제 없음 · 메모리 즉시 소거 · 오프라인 검증`** 문구를 누르면 실행 파일 스스로 계산한 실시간 64자리 **SHA-256 해시**를 확인할 수 있습니다.
 - PowerShell 해시 대조: `Get-FileHash .\local-secret-audit.exe -Algorithm SHA256`
 
 ---
 
-## 3. 검사 범위와 오탐 줄이기
+## 3. 무엇을 어떻게 찾나요? (`v2.4.3`)
 
-- **로컬 드라이브와 문서·메모·메일·휴지통**: Windows에서는 Win32 `FindFirstFileExW` 병렬 디렉터리 탐색과 스레드 풀 팬아웃으로 연결된 로컬 고정 드라이브(`C:\`, `D:\`, `E:\` 등), Windows 11 메모장 임시 탭(`TabState/*.bin`), Windows 스티커 메모(`plum.sqlite`·`-wal`), OneNote(`.one`), IDE 미저장 백업(VS Code·Cursor·Windsurf·JetBrains), 이메일(`.eml`·`.msg`), Windows 휴지통(`$Recycle.Bin`의 `$R` 본문 + `$I` 원래 위치 해석), Notepad++ 백업을 탐색합니다(WSL 리눅스 바이너리는 리눅스 홈과 `/mnt/c`, `/mnt/d`를 함께 스캔하며 OS 시스템 폴더·클라우드 미동기화 자리표시자·브라우저 캐시는 건너뜁니다). `.txt`/`.md`/`.csv`/`.tsv`(UTF-8·UTF-16·한국 Windows CP949/EUC-KR 자동 해독), Office(`.xlsx`/`.docx`/`.pptx`/구형 BIFF8 `.xls`/`.doc`/`.ppt`), 한글(`.hwp`/`.hwpx`), PDF(비텍스트 이미지·폰트 스트림 건너뛰기 및 kerning·테이블 지원), 스트리밍 seek 기반 `.zip` 내부 파일까지 디스크에 쓰지 않고 메모리에서만 읽습니다.
-- **기본 탐지와 넓은 메모 탐지 (`--wide-memo`)**:
-  - **기본 모드**: 명시적 비밀번호·토큰·API 키, 같은 줄이나 인접 줄의 `ID`·`PW` 쌍(`id : ...` + `pw : ...` 및 `비번 : ...` 같은 짧은 비밀번호 포함), `ID/PW` 표 헤더, `.env`·자격증명·암호화 파일을 찾습니다. **비밀번호와 아이디(ID)가 함께 노출된 항목**은 **`6단계 우선순위`** 최상위(`Critical` · `ID/PW 동시 노출` · `노출 ID: ...` 배지 및 적색 경고 배너)로 끌어올려 먼저 조치할 수 있게 보여주며, ID 위치에 API 토큰·키가 잘못 들어간 경우에는 자동으로 마스킹합니다. 100% Pure Rust 6개 언어(JS/TS/Python·`.pyi`/Rust/Go/Bash) 단일 패스 구문·스코프 필터(`O(log N)` 이진 탐색)로 소스 코드 주석·타입 정의·변수 참조·테스트 함수 스코프를 걸러내고, 결정적 문맥·식별자 필터(`context_filter`)와 함수 호출 경계 가드로 자연어 식별자나 코드 표현식(`function(){`, `fb.control('')` 등) 오탐을 줄입니다. XML(`.config`)·JSON(스트리밍 `DeserializeSeed`)·TOML·YAML·INI 설정의 구조화 노드를 따라가며 `.NET PublicKeyToken` 같은 오탐은 자동 제외합니다.
-  - **넓은 메모 탐색 (`추가 옵션` 체크 또는 `--wide-memo`)**: 파일명이나 키워드 단서 없이 `hong.gildong / Pass2026!`처럼 적어 둔 메모나 단독 비밀번호 행까지 모두 훑어야 할 때 켭니다(5단계 휴리스틱 + 수동 확인 신호).
-- **환경변수·설정·자격증명·선언적 룰 팩**:
-  - `.env`, `.env.*`, `.env_*`, `.env-*`, `*.env`, `.envrc`의 접두어 변수(`POSTGRES_PASSWORD`, `JWT_SECRET`, `ENCRYPTION_KEY`, `ACCESS_TOKEN` 등), JSON 따옴표/camelCase 키(`"password": ...`, `"clientSecret": ...`, 8KB 초과 단일행 JSON 포함), 한 줄에 여러 시크릿이 들어간 경우(인접 시크릿까지 함께 마스킹)를 검사합니다.
-  - 주요 개발·클라우드·AI/CLI 설정(`.aws`, `.ssh`, `.kube`, `.docker`, `.npmrc` `_authToken`, `gh/hosts.yml`, `rclone.conf`, `mcp.json`, WireGuard `PrivateKey`, Google OAuth `GOCSPX-`, Notion `ntn_`/`secret_`, Linear `lin_api_`, Doppler/PlanetScale/Pulumi/Grafana/Vercel/Postman, Groq/Perplexity/xAI, `redis://:pw@host`, Xshell/WinSCP/FileZilla/DBeaver)을 포함하며, `--rules <custom.toml>`로 `keywords = []` 룰과 기본 룰 오버라이드를 포함한 커스텀 TOML 룰 팩을 적용할 수 있습니다.
-  - **AI CLI 로그인 세션 통합 분류**: Claude Code(`.claude/.credentials.json` OAuth `sk-ant-oat01-`/`sk-ant-ort01-`, `.claude/credentials.json`, `.claude.json`, `.claude/settings.json`), Codex(`.codex/auth.json`), Gemini CLI(`.gemini/oauth_creds.json`)를 단일 `secret.ai_cli_session_token`(`High` · **`환경 · 설정`** 탭)으로 모아 표시하고 로그아웃·토큰 갱신 안내를 제공합니다. 동시에 AI CLI 디렉터리 내 비인증 하위 폴더(세션 로그·브라우저 프로필·확장 캐시)는 건너뛰어 속도를 유지합니다.
-- **암호화 파일**: 비밀번호가 걸린 `.xlsx`/`.docx`/`.pptx`/`.xls`/`.doc`, `.hwp`/`.hwpx`, `.pdf`, `.zip`, `.7z`(대용량 푸터 탐색 포함), `.rar`, KeePass `.kdbx`, PGP/GPG(`.gpg` 공개키 링 제외), `.age`를 식별하며, `암호화 파일` 탭과 상세 인스펙터에서 오프라인 크래킹 위험 및 교체 후 삭제 안내를 제공합니다.
-- **속도와 오탐 제어 (`v2.4.2`)**:
-  - Pure-Rust 경량 아키텍처(빌드타임 gzip UI + `Pretendard` 오프라인 내장 + `opt-level = "s"` Fat LTO + `regex` Unicode 클래스 지원)로 단일 실행 파일 크기를 공식 릴리즈 기준 Windows `.exe` `3.81 MB`(`3,808,768 B`, `v2.3.0` 대비 `-68.6%`) · Linux `4.29 MB`(`4,294,920 B`, `-66.4%`) · macOS arm64 `3.75 MB`(`3,746,000 B`, `-68.9%`) · macOS x86_64 `3.90 MB`(`3,895,176 B`, `-68.4%`) 수준으로 유지합니다.
-  - 64-bit 규칙별 프리필터 비트마스크 + SIMD 바이트 `AhoCorasick` 행 단위 스킵, `Zeroizing` 재사용 버퍼, 스트리밍 JSON/YAML/XML 추출기, 6개 언어 Pure-Rust 렉서 기반 테스트 AST 필터, Windows UNC(`\\wsl.localhost\...`) 전용 32스레드·`chunk_size=4` 비동기 I/O 풀 + 홈 레벨 원격 IDE 서버(`bin`/`extensions`/`data`)·`.agents/skills`·`.svg` 사전 제외로 디코딩 전후의 병목을 제거합니다(`keywords = []` 커스텀 룰은 자동 우회).
-  - 실측 기준 Windows Native NTFS `C:\`+`D:\` 전수 스캔 **`1,610 ms`**(`v2.4.1` `2,778 ms` 대비 1.7배↑ · `v2.3.0` `8,529–10,132 ms` 대비 **5.3–6.3배↑**), Windows `.exe` → WSL UNC(`\\wsl.localhost\Ubuntu\home`) 스캔 **`7.7–8.6초`**(`v2.4.1` `37.9초` 대비 **4.4–4.9배↑**, WSL Linux 직접 실행 시 **`214 ms`** · 100% 동일 검출)를 달성했습니다.
-  - 게임명·벤더명 하드코딩 없이 범용 보안 원칙만으로 오탐·노이즈를 제어합니다: 제로카피 오프라인 RFC 7519 JWT 판별(24시간 이상 만료 `exp` · `alg:none` · `userinfo+jwt` 및 무클레임 JWS 데이터 블롭 제외, 단기 세션 JWT는 진단 로그에서만 제외하고 장기/무기한 JWT는 `.log`에서도 유지), CWE-532 진단 로그 정밀도(API 키·개인키·DB URI·비밀번호·camelCase `*Secret`·장기 토큰은 `.log`에서도 100% 유지하고 로컬 IPC `--remoting-auth-token` / 단기 24B 이하 세션 논스만 제외), RFC 3986 자격증명 없는 URI(`scheme://...`) 제외, `hashedPassword`·템플릿 `#` 주석 식별자 제외, Firebase 공개 Web API Key·`Dockerfile`·락파일·테스트 소스·한글 자리표시자·비인증 `*_pass` 키 제외를 적용합니다.
+- **문서 · 메모 · 앱 DB · 이메일 · 휴지통**
+  - 일반 텍스트·표(`.txt`, `.md`, `.csv`, `.tsv` — UTF-8·UTF-16·한국 Windows CP949/EUC-KR 자동 해독), Office(`.xlsx`, `.docx`, `.pptx` 및 구형 `.xls`, `.doc`, `.ppt`), 한글(`.hwp`, `.hwpx`), PDF, `.zip` 내부 파일, 이메일(`.eml`, `.msg`)을 디스크에 쓰지 않고 메모리에서만 읽습니다.
+  - **Windows 스티커 메모**(`plum.sqlite`·`-wal` 오버플로우 페이지 재조립, 최신 유효 WAL 프레임 선택, 삭제된 노트(`DeletedAt`) 제외, 키워드 없는 `<IP/호스트> → <계정 ID> → <비밀번호>` 인접 탐지)를 지원합니다.
+  - Windows 11 메모장 임시 탭(`TabState/*.bin`), OneNote(`.one`), IDE 미저장 백업(VS Code·Cursor·Windsurf·JetBrains), Notepad++ 백업, Windows 휴지통(`$Recycle.Bin`의 `$R` 본문 + `$I` 원래 경로 해석)까지 포함합니다.
+- **환경설정 · API 키 · 원격/DB 툴 · AI CLI 세션**
+  - `.env*`, `.envrc`, JSON·YAML·TOML·XML 설정 파일의 비밀번호·접두어 키(`POSTGRES_PASSWORD`, `JWT_SECRET`, `ACCESS_TOKEN`, `clientSecret` 등)와 한 줄 다중 시크릿을 검사합니다.
+  - SSH·AWS·Kubernetes·Docker·npm·Git·WireGuard·Google OAuth·Notion·Linear·Postman 및 원격·DB 툴(DBeaver·FileZilla·WinSCP·Xshell) 자격증명을 탐지합니다.
+  - Claude Code(`.claude/.credentials.json` 등), Codex(`.codex/auth.json`), Gemini CLI(`.gemini/oauth_creds.json`) 세션 토큰은 **`환경 · 설정`** 탭에 통합 분류해 로그아웃·토큰 갱신 안내를 제공합니다.
+  - 사내 전용 패턴이 필요하면 `--rules <custom.toml>`로 커스텀 TOML 룰 팩을 적용하거나 기본 룰을 재정의할 수 있습니다.
+- **암호화 파일**
+  - 비밀번호가 걸린 `.zip`, `.7z`, `.rar`, Office, `.hwp`/`.hwpx`, `.pdf`, KeePass `.kdbx`, PGP/GPG(`.gpg` 공개키 링 제외), `.age`를 헤더 검사로 식별합니다.
+  - 암호화 파일은 내부 확인이 불가능하고 유출 시 오프라인 크래킹 표적이 되므로, **`암호화 파일`** 탭과 상세 패널에서 계정 교체 후 삭제 기준을 함께 안내합니다.
+- **정확도 · 탐색기 연동 · 속도**
+  - **우선순위 정렬**: `ID/PW`가 함께 노출된 항목을 `긴급` 최상단으로 올리고, ID 자리에 토큰이 잘못 들어온 경우 자동 마스킹합니다.
+  - **오탐 제어**: 6개 언어(JS/TS/Python/Rust/Go/Bash) 구문·스코프 필터로 주석·타입·테스트 코드를 걸러내며, 벤더명·게임명 하드코딩 없이 만료된 단기 JWT, 진단 로그 노이즈, 자격증명 없는 URI, `Dockerfile`, 락파일, 자리표시자를 범용 보안 규칙으로 제외합니다.
+  - **탐색기 연동**: Windows 로컬 경로뿐 아니라 WSL UNC 경로(`\\wsl.localhost\...`·긴 경로 `\\?\UNC\...`)도 Win32 Shell COM(`SHOpenFolderAndSelectItems`)으로 정확히 선택해 엽니다.
+  - **빠른 스캔과 경량 바이너리**: Win32 `FindFirstFileExW` 병렬 순회, OS·빌드 폴더 가지치기, OneDrive 미동기화 파일·바이너리 사전 스킵, SIMD 바이트 프리필터로 로컬 고정 드라이브(`C:\`+`D:\`, 약 1만 개 대상 파일)를 **약 1.6–3.9초**에 끝냅니다. UI와 오프라인 `Pretendard` 폰트를 내장한 단일 실행 파일 크기는 **약 3.6–4.3 MB**입니다.
 
 ---
 
-## 4. CLI 사용법 및 재현 빌드
+## 4. 자주 묻는 질문
+
+### `gitleaks`가 있는데 이 도구가 따로 필요한가요?
+
+`gitleaks`는 Git 저장소와 소스코드 안의 API 키를 찾는 데 특화된 도구입니다. 임직원 PC의 로컬 파일을 정리하는 용도와는 다루는 범위가 다릅니다.
+
+| 구분 | `gitleaks` | `local-secret-audit` (본 도구) |
+| :--- | :--- | :--- |
+| **문서 · 앱 DB 검사** | Office, 한글(`.hwp`), PDF, ZIP, 스티커 메모(`plum.sqlite-wal`), 메모장 임시탭을 바이너리로 보고 건너뜀 | 외부 프로그램 없이 메모리 내에서 직접 파싱·검사 |
+| **암호화 파일 탐지** | 미지원 | 비밀번호가 걸린 압축·문서·금고 파일 헤더를 식별해 경고 |
+| **한글 · 개인 메모** | 소스코드 내 정형 키·고엔트로피 토큰 위주 | `CP949` 한글 인코딩, 계정표, `<IP> → <ID> → <PW>` 메모 및 `ID/PW` 동시 노출 우선 강조 |
+| **로컬 PC 운영 안전성** | 드라이브 전체 실행 시 OneDrive 자동 다운로드·시스템 폴더 병목 우려 | OneDrive 자리표시자 보호, OS 폴더 가지치기, 탐색기 즉시 열기, 오프라인 해시 검증 |
+| **과거 Git 커밋 히스토리** | **강점** (`.git/objects` 과거 커밋에 지워진 키 추적) | 현재 디스크의 파일과 `.git/config` 위주 점검 (`.git/objects` 제외) |
+
+개발 저장소의 과거 커밋 이력은 `gitleaks`로, 로컬 PC에 남아 있는 문서·메모·설정·암호화 파일 정리는 `local-secret-audit`으로 함께 점검하는 구성을 권장합니다.
+
+### 전체 검사가 몇 초 만에 끝나는데 제대로 검사하는 게 맞나요?
+
+맞습니다. `C:\`, `D:\` 고정 드라이브 전체를 대상으로 `Windows`·`Program Files`·`node_modules`·브라우저 캐시처럼 수십만 개의 무관한 시스템/빌드 폴더만 상위에서 건너뛰고, 문서·설정·`AppData` 주요 앱(스티커 메모·메모장·DB/원격 툴·AI CLI 자격증명)을 병렬 탐색합니다. 영상·설치파일·OneDrive 미동기화 파일은 파일을 열기 전에 메타데이터 단계에서 걸러내고, 일반 텍스트는 SIMD 바이트 프리필터로 빠르게 선별하기 때문에 실제 PC 기준 약 1만 개 대상 파일이 `1.6–3.9초` 만에 완료됩니다.
+
+---
+
+## 5. CLI 사용법 및 소스 빌드
 
 ```bash
 # 헤드리스 CLI 전체 검사 / WSL·개발 설정 검사 (+ 사내 키워드)
@@ -87,3 +120,5 @@ chmod +x ./local-secret-audit-linux-x86_64
 # Astryx UI 빌드·검증 + 단위/통합/보안감사 테스트 + Clippy + Linux/Windows 릴리스 빌드 + 심볼 감사
 ./scripts/build-release.sh
 ```
+
+- CLI 모드는 조치 대상 항목이 발견되면 종료 코드 **`2`**, 없으면 **`0`**, 실행·인자 오류 시 **`1`**을 반환합니다(CI·스크립트 연동용).

@@ -2,6 +2,7 @@ import { useRef } from "react";
 import { Badge } from "@astryxdesign/core/Badge";
 import { Banner } from "@astryxdesign/core/Banner";
 import { Button } from "@astryxdesign/core/Button";
+import { Card } from "@astryxdesign/core/Card";
 import { Center } from "@astryxdesign/core/Center";
 import { EmptyState } from "@astryxdesign/core/EmptyState";
 import { Heading } from "@astryxdesign/core/Heading";
@@ -23,15 +24,15 @@ import { TextInput } from "@astryxdesign/core/TextInput";
 import { Token } from "@astryxdesign/core/Token";
 import { useHotkeys } from "@astryxdesign/core/hooks";
 import {
-  CATEGORY_LABELS,
-  SEVERITY_LABELS,
   compactParentPath,
   computeTabCounts,
   formatCount,
+  formatDisplayFileName,
   formatTargetRootsSummary,
+  groupBySeveritySection,
   groupFindings,
   isResolvedFinding,
-  statusDotVariant,
+  severityStatusDotVariant,
   summarizeGroupReason,
 } from "@/format";
 import type { ResultsTab, ScanPreset, ScanSnapshot } from "@/types";
@@ -101,8 +102,12 @@ export function ResultsSection({
       .map((f) => f.path),
   ).size;
   const groups = groupFindings(snapshot.findings, tab, query);
+  const sections = groupBySeveritySection(groups);
+  const orderedGroups = sections.flatMap((section) => section.groups);
   const activeGroup =
-    groups.find((g) => g.path === selectedPath) ?? groups[0] ?? null;
+    orderedGroups.find((g) => g.path === selectedPath) ??
+    orderedGroups[0] ??
+    null;
 
   useHotkeys([
     {
@@ -124,20 +129,21 @@ export function ResultsSection({
       keys: "ArrowDown",
       isDisabled: isHotkeyDisabled,
       onPress: () => {
-        if (groups.length === 0) return;
-        const curIdx = groups.findIndex((g) => g.path === activeGroup?.path);
-        const nextIdx = curIdx >= 0 ? Math.min(curIdx + 1, groups.length - 1) : 0;
-        onSelectPath(groups[nextIdx].path);
+        if (orderedGroups.length === 0) return;
+        const curIdx = orderedGroups.findIndex((g) => g.path === activeGroup?.path);
+        const nextIdx =
+          curIdx >= 0 ? Math.min(curIdx + 1, orderedGroups.length - 1) : 0;
+        onSelectPath(orderedGroups[nextIdx].path);
       },
     },
     {
       keys: "ArrowUp",
       isDisabled: isHotkeyDisabled,
       onPress: () => {
-        if (groups.length === 0) return;
-        const curIdx = groups.findIndex((g) => g.path === activeGroup?.path);
+        if (orderedGroups.length === 0) return;
+        const curIdx = orderedGroups.findIndex((g) => g.path === activeGroup?.path);
         const prevIdx = curIdx > 0 ? curIdx - 1 : 0;
-        onSelectPath(groups[prevIdx].path);
+        onSelectPath(orderedGroups[prevIdx].path);
       },
     },
   ]);
@@ -190,8 +196,8 @@ export function ResultsSection({
               </VStack>
 
               <HStack gap={1.5} vAlign="center">
-                <Button variant="ghost" size="sm" label="범위 변경" onClick={onChangeScope} />
-                <Button variant="secondary" size="sm" label="다시 검사" onClick={onRescan} />
+                <Button variant="ghost" size="sm" label="검사 설정" onClick={onChangeScope} />
+                <Button variant="secondary" size="sm" label="재검사" onClick={onRescan} />
               </HStack>
             </HStack>
 
@@ -263,66 +269,104 @@ export function ResultsSection({
               padding={3}
               label="탐지된 파일 목록"
             >
-              <List edge="outset" hasDividers density="balanced">
-                {groups.map((group) => {
-                  const isSelected = activeGroup?.path === group.path;
-                  const primaryCat =
-                    CATEGORY_LABELS[group.items[0]?.category] ||
-                    group.items[0]?.category ||
-                    "";
-                  const statusLabel = group.removed
-                    ? "삭제됨"
-                    : SEVERITY_LABELS[group.maxSeverity];
-                  const rowDescription =
-                    group.hasPairedId && !group.removed
-                      ? `ID: ${group.pairedIds[0]}${
-                          group.pairedIds.length > 1
-                            ? ` 외 ${formatCount(group.pairedIds.length - 1)}`
-                            : ""
-                        } · ${compactParentPath(group.path)}`
-                      : `${compactParentPath(group.path)} · ${summarizeGroupReason(group)}`;
-
-                  return (
-                    <ListItem
-                      key={group.path}
-                      itemKey={group.path}
-                      isSelected={isSelected}
-                      align="first-line"
-                      onClick={() => onSelectPath(group.path)}
-                      startContent={
-                        <StatusDot variant={statusDotVariant(group)} label={statusLabel} />
-                      }
-                      label={
-                        <Text type="label" weight="semibold" maxLines={1}>
-                          {group.fileName}
-                        </Text>
-                      }
-                      description={
+              <VStack gap={4}>
+                {sections.map((section) => (
+                  <VStack key={section.severity} gap={1.5}>
+                    <HStack
+                      hAlign="between"
+                      vAlign="center"
+                      gap={2}
+                      paddingInline={1}
+                    >
+                      <StackItem size="fill">
+                        <HStack gap={1.5} vAlign="center">
+                          <StatusDot
+                            variant={severityStatusDotVariant(section.severity)}
+                            label={section.label}
+                          />
+                          <Text
+                            as="h3"
+                            type="supporting"
+                            weight="semibold"
+                            color="primary"
+                            maxLines={1}
+                          >
+                            {section.label}
+                          </Text>
+                          <Text type="supporting" color="secondary" maxLines={1}>
+                            {section.hint}
+                          </Text>
+                        </HStack>
+                      </StackItem>
+                      <StackItem size="static">
                         <Text
                           type="supporting"
-                          color={isSelected ? "primary" : "secondary"}
-                          maxLines={1}
+                          color="secondary"
+                          hasTabularNumbers
                         >
-                          {rowDescription}
+                          {formatCount(section.groups.length)}
                         </Text>
-                      }
-                      endContent={
-                        group.removed ? (
-                          <Token size="sm" color="green" label="삭제됨" />
-                        ) : group.hasPairedId ? (
-                          <Token size="sm" color="red" label="ID/PW" />
-                        ) : group.items.length > 1 ? (
-                          <Badge variant="neutral" label={formatCount(group.items.length)} />
-                        ) : (
-                          <Text type="supporting" color="secondary">
-                            {primaryCat}
-                          </Text>
-                        )
-                      }
-                    />
-                  );
-                })}
-              </List>
+                      </StackItem>
+                    </HStack>
+
+                    <Card padding={0}>
+                      <List
+                        edge="bleed"
+                        hasDividers={section.groups.length > 1}
+                        density="balanced"
+                      >
+                        {section.groups.map((group) => {
+                          const isSelected = activeGroup?.path === group.path;
+                          const rowDescription =
+                            group.hasPairedId && !group.removed
+                              ? `ID: ${group.pairedIds[0]}${
+                                  group.pairedIds.length > 1
+                                    ? ` 외 ${formatCount(group.pairedIds.length - 1)}`
+                                    : ""
+                                } · ${compactParentPath(group.path)}`
+                              : `${compactParentPath(group.path)} · ${summarizeGroupReason(group)}`;
+
+                          return (
+                            <ListItem
+                              key={group.path}
+                              itemKey={group.path}
+                              isSelected={isSelected}
+                              align="first-line"
+                              onClick={() => onSelectPath(group.path)}
+                              label={
+                                <Text type="label" weight="semibold" maxLines={1}>
+                                  {formatDisplayFileName(group.path, group.fileName)}
+                                </Text>
+                              }
+                              description={
+                                <Text
+                                  type="supporting"
+                                  color={isSelected ? "primary" : "secondary"}
+                                  maxLines={1}
+                                >
+                                  {rowDescription}
+                                </Text>
+                              }
+                              endContent={
+                                group.removed ? (
+                                  <Token size="sm" color="green" label="삭제됨" />
+                                ) : group.hasPairedId ? (
+                                  <Token size="sm" color="red" label="ID/PW" />
+                                ) : group.items.length > 1 ? (
+                                  <Badge
+                                    variant="neutral"
+                                    label={formatCount(group.items.length)}
+                                  />
+                                ) : undefined
+                              }
+                            />
+                          );
+                        })}
+                      </List>
+                    </Card>
+                  </VStack>
+                ))}
+              </VStack>
             </LayoutPanel>
             <ResizeHandle
               direction="horizontal"

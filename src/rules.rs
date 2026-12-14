@@ -816,6 +816,8 @@ impl RuleEngine {
             false
         };
 
+        let is_sticky_or_notepad_tab = section_label
+            .is_some_and(|s| s == "메모장 임시탭" || s.starts_with("Sticky Notes"));
         let allow_heuristic_layers = allow_wide_memo
             && !is_dotfile
             && !matches!(ext.as_str(), "log" | "xml" | "html" | "htm" | "json" | "jsonl")
@@ -823,12 +825,20 @@ impl RuleEngine {
             && !is_doc_path_md
             && (ext != "md" || file_size <= 8_192)
             && (section_label.is_none()
-                || section_label == Some("메모장 임시탭")
+                || is_personal_memo_app_section(section_label)
                 || section_label.is_some_and(|s| s.starts_with("ZIP(")));
+
+        // Dedicated personal memo apps (Sticky Notes, Notepad TabState) commonly record
+        // `<IP/Service> -> <ID> -> <Password>` without explicit `pw:` keys; scan anchored
+        // Layers A/B with strict strong-password thresholds in default mode as well.
+        let allow_anchored_memo_in_default =
+            !allow_heuristic_layers && is_sticky_or_notepad_tab && text.len() <= 16_384;
 
         let is_compact_memo_surface = ((file_size <= 16_384 && is_memo_candidate_ext(&ext))
             || (section_label.is_some() && text.len() <= 32_768))
-            && (allow_heuristic_layers || !custom_keywords.is_empty());
+            && (allow_heuristic_layers
+                || allow_anchored_memo_in_default
+                || !custom_keywords.is_empty());
 
         let allow_explicit_pair_scan = is_explicit_pair_document_ext(&ext, section_label)
             && !is_dotfile
@@ -1072,13 +1082,14 @@ impl RuleEngine {
                                 && file_size <= 65_536
                                 && text.len() <= 2_048
                                 && non_empty_count <= 20
-                                && is_in_priority_dir()));
+                                && (is_sticky_or_notepad_tab || is_in_priority_dir())));
                     self.scan_unlabeled_memo_layers(
                         lines,
                         section_label,
                         &matched_lines,
                         custom_keywords,
-                        allow_heuristic_layers,
+                        allow_heuristic_layers || allow_anchored_memo_in_default,
+                        !allow_heuristic_layers && allow_anchored_memo_in_default,
                         allow_standalone,
                         &mut findings,
                     );
@@ -1263,13 +1274,14 @@ impl RuleEngine {
                             && file_size <= 65_536
                             && text.len() <= 2_048
                             && non_empty_count <= 20
-                            && is_in_priority_dir()));
+                            && (is_sticky_or_notepad_tab || is_in_priority_dir())));
                 self.scan_unlabeled_memo_layers(
                     &lines,
                     section_label,
                     &matched_lines,
                     custom_keywords,
-                    allow_heuristic_layers,
+                    allow_heuristic_layers || allow_anchored_memo_in_default,
+                    !allow_heuristic_layers && allow_anchored_memo_in_default,
                     allow_standalone,
                     &mut findings,
                 );
@@ -2805,6 +2817,7 @@ impl RuleEngine {
         matched_lines: &[bool],
         custom_keywords: &[String],
         allow_heuristic_layers: bool,
+        require_strong_default: bool,
         allow_standalone: bool,
         out: &mut Vec<RawFinding>,
     ) {
@@ -2839,8 +2852,13 @@ impl RuleEngine {
                 if let Some(matched_kw) = custom_keywords
                     .iter()
                     .find(|kw| !kw.is_empty() && line_lower.contains(kw.as_str()))
-                    && let Some((ci, start, end)) =
-                        self.find_best_anchored_password(lines, idx, Some(matched_kw), false)
+                    && let Some((ci, start, end)) = self.find_best_anchored_password(
+                        lines,
+                        idx,
+                        &consumed,
+                        Some(matched_kw),
+                        false,
+                    )
                 {
                     consumed[idx] = true;
                     consumed[ci] = true;
@@ -2879,8 +2897,13 @@ impl RuleEngine {
             let is_url_anchor = !has_builtin_anchor
                 && (line.contains("https://") || line.contains("http://"));
             if (has_builtin_anchor || is_url_anchor)
-                && let Some((ci, start, end)) =
-                    self.find_best_anchored_password(lines, idx, None, is_url_anchor)
+                && let Some((ci, start, end)) = self.find_best_anchored_password(
+                    lines,
+                    idx,
+                    &consumed,
+                    None,
+                    is_url_anchor || require_strong_default,
+                )
             {
                 consumed[idx] = true;
                 consumed[ci] = true;
@@ -2949,6 +2972,7 @@ impl RuleEngine {
         &self,
         lines: &[&str],
         anchor_idx: usize,
+        consumed: &[bool],
         exclude_keyword: Option<&str>,
         require_strong: bool,
     ) -> Option<(usize, usize, usize)> {
@@ -2962,6 +2986,9 @@ impl RuleEngine {
 
         let mut best: Option<(u8, usize, usize, usize)> = None;
         for ci in candidate_indices {
+            if consumed.get(ci).copied().unwrap_or(false) {
+                continue;
+            }
             let line = lines[ci];
             let ctrim = line.trim();
             if ctrim.starts_with('#')
@@ -3332,6 +3359,25 @@ impl RuleEngine {
                 return Some(clean);
             }
         }
+        // Check intermediate bare single-token ID/account line (`<IP/Host>` -> `<Account ID>` -> `<Password>`)
+        if anchor_idx < pw_idx {
+            for mid_line in lines.iter().take(pw_idx).skip(anchor_idx + 1) {
+                let mid = mid_line.trim();
+                if mid.is_empty() {
+                    continue;
+                }
+                if !mid.contains(char::is_whitespace)
+                    && !mid.contains("://")
+                    && !self.memo_ipv4.is_match(mid)
+                    && is_valid_id_column_cell(mid)
+                    && !is_dummy_id_pw_pair(mid, pw_val)
+                    && self.score_memo_password_candidate(mid, true).is_none()
+                    && let Some(clean) = sanitize_paired_id(mid)
+                {
+                    return Some(clean);
+                }
+            }
+        }
         None
     }
 
@@ -3474,12 +3520,15 @@ impl RuleEngine {
         let entropy = shannon_entropy(tok);
 
         if require_strong {
-            let ok = (has_alpha && has_digit && has_pw_special && entropy >= 2.4)
-                || (has_lower
-                    && has_upper
-                    && (digit_count >= 2 || (upper_count >= 2 && has_digit))
-                    && entropy >= 2.8)
-                || (has_lower && has_upper && has_strong_pw_special && entropy >= 2.8);
+            let is_upper_hyphen_code =
+                has_upper && !has_lower && has_digit && !has_strong_pw_special && tok.contains('-');
+            let ok = !is_upper_hyphen_code
+                && ((has_alpha && has_digit && has_pw_special && entropy >= 2.4)
+                    || (has_lower
+                        && has_upper
+                        && (digit_count >= 2 || (upper_count >= 2 && has_digit))
+                        && entropy >= 2.8)
+                    || (has_lower && has_upper && has_strong_pw_special && entropy >= 2.8));
             if !ok {
                 return None;
             }
@@ -3492,8 +3541,9 @@ impl RuleEngine {
         }
 
         let bonus = u8::from(has_lower && has_upper);
+        let strong_special_bonus = u8::from(has_strong_pw_special) * 4;
         let len_bonus = u8::from(char_len >= 8);
-        Some(class_count * 10 + bonus * 3 + len_bonus)
+        Some(class_count * 10 + bonus * 3 + strong_special_bonus + len_bonus)
     }
 
     fn is_non_password_artifact(&self, tok: &str) -> bool {
@@ -4026,6 +4076,16 @@ fn is_document_or_memo_ext(ext: &str, section_label: Option<&str>) -> bool {
                 | "odt"
                 | "ods"
         )
+}
+
+fn is_personal_memo_app_section(section_label: Option<&str>) -> bool {
+    section_label.is_some_and(|s| {
+        s == "메모장 임시탭"
+            || s.starts_with("Sticky Notes")
+            || s.starts_with("SQLite 메모")
+            || s.starts_with("OneNote")
+            || s == "IDE 미저장 백업"
+    })
 }
 
 fn is_explicit_pair_document_ext(ext: &str, section_label: Option<&str>) -> bool {
@@ -6232,6 +6292,21 @@ mod tests {
         let benign = "550e8400-e29b-41d4-a716-446655440000\nv2.4.1-beta.1\n2026-12-13T12:00:00Z\nreport_2026.pdf\nhttps://example.com/a/b\n";
         let res_fp = engine.scan_text(Path::new("/tmp/memo.txt"), None, benign, 160, true, &[]);
         assert!(res_fp.is_empty(), "expected 0 false positives, got {res_fp:?}");
+
+        // Dedicated personal memo app (`Sticky Notes(WAL)`) in default mode:
+        // must catch `<IP> -> <Host/Account ID> -> <Password>` and promote to Critical with paired ID,
+        // while keeping ordinary personal notes clean.
+        let sticky_login = "FTP서버\n호스트 /사용자명/비번/포트\n10.20.30.40\nOPS-BIG-01\nops_big01_999_pwd!\n22\n";
+        let sticky_path = Path::new(r"C:\Users\User\AppData\Local\Packages\Microsoft.MicrosoftStickyNotes_8wekyb3d8bbwe\LocalState\plum.sqlite-wal");
+        let sticky_hits = engine.scan_text(sticky_path, Some("Sticky Notes(WAL) #1"), sticky_login, 96, false, &[]);
+        assert_eq!(sticky_hits.len(), 1, "expected 1 Sticky Notes hit, got {sticky_hits:#?}");
+        assert_eq!(sticky_hits[0].severity, Severity::Critical);
+        assert_eq!(sticky_hits[0].paired_id.as_deref(), Some("OPS-BIG-01"));
+        assert!(!sticky_hits[0].masked_match.contains("ops_big01_999_pwd!"));
+
+        let benign_sticky = "1. 데이터 학습\n2. 시각화 보드 만들기\n3. 버스 정류장 노선\n";
+        let benign_sticky_hits = engine.scan_text(sticky_path, Some("Sticky Notes(WAL) #2"), benign_sticky, 80, false, &[]);
+        assert!(benign_sticky_hits.is_empty(), "benign sticky note must have 0 FP, got {benign_sticky_hits:#?}");
     }
 
     #[test]

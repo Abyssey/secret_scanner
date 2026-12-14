@@ -64,9 +64,13 @@
 - **ELF / PE32+ 기계어 심볼 감사 (`v2.5.0`)**: 로컬 빌드 Linux ELF(`4,452,360 B`, `nm -D`) 및 Windows PE32+(`4,123,648 B`, `objdump -p`) 모두 아웃바운드 `connect`·`WSAConnect`·`sendto`·DNS(`getaddrinfo`)·파일삭제(`DeleteFileW`/`RemoveDirectoryW`/`unlink`)·DPAPI(`CryptUnprotectData`) 심볼 **0건**
 - **실측 PC 스캔 검증 (`v2.5.0`)**:
   - **Windows `.exe` `전체 검사` (Native NTFS `C:\`+`D:\`)**: `9,974개` 대상 파일(스킵 `231개`) **`3,669 ms`**(`3.67초`) 완료 — 총 `21개` 파일(`49건`), `Windows 스티커 메모`(`plum.sqlite-wal`) **5건**, 동일 시크릿 중복 클러스터 **7개 그룹**(예: `google-ads.yaml` 2곳 + `전달상품.zip`·`전달상품_250714.zip` 백업 4파일 공통 OAuth 시크릿) 오탐 없이 정상 식별
-- **로컬 빌드 SHA-256 (`dist/SHA256SUMS.txt`, 공식 GitHub Releases `v2.5.0` 체크섬 동기화 예정)**:
+- **공식 GitHub Releases `v2.5.0` 바이너리 크기 · SHA-256 ([`SHA256SUMS.txt`](https://github.com/Abyssey/secret_scanner/releases/download/v2.5.0/SHA256SUMS.txt))**:
+  - Windows (`local-secret-audit.exe` / `local-secret-audit-windows-x86_64.exe`): `3,922,432 B` (`3.74 MiB`) · Linux (`local-secret-audit-linux-x86_64`): `4,427,136 B` (`4.22 MiB`) · macOS Apple Silicon (`arm64`): `3,845,312 B` (`3.67 MiB`) · macOS Intel (`x86_64`): `4,014,272 B` (`3.83 MiB`)
 
 ```text
-45ee82d892c9e2d27d5026a9b2a01fce771f52250a2c571e5f603353db1a2af8  local-secret-audit
-6d504984c220936f2ae0d5f6c4e4c2f58d55de6dd5ad04a2984bf6252b8931be  local-secret-audit.exe
+ce3b13a66cab97372fef9b8f1fd8cc16a85b3c1614768439a811bbe44c77ad61  local-secret-audit.exe
+ce3b13a66cab97372fef9b8f1fd8cc16a85b3c1614768439a811bbe44c77ad61  local-secret-audit-windows-x86_64.exe
+6c355546998d9c0a713e3d7165647cb95a2bab42c2fd1502311a25da2d5bdcf3  local-secret-audit-macos-arm64
+fa68167996196c7cf0e7e9a365e0e6e814b823045867e9dc1c52a11e755949ed  local-secret-audit-macos-x86_64
+66ddf6021069056ca756b57c776e09072cbe0cbe69f6716b113406d5e3381b88  local-secret-audit-linux-x86_64
 ```

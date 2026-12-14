@@ -15,11 +15,13 @@ use zeroize::Zeroizing;
 const SQLITE_HEADER_MAGIC: &[u8; 16] = b"SQLite format 3\0";
 const WAL_MAGIC_LE: u32 = 0x377F_0682;
 const WAL_MAGIC_BE: u32 = 0x377F_0683;
+const INTERIOR_INDEX_PAGE_TYPE: u8 = 0x02;
+const LEAF_INDEX_PAGE_TYPE: u8 = 0x0A;
 const LEAF_TABLE_PAGE_TYPE: u8 = 0x0D;
-const MAX_EXTRACTED_BYTES: usize = 2 * 1024 * 1024;
+const MAX_EXTRACTED_BYTES: usize = 4 * 1024 * 1024;
 const MAX_RECORD_COLUMNS: usize = 64;
-const MAX_OVERFLOW_HOPS: usize = 64;
-const MAX_OVERFLOW_PAYLOAD_BYTES: usize = 256 * 1024;
+const MAX_OVERFLOW_HOPS: usize = 512;
+const MAX_OVERFLOW_PAYLOAD_BYTES: usize = 2 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SqliteTextEncoding {
@@ -154,6 +156,63 @@ fn collect_latest_wal_pages(wal_bytes: &[u8]) -> Option<(usize, BTreeMap<u32, &[
     Some((page_size, latest_pages))
 }
 
+fn collect_freelist_pages<'a>(
+    get_page: &dyn Fn(u32) -> Option<&'a [u8]>,
+    header_bytes: &[u8],
+    max_pages: usize,
+) -> HashSet<u32> {
+    let mut free = HashSet::new();
+    if header_bytes.len() < 40 {
+        return free;
+    }
+    let mut trunk_pg = u32::from_be_bytes([
+        header_bytes[32],
+        header_bytes[33],
+        header_bytes[34],
+        header_bytes[35],
+    ]);
+    let expected_free = u32::from_be_bytes([
+        header_bytes[36],
+        header_bytes[37],
+        header_bytes[38],
+        header_bytes[39],
+    ]) as usize;
+    if trunk_pg == 0 || expected_free == 0 {
+        return free;
+    }
+    let cap = expected_free.min(max_pages).min(65_536);
+    let mut hops = 0usize;
+    while trunk_pg > 0 && hops < 1024 && free.len() < cap && free.insert(trunk_pg) {
+        let Some(page) = get_page(trunk_pg) else {
+            break;
+        };
+        if page.len() < 8 {
+            break;
+        }
+        let next_trunk = u32::from_be_bytes([page[0], page[1], page[2], page[3]]);
+        let leaf_count = u32::from_be_bytes([page[4], page[5], page[6], page[7]]) as usize;
+        let max_slots = (page.len() - 8) / 4;
+        for i in 0..leaf_count.min(max_slots) {
+            if free.len() >= cap {
+                break;
+            }
+            let off = 8 + i * 4;
+            let leaf_pg = u32::from_be_bytes([
+                page[off],
+                page[off + 1],
+                page[off + 2],
+                page[off + 3],
+            ]);
+            if leaf_pg > 0 {
+                free.insert(leaf_pg);
+            }
+        }
+        trunk_pg = next_trunk;
+        hops += 1;
+    }
+    free
+}
+
 pub fn extract_sqlite_bytes_with_companion(
     bytes: &[u8],
     companion_bytes: Option<&[u8]>,
@@ -183,21 +242,23 @@ pub fn extract_sqlite_bytes_with_companion(
         };
 
         let page_count = bytes.len() / page_size;
+        let freelist = collect_freelist_pages(&get_page, bytes, page_count);
         for page_idx in 0..page_count {
             if total_bytes >= MAX_EXTRACTED_BYTES {
                 break;
             }
             let pg_no = (page_idx + 1) as u32;
-            if wal_overlay
-                .as_ref()
-                .is_some_and(|wal_pages| wal_pages.contains_key(&pg_no))
+            if freelist.contains(&pg_no)
+                || wal_overlay
+                    .as_ref()
+                    .is_some_and(|wal_pages| wal_pages.contains_key(&pg_no))
             {
                 continue;
             }
             let start = page_idx * page_size;
             let page = &bytes[start..start + page_size];
             let hdr_off = if page_idx == 0 { 100 } else { 0 };
-            parse_leaf_table_page(
+            parse_btree_payload_page(
                 &get_page,
                 page,
                 hdr_off,
@@ -245,16 +306,31 @@ pub fn extract_sqlite_bytes_with_companion(
             db.get(start..end)
         };
 
+        let freelist = if let Some(pg1) = latest_pages
+            .get(&1)
+            .copied()
+            .filter(|p| p.starts_with(SQLITE_HEADER_MAGIC))
+            .or(base_db)
+        {
+            let max_pgs = latest_pages.len() + base_db.map(|d| d.len() / page_size).unwrap_or(0);
+            collect_freelist_pages(&get_page, pg1, max_pgs)
+        } else {
+            HashSet::new()
+        };
+
         for (&pg_no, &page) in &latest_pages {
             if total_bytes >= MAX_EXTRACTED_BYTES {
                 break;
+            }
+            if freelist.contains(&pg_no) {
+                continue;
             }
             let hdr_off = if pg_no == 1 && page.starts_with(SQLITE_HEADER_MAGIC) {
                 100
             } else {
                 0
             };
-            parse_leaf_table_page(
+            parse_btree_payload_page(
                 &get_page,
                 page,
                 hdr_off,
@@ -270,8 +346,15 @@ pub fn extract_sqlite_bytes_with_companion(
     out
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BtreePayloadKind {
+    LeafTable,
+    LeafIndex,
+    InteriorIndex,
+}
+
 #[allow(clippy::too_many_arguments)]
-fn parse_leaf_table_page<'a>(
+fn parse_btree_payload_page<'a>(
     get_page: &dyn Fn(u32) -> Option<&'a [u8]>,
     page: &[u8],
     hdr_off: usize,
@@ -281,11 +364,20 @@ fn parse_leaf_table_page<'a>(
     out: &mut Vec<String>,
     total_bytes: &mut usize,
 ) {
-    if hdr_off + 8 > page.len() || page[hdr_off] != LEAF_TABLE_PAGE_TYPE {
+    if hdr_off + 8 > page.len() {
+        return;
+    }
+    let (kind, page_hdr_len) = match page[hdr_off] {
+        LEAF_TABLE_PAGE_TYPE => (BtreePayloadKind::LeafTable, 8usize),
+        LEAF_INDEX_PAGE_TYPE => (BtreePayloadKind::LeafIndex, 8usize),
+        INTERIOR_INDEX_PAGE_TYPE => (BtreePayloadKind::InteriorIndex, 12usize),
+        _ => return,
+    };
+    if hdr_off + page_hdr_len > page.len() {
         return;
     }
     let cell_count = u16::from_be_bytes([page[hdr_off + 3], page[hdr_off + 4]]) as usize;
-    let ptr_arr = hdr_off + 8;
+    let ptr_arr = hdr_off + page_hdr_len;
     let Some(ptr_end) = ptr_arr.checked_add(cell_count.saturating_mul(2)) else {
         return;
     };
@@ -298,11 +390,12 @@ fn parse_leaf_table_page<'a>(
             break;
         }
         let cell_off = u16::from_be_bytes([page[ptr_arr + i * 2], page[ptr_arr + i * 2 + 1]]) as usize;
-        if cell_off < hdr_off + 8 || cell_off >= page.len() {
+        if cell_off < ptr_arr || cell_off >= page.len() {
             continue;
         }
         extract_cell_text(
             get_page,
+            kind,
             &page[cell_off..],
             usable_size,
             enc,
@@ -316,6 +409,7 @@ fn parse_leaf_table_page<'a>(
 #[allow(clippy::too_many_arguments)]
 fn extract_cell_text<'a>(
     get_page: &dyn Fn(u32) -> Option<&'a [u8]>,
+    kind: BtreePayloadKind,
     cell: &[u8],
     usable_size: usize,
     enc: SqliteTextEncoding,
@@ -323,20 +417,39 @@ fn extract_cell_text<'a>(
     out: &mut Vec<String>,
     total_bytes: &mut usize,
 ) {
-    let mut pos = 0usize;
+    let mut pos = match kind {
+        BtreePayloadKind::InteriorIndex => {
+            if cell.len() < 4 {
+                return;
+            }
+            4usize
+        }
+        BtreePayloadKind::LeafTable | BtreePayloadKind::LeafIndex => 0usize,
+    };
     let Some((payload_len_u64, next)) = read_sqlite_varint(cell, pos) else {
         return;
     };
     pos = next;
-    let Some((_rowid, rec_start)) = read_sqlite_varint(cell, pos) else {
-        return;
+    let rec_start = match kind {
+        BtreePayloadKind::LeafTable => {
+            let Some((_rowid, next_after_rowid)) = read_sqlite_varint(cell, pos) else {
+                return;
+            };
+            next_after_rowid
+        }
+        BtreePayloadKind::LeafIndex | BtreePayloadKind::InteriorIndex => pos,
     };
     if rec_start >= cell.len() {
         return;
     }
 
     let target_len = (payload_len_u64 as usize).min(MAX_OVERFLOW_PAYLOAD_BYTES);
-    let x_max_local = usable_size.saturating_sub(35) as u64;
+    let x_max_local = match kind {
+        BtreePayloadKind::LeafTable => usable_size.saturating_sub(35) as u64,
+        BtreePayloadKind::LeafIndex | BtreePayloadKind::InteriorIndex => {
+            (((usable_size.saturating_sub(12)) * 64 / 255).saturating_sub(23)) as u64
+        }
+    };
     let assembled_buf: Option<Zeroizing<Vec<u8>>> = if payload_len_u64 > x_max_local && usable_size > 35
     {
         let u_sub_4 = usable_size.saturating_sub(4).max(1) as u64;
@@ -384,7 +497,10 @@ fn extract_cell_text<'a>(
 
     let record: &[u8] = match &assembled_buf {
         Some(buf) => buf.as_slice(),
-        None => &cell[rec_start..],
+        None => {
+            let rec_end = rec_start.saturating_add(target_len).min(cell.len());
+            &cell[rec_start..rec_end]
+        }
     };
 
     let Some((hdr_size_u64, mut hdr_pos)) = read_sqlite_varint(record, 0) else {
@@ -458,8 +574,8 @@ fn extract_cell_text<'a>(
         return;
     }
 
-    let mut row_lines = Vec::new();
-    let mut row_seen: HashSet<String> = HashSet::new();
+    let mut extracted_blocks: Vec<String> = Vec::new();
+    let mut raw_fallback_cols: Vec<&str> = Vec::new();
     for (_, txt_opt) in &decoded_cols {
         let Some(txt) = txt_opt.as_deref() else {
             continue;
@@ -467,12 +583,32 @@ fn extract_cell_text<'a>(
         match extract_structured_note_text(txt) {
             StructuredNoteOutcome::Deleted => return,
             StructuredNoteOutcome::Extracted(unwrapped) => {
-                push_cleaned_sqlite_lines_dedup(&unwrapped, &mut row_seen, &mut row_lines);
+                if !unwrapped.trim().is_empty() {
+                    extracted_blocks.push(unwrapped);
+                }
             }
             StructuredNoteOutcome::RawFallback => {
-                push_cleaned_sqlite_lines_dedup(txt, &mut row_seen, &mut row_lines);
+                raw_fallback_cols.push(txt);
             }
         }
+    }
+    if !extracted_blocks.is_empty() {
+        for block in extracted_blocks {
+            if *total_bytes >= MAX_EXTRACTED_BYTES {
+                break;
+            }
+            if seen.insert(block.clone()) {
+                *total_bytes += block.len() + 1;
+                out.push(block);
+            }
+        }
+        return;
+    }
+
+    let mut row_lines = Vec::new();
+    let mut row_seen: HashSet<String> = HashSet::new();
+    for txt in raw_fallback_cols {
+        push_cleaned_sqlite_lines_dedup(txt, &mut row_seen, &mut row_lines);
     }
     push_note_block(row_lines, seen, out, total_bytes);
 }
@@ -488,10 +624,25 @@ fn extract_structured_note_text(raw: &str) -> StructuredNoteOutcome {
     if trimmed.is_empty() || trimmed.len() > MAX_OVERFLOW_PAYLOAD_BYTES {
         return StructuredNoteOutcome::RawFallback;
     }
-    if (trimmed.starts_with('{') && trimmed.ends_with('}'))
-        || (trimmed.starts_with('[') && trimmed.ends_with(']'))
-    {
-        return extract_note_text_from_json(trimmed, 0);
+    if trimmed.starts_with('{') || trimmed.starts_with('[') || trimmed.starts_with('"') {
+        let outcome = extract_note_text_from_json(trimmed, 0);
+        if !matches!(outcome, StructuredNoteOutcome::RawFallback) {
+            return outcome;
+        }
+        // If `notes.value` was a JSON-encoded string containing HTML or plain text (not JSON object),
+        // unwrap the string quotes so HTML / multi-line notes still decode cleanly.
+        if trimmed.starts_with('"')
+            && trimmed.ends_with('"')
+            && let Ok(unquoted) = serde_json::from_str::<String>(trimmed)
+        {
+            let inner = unquoted.trim();
+            if looks_like_html(inner) {
+                let plain = strip_html_to_lines(inner);
+                if !plain.trim().is_empty() {
+                    return StructuredNoteOutcome::Extracted(plain);
+                }
+            }
+        }
     }
     if looks_like_html(trimmed) {
         let plain = strip_html_to_lines(trimmed);
@@ -502,15 +653,94 @@ fn extract_structured_note_text(raw: &str) -> StructuredNoteOutcome {
     StructuredNoteOutcome::RawFallback
 }
 
+fn unwrap_json_string_layers(mut val: Value, max_depth: u8) -> Option<Value> {
+    for _ in 0..max_depth {
+        match val {
+            Value::Object(_) | Value::Array(_) => return Some(val),
+            Value::String(inner) => {
+                let t = inner.trim().trim_end_matches('\0');
+                if t.is_empty() {
+                    return None;
+                }
+                if let Ok(next) = serde_json::from_str::<Value>(t) {
+                    val = next;
+                } else if t.contains("\"\"") {
+                    let stripped = if t.len() >= 2 && t.starts_with('"') && t.ends_with('"') {
+                        &t[1..t.len() - 1]
+                    } else {
+                        t
+                    };
+                    let unescaped = stripped.replace("\"\"", "\"");
+                    val = serde_json::from_str::<Value>(unescaped.trim()).ok()?;
+                } else {
+                    return None;
+                }
+            }
+            _ => return None,
+        }
+    }
+    matches!(val, Value::Object(_) | Value::Array(_)).then_some(val)
+}
+
+fn parse_note_json_value(raw: &str) -> Option<Value> {
+    let trimmed = raw.trim().trim_end_matches('\0');
+    if trimmed.is_empty() || trimmed.len() > MAX_OVERFLOW_PAYLOAD_BYTES {
+        return None;
+    }
+
+    // 1. Standard JSON object/array or JSON-string-encoded JSON (`"{\"document\":...}"`)
+    if let Ok(val) = serde_json::from_str::<Value>(trimmed)
+        && let Some(unwrapped) = unwrap_json_string_layers(val, 4)
+    {
+        return Some(unwrapped);
+    }
+
+    // 2. Doubled double-quote encoding (`"{""document"":...}"` or `{""document"":...}`)
+    if trimmed.contains("\"\"") {
+        let stripped = if trimmed.len() >= 2 && trimmed.starts_with('"') && trimmed.ends_with('"') {
+            &trimmed[1..trimmed.len() - 1]
+        } else {
+            trimmed
+        };
+        let unescaped = stripped.replace("\"\"", "\"");
+        if let Ok(val) = serde_json::from_str::<Value>(unescaped.trim())
+            && let Some(unwrapped) = unwrap_json_string_layers(val, 4)
+        {
+            return Some(unwrapped);
+        }
+    }
+
+    // 3. Backslash-escaped JSON without wrapping quotes (`{\"document\":...}`)
+    if (trimmed.starts_with(r#"{\""#) && trimmed.ends_with('}'))
+        || (trimmed.starts_with(r#"[\""#) && trimmed.ends_with(']'))
+    {
+        let mut quoted = String::with_capacity(trimmed.len() + 2);
+        quoted.push('"');
+        quoted.push_str(trimmed);
+        quoted.push('"');
+        if let Ok(unescaped) = serde_json::from_str::<String>(&quoted)
+            && let Ok(val) = serde_json::from_str::<Value>(unescaped.trim())
+            && let Some(unwrapped) = unwrap_json_string_layers(val, 4)
+        {
+            return Some(unwrapped);
+        }
+    }
+
+    None
+}
+
 fn extract_note_text_from_json(trimmed: &str, depth: u8) -> StructuredNoteOutcome {
     if depth > 2 {
         return StructuredNoteOutcome::RawFallback;
     }
-    let Ok(val) = serde_json::from_str::<Value>(trimmed) else {
+    let Some(val) = parse_note_json_value(trimmed) else {
         return StructuredNoteOutcome::RawFallback;
     };
     if is_json_note_deleted(&val) {
         return StructuredNoteOutcome::Deleted;
+    }
+    if let Some(sdk_lines) = extract_notes_sdk_document_lines(&val) {
+        return StructuredNoteOutcome::Extracted(sdk_lines.join("\n"));
     }
     if !is_json_note_document_shape(&val) {
         return StructuredNoteOutcome::RawFallback;
@@ -525,6 +755,194 @@ fn extract_note_text_from_json(trimmed: &str, depth: u8) -> StructuredNoteOutcom
     }
 }
 
+fn find_json_field_ci<'a>(map: &'a serde_json::Map<String, Value>, target: &str) -> Option<&'a Value> {
+    map.get(target)
+        .or_else(|| map.iter().find(|(k, _)| k.eq_ignore_ascii_case(target)).map(|(_, v)| v))
+}
+
+fn push_raw_user_note_lines(text: &str, out: &mut Vec<String>) {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    let normalized = if looks_like_html(trimmed) {
+        strip_html_to_lines(trimmed)
+    } else {
+        trimmed.replace("\r\n", "\n")
+    };
+    for line in normalized.lines() {
+        let l = line.trim();
+        if !l.is_empty() {
+            out.push(l.to_string());
+        }
+    }
+}
+
+fn collect_notes_sdk_block_lines(block: &Value, depth: u8, out: &mut Vec<String>) {
+    if depth > 8 {
+        return;
+    }
+    match block {
+        Value::String(s) => {
+            if let Some(nested) = parse_note_json_value(s) {
+                collect_notes_sdk_block_lines(&nested, depth + 1, out);
+            } else {
+                push_raw_user_note_lines(s, out);
+            }
+        }
+        Value::Array(arr) => {
+            if let Some(inline_joined) = try_join_inline_text_runs(arr) {
+                push_raw_user_note_lines(&inline_joined, out);
+            } else {
+                for item in arr {
+                    collect_notes_sdk_block_lines(item, depth + 1, out);
+                }
+            }
+        }
+        Value::Object(map) => {
+            if let Some(content_val) = find_json_field_ci(map, "content") {
+                match content_val {
+                    Value::Object(content_map) => {
+                        if let Some(Value::String(text)) = find_json_field_ci(content_map, "text") {
+                            push_raw_user_note_lines(text, out);
+                            return;
+                        }
+                        if let Some(Value::String(html)) = find_json_field_ci(content_map, "bodyHtml")
+                            .or_else(|| find_json_field_ci(content_map, "html"))
+                            .or_else(|| find_json_field_ci(content_map, "plainText"))
+                        {
+                            push_raw_user_note_lines(html, out);
+                            return;
+                        }
+                        collect_notes_sdk_block_lines(content_val, depth + 1, out);
+                        return;
+                    }
+                    Value::Array(arr) => {
+                        if let Some(inline_joined) = try_join_inline_text_runs(arr) {
+                            push_raw_user_note_lines(&inline_joined, out);
+                        } else {
+                            for item in arr {
+                                collect_notes_sdk_block_lines(item, depth + 1, out);
+                            }
+                        }
+                        return;
+                    }
+                    Value::String(s) => {
+                        if let Some(nested) = parse_note_json_value(s) {
+                            collect_notes_sdk_block_lines(&nested, depth + 1, out);
+                        } else {
+                            push_raw_user_note_lines(s, out);
+                        }
+                        return;
+                    }
+                    _ => {}
+                }
+            }
+            if let Some(Value::String(text)) = find_json_field_ci(map, "text") {
+                push_raw_user_note_lines(text, out);
+                return;
+            }
+            for key in ["blocks", "paragraphs", "children", "items", "nodes", "runs", "inlines"] {
+                if let Some(child) = find_json_field_ci(map, key) {
+                    collect_notes_sdk_block_lines(child, depth + 1, out);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Dedicated extractor for Microsoft Notes SDK (`notes.sdk_*.db`) `notes.value` JSON payloads:
+/// extracts `document.content[*].content.text` (and compatible block/inline layouts) joined
+/// with `\n` in exact document order, preserving repeated lines such as shared `id : ...` rows.
+fn extract_notes_sdk_document_lines(root: &Value) -> Option<Vec<String>> {
+    let Value::Object(map) = root else {
+        return None;
+    };
+
+    // Unwrap nested `value` envelope if present (e.g. `{"value": "{\"document\":...}"}`)
+    if let Some(val_field) = find_json_field_ci(map, "value") {
+        match val_field {
+            Value::Object(_) => {
+                if let Some(lines) = extract_notes_sdk_document_lines(val_field) {
+                    return Some(lines);
+                }
+            }
+            Value::String(s) => {
+                if let Some(parsed) = parse_note_json_value(s)
+                    && let Some(lines) = extract_notes_sdk_document_lines(&parsed)
+                {
+                    return Some(lines);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let doc_holder: Option<Value> = match find_json_field_ci(map, "document") {
+        Some(Value::String(s)) => parse_note_json_value(s),
+        _ => None,
+    };
+    let doc_val: &Value = if let Some(ref parsed) = doc_holder {
+        parsed
+    } else if let Some(d @ Value::Object(_)) = find_json_field_ci(map, "document") {
+        d
+    } else if let Some(Value::Array(_)) = find_json_field_ci(map, "content") {
+        root
+    } else {
+        return None;
+    };
+
+    let Value::Object(doc_map) = doc_val else {
+        return None;
+    };
+
+    let mut lines: Vec<String> = Vec::new();
+    if let Some(Value::String(title)) = find_json_field_ci(map, "title") {
+        push_raw_user_note_lines(title, &mut lines);
+    }
+
+    let blocks_val = find_json_field_ci(doc_map, "content")
+        .or_else(|| find_json_field_ci(doc_map, "blocks"))
+        .or_else(|| find_json_field_ci(doc_map, "paragraphs"));
+    if let Some(blocks) = blocks_val {
+        let mut body_lines: Vec<String> = Vec::new();
+        collect_notes_sdk_block_lines(blocks, 0, &mut body_lines);
+        if !body_lines.is_empty() {
+            if !lines.is_empty() && body_lines.first() == lines.first() {
+                lines = body_lines;
+            } else {
+                lines.extend(body_lines);
+            }
+            return Some(lines);
+        }
+    }
+
+    None
+}
+
+fn is_nonzero_deleted_timestamp(v: &Value) -> bool {
+    match v {
+        Value::Null => false,
+        Value::Bool(b) => *b,
+        Value::Number(n) => n.as_i64().is_none_or(|x| x > 0),
+        Value::String(s) => {
+            let t = s.trim();
+            !(t.is_empty()
+                || t == "0"
+                || t == "-1"
+                || t.eq_ignore_ascii_case("null")
+                || t.eq_ignore_ascii_case("none")
+                || t.eq_ignore_ascii_case("false")
+                || t.starts_with("0001-01-01")
+                || t.starts_with("1601-01-01")
+                || t.starts_with("1970-01-01T00:00:00")
+                || t.starts_with("1970-01-01 00:00:00"))
+        }
+        _ => false,
+    }
+}
+
 fn is_json_note_deleted(val: &Value) -> bool {
     let Value::Object(map) = val else {
         return false;
@@ -536,14 +954,10 @@ fn is_json_note_deleted(val: &Value) -> bool {
         {
             return true;
         }
-        if matches!(kl.as_str(), "deletedat" | "deleted_at") {
-            match v {
-                Value::Null => {}
-                Value::Bool(b) if !*b => {}
-                Value::Number(n) if n.as_i64() == Some(0) => {}
-                Value::String(s) if s.trim().is_empty() || s.trim() == "0" => {}
-                _ => return true,
-            }
+        if matches!(kl.as_str(), "deletedat" | "deleted_at" | "deleteddatetime")
+            && is_nonzero_deleted_timestamp(v)
+        {
+            return true;
         }
     }
     false
@@ -1171,17 +1585,18 @@ fn decode_sqlite_text_col(slice: &[u8], enc: SqliteTextEncoding) -> Option<Strin
             Some(cow.into_owned())
         }
         SqliteTextEncoding::Utf8 => {
-            let pairs = slice.as_chunks::<2>().0;
-            let non_empty_pairs = pairs.iter().filter(|c| c[0] != 0 || c[1] != 0).count();
-            let utf16le_pairs = pairs.iter().filter(|c| c[0] != 0 && c[1] == 0).count();
-            let ascii_pair_start =
-                slice.len() >= 2 && slice[0].is_ascii_graphic() && slice[1].is_ascii_graphic();
-            if !ascii_pair_start
-                && non_empty_pairs >= 4
-                && utf16le_pairs * 4 >= non_empty_pairs * 3
-            {
-                let (cow, _, _) = UTF_16LE.decode(slice);
-                return Some(cow.into_owned());
+            if slice.len().is_multiple_of(2) && slice.len() >= 8 && slice.contains(&0) {
+                let pairs = slice.as_chunks::<2>().0;
+                let non_empty_pairs = pairs.iter().filter(|c| c[0] != 0 || c[1] != 0).count();
+                let utf16le_pairs = pairs.iter().filter(|c| c[0] != 0 && c[1] == 0).count();
+                let ascii_pair_start = slice[0].is_ascii_graphic() && slice[1].is_ascii_graphic();
+                if !ascii_pair_start
+                    && non_empty_pairs >= 4
+                    && utf16le_pairs * 2 >= non_empty_pairs
+                {
+                    let (cow, _, _) = UTF_16LE.decode(slice);
+                    return Some(cow.into_owned());
+                }
             }
             std::str::from_utf8(slice).ok().map(str::to_string)
         }
@@ -1685,5 +2100,130 @@ mod tests {
         assert_eq!(wal_sections[0].0, "Sticky Notes(WAL)");
         assert!(wal_sections[0].1.contains("98.10.200.232:67\nWAL-BASE-01\nWalOverflow!99"));
         assert!(wal_sections[0].1.contains(&pad), "cross-file WAL->base DB overflow must reassemble");
+    }
+
+    #[test]
+    fn decodes_double_quoted_notes_value_document_content_text_without_rowid_and_freelist() {
+        let page_size = 4096usize;
+        let build_record_cols = |cols: &[&[u8]]| -> Vec<u8> {
+            let mut hdr_types = Vec::new();
+            let mut body = Vec::new();
+            for data in cols {
+                let stype = 13u64 + (data.len() as u64) * 2;
+                hdr_types.extend_from_slice(&encode_varint(stype));
+                body.extend_from_slice(data);
+            }
+            let mut hdr_len_bytes = encode_varint((hdr_types.len() + 1) as u64);
+            let total_hdr = hdr_len_bytes.len() + hdr_types.len();
+            hdr_len_bytes = encode_varint(total_hdr as u64);
+            let mut rec = Vec::new();
+            rec.extend_from_slice(&hdr_len_bytes);
+            rec.extend_from_slice(&hdr_types);
+            rec.extend_from_slice(&body);
+            rec
+        };
+
+        // 1) JSON-string double-encoded `notes.value` (`"{\"document\":{\"content\":[{\"content\":{\"text\":...}}]}}"`)
+        //    with two accounts sharing the exact same `id : shared_admin` line + .NET default `deletedAt`.
+        let inner_json = r#"{
+            "id": "note-live-01",
+            "deletedAt": "0001-01-01T00:00:00Z",
+            "document": {
+                "type": "document",
+                "content": [
+                    { "type": "paragraph", "content": { "text": "개발서버" } },
+                    { "type": "paragraph", "content": { "text": "id : shared_admin" } },
+                    { "type": "paragraph", "content": { "text": "pw : DevPass!2026" } },
+                    { "type": "paragraph", "content": { "text": "운영서버" } },
+                    { "type": "paragraph", "content": { "text": "id : shared_admin" } },
+                    { "type": "paragraph", "content": { "text": "pw : ProdPass!2026" } }
+                ]
+            }
+        }"#;
+        let double_encoded_value = serde_json::to_string(inner_json).unwrap();
+        assert!(double_encoded_value.starts_with('"') && double_encoded_value.ends_with('"'));
+
+        // 2) Doubled double-quote (`""`) escaped `notes.value` stored in a WITHOUT ROWID (`0x0A`) page
+        let doubled_quote_value = r#""{""document"":{""content"":[{""content"":{""text"":""98.10.200.232:67""}},{""content"":{""text"":""DQ-USER-01""}},{""content"":{""text"":""DqPass_741!""}}]}}""#;
+
+        // 3) Real deleted note on page 1 must be skipped
+        let deleted_value = serde_json::to_string(
+            r#"{"deletedAt":"2026-12-10T10:00:00Z","document":{"content":[{"content":{"text":"pw : MustSkipDeleted!1"}}]}}"#,
+        )
+        .unwrap();
+
+        let rec1 = build_record_cols(&[b"notes/key_01", double_encoded_value.as_bytes()]);
+        let rec_del = build_record_cols(&[b"notes/key_del", deleted_value.as_bytes()]);
+
+        // Page 1 (`0x0D` Leaf Table) with freelist trunk pointing to page 3 (must be skipped!)
+        let mut page1 = vec![0u8; page_size];
+        page1[..16].copy_from_slice(SQLITE_HEADER_MAGIC);
+        page1[16..18].copy_from_slice(&(page_size as u16).to_be_bytes());
+        page1[32..36].copy_from_slice(&3u32.to_be_bytes()); // first freelist trunk = page 3
+        page1[36..40].copy_from_slice(&2u32.to_be_bytes()); // 2 freelist pages (page 3 trunk + page 4 leaf)
+        page1[56..60].copy_from_slice(&1u32.to_be_bytes()); // UTF-8
+        page1[100] = LEAF_TABLE_PAGE_TYPE;
+        page1[103..105].copy_from_slice(&2u16.to_be_bytes());
+
+        let mut cursor = page_size;
+        let mut ptrs = Vec::new();
+        for (rowid, rec) in [(1u8, &rec1), (2u8, &rec_del)] {
+            let mut cell = encode_varint(rec.len() as u64);
+            cell.push(rowid);
+            cell.extend_from_slice(rec);
+            cursor -= cell.len();
+            page1[cursor..cursor + cell.len()].copy_from_slice(&cell);
+            ptrs.push(cursor as u16);
+        }
+        for (idx, ptr) in ptrs.iter().enumerate() {
+            page1[108 + idx * 2..110 + idx * 2].copy_from_slice(&ptr.to_be_bytes());
+        }
+
+        // Page 2 (`0x0A` Leaf Index — WITHOUT ROWID table cell has NO rowid varint!)
+        let rec2 = build_record_cols(&[b"notes/key_wr", doubled_quote_value.as_bytes()]);
+        let mut page2 = vec![0u8; page_size];
+        page2[0] = LEAF_INDEX_PAGE_TYPE;
+        page2[3..5].copy_from_slice(&1u16.to_be_bytes());
+        let mut idx_cell = encode_varint(rec2.len() as u64);
+        idx_cell.extend_from_slice(&rec2);
+        let idx_off = page_size - idx_cell.len();
+        page2[idx_off..idx_off + idx_cell.len()].copy_from_slice(&idx_cell);
+        page2[8..10].copy_from_slice(&(idx_off as u16).to_be_bytes());
+
+        // Page 3 (Freelist trunk pointing to page 4 as a free leaf)
+        let mut page3 = vec![0u8; page_size];
+        page3[4..8].copy_from_slice(&1u32.to_be_bytes()); // 1 leaf page
+        page3[8..12].copy_from_slice(&4u32.to_be_bytes()); // page 4 is free
+
+        // Page 4 (Stale freed page still containing an old `0x0D` note — must NOT resurrect!)
+        let page4 = build_single_leaf_page_with_text(page_size, 0, "pw : FreedPageGhost!99");
+
+        let mut db = Vec::new();
+        db.extend_from_slice(&page1);
+        db.extend_from_slice(&page2);
+        db.extend_from_slice(&page3);
+        db.extend_from_slice(&page4);
+
+        let db_path = Path::new(r"C:\Users\User\AppData\Local\Microsoft\OneNote\16.0\cache\notes.sdk_real.db");
+        let sections = extract_sqlite_text_sections(db_path, &db);
+        assert_eq!(sections.len(), 2, "expected 2 live notes, got {sections:#?}");
+
+        let all = sections.iter().map(|(_, t)| t.as_str()).collect::<Vec<_>>().join("\n===\n");
+        // Verify exact newline-joined document.content[*].content.text AND both repeated `id : shared_admin` lines!
+        assert!(
+            all.contains("개발서버\nid : shared_admin\npw : DevPass!2026\n운영서버\nid : shared_admin\npw : ProdPass!2026"),
+            "double-encoded JSON note must preserve exact document.content[*].content.text order and repeated IDs: {all}"
+        );
+        assert!(
+            !all.contains("notes/key_01"),
+            "DB row key metadata must not pollute extracted structured note text: {all}"
+        );
+        // Verify WITHOUT ROWID (`0x0A`) + doubled-quote `""` decoding!
+        assert!(
+            all.contains("98.10.200.232:67\nDQ-USER-01\nDqPass_741!"),
+            "WITHOUT ROWID doubled-quote note must decode cleanly: {all}"
+        );
+        assert!(!all.contains("MustSkipDeleted!1"), "real deletedAt note must be skipped");
+        assert!(!all.contains("FreedPageGhost!99"), "freelist page must not resurrect deleted rows");
     }
 }

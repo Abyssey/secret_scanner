@@ -663,7 +663,7 @@ pub fn should_skip_dir(path: &Path) -> bool {
     let mut is_extensions_dir = false;
     let mut is_ide_server_runtime_subdir = false;
     with_ascii_lower(name, |lower| {
-        if lower == "cache" {
+        if lower == "cache" || lower == "caches" {
             is_cache_dir = true;
             return;
         }
@@ -731,7 +731,6 @@ pub fn should_skip_dir(path: &Path) -> bool {
                 | "dist"
                 | "out"
                 | ".cache"
-                | "caches"
                 | "code cache"
                 | "gpucache"
                 | "dawnwebgpucache"
@@ -967,7 +966,10 @@ pub fn should_skip_dir(path: &Path) -> bool {
         if top == "microsoft"
             && let Some(sub) = parts.next()
         {
-            if matches!(sub, "onenote" | "stickynotes" | "sticky notes" | "notes") {
+            if matches!(
+                sub,
+                "onenote" | "stickynotes" | "sticky notes" | "notes" | "notessdk"
+            ) {
                 // Keep OneNote and Sticky Notes local stores (including `notes.sdk_*.db`).
             } else if sub == "office" {
                 if let Some(sub2) = parts.next() {

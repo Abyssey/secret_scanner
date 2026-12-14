@@ -3216,6 +3216,14 @@ fn scans_new_sticky_notes_notes_sdk_db_wal_and_legacy_snt_end_to_end() {
     let db_path = onenote_cache.join("notes.sdk_9f8e7d6c.db");
     fs::write(&db_path, &db_bytes).unwrap();
 
+    // Real Microsoft Notes SDK `notes.value` double-encoded JSON string with `document.content[*].content.text`
+    let double_encoded_value = serde_json::to_string(
+        r#"{"deletedAt":"0001-01-01T00:00:00Z","document":{"content":[{"type":"paragraph","content":{"text":"사내 운영 DB"}},{"type":"paragraph","content":{"text":"id : notes_sdk_admin"}},{"type":"paragraph","content":{"text":"pw : SdkDoubleQuote!2026"}}]}}"#,
+    )
+    .unwrap();
+    let dq_db_path = onenote_cache.join("notes.sdk_double_quote.db");
+    fs::write(&dq_db_path, build_single_note_page(100, &double_encoded_value)).unwrap();
+
     // Companion `notes.sdk_9f8e7d6c.db-wal` holding an HTML note on page 2
     let html_note = "<p>id : wal_sdk_user</p><p>pw : <b>WalSdk&amp;Pass!2026</b></p>";
     let wal_page2 = build_single_note_page(0, html_note);
@@ -3285,6 +3293,20 @@ fn scans_new_sticky_notes_notes_sdk_db_wal_and_legacy_snt_end_to_end() {
     assert_eq!(db_hits.len(), 1, "expected 1 JSON notes.sdk DB hit, got {:#?}", snap.findings);
     assert_eq!(db_hits[0].severity, Severity::Critical);
     assert_eq!(db_hits[0].paired_id.as_deref(), Some("NEW-SDK-01"));
+
+    let dq_hits: Vec<_> = snap
+        .findings
+        .iter()
+        .filter(|f| f.file_name == "notes.sdk_double_quote.db")
+        .collect();
+    assert_eq!(
+        dq_hits.len(),
+        1,
+        "expected 1 double-encoded notes.value hit with document.content[*].content.text, got {:#?}",
+        snap.findings
+    );
+    assert_eq!(dq_hits[0].severity, Severity::Critical);
+    assert_eq!(dq_hits[0].paired_id.as_deref(), Some("notes_sdk_admin"));
 
     let wal_hits: Vec<_> = snap
         .findings

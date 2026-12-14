@@ -60,11 +60,11 @@ chmod +x ./local-secret-audit-linux-x86_64
 
 ---
 
-## 3. 무엇을 어떻게 찾나요? (`v2.4.4`)
+## 3. 무엇을 어떻게 찾나요? (`v2.4.5`)
 
 - **문서 · 메모 · 앱 DB · 이메일 · 휴지통**
   - 일반 텍스트·표(`.txt`, `.md`, `.csv`, `.tsv` — UTF-8·UTF-16·한국 Windows CP949/EUC-KR 자동 해독), Office(`.xlsx`, `.docx`, `.pptx` 및 구형 `.xls`, `.doc`, `.ppt`), 한글(`.hwp`, `.hwpx`), PDF, `.zip` 내부 파일, 이메일(`.eml`, `.msg`)을 디스크에 쓰지 않고 메모리에서만 읽습니다.
-  - **Windows 스티커 메모 3세대 전체 지원**: 신버전 OneNote/Notes SDK(`notes.sdk_*.db`·`.db-wal`의 JSON 리치텍스트 블록·HTML 본문·gzip/zlib/UTF-8/UTF-16/바이너리 BLOB·DB↔WAL 교차 오버플로우·WAL 우선 덮어쓰기 및 소프트 삭제 노트 제외), 기존 UWP(`plum.sqlite`·`-wal`), 구형 Windows(`StickyNotes.snt` OLE2/RTF 스트림)를 모두 메모리에서 직접 파싱하고 키워드 없는 `<IP/호스트> → <계정 ID> → <비밀번호>` 인접 탐지를 적용합니다. (단일 `.db`/`.sqlite` 파일 지정 시 동반 `-wal`도 자동 포함)
+  - **Windows 스티커 메모 3세대 전체 지원**: 신버전 OneNote/Notes SDK(`notes.sdk_*.db`·`.db-wal`의 `notes.value` 이중따옴표 JSON 인코딩 해제 → `document.content[*].content.text` 줄바꿈 복원, HTML·압축 BLOB, `WITHOUT ROWID`(`0x0A`/`0x02`) B-tree·DB↔WAL 교차 오버플로우·freelist 삭제 페이지 제외·최대 `64 MiB`), 기존 UWP(`plum.sqlite`·`-wal`), 구형 Windows(`StickyNotes.snt` OLE2/RTF 스트림)를 모두 메모리에서 직접 파싱하고 기존 `ID/PW`·`<IP/호스트> → <계정 ID> → <비밀번호>` 규칙을 적용합니다. (단일 `.db`/`.sqlite` 파일 지정 시 동반 `-wal`도 자동 포함)
   - Windows 11 메모장 임시 탭(`TabState/*.bin`), OneNote(`.one`), IDE 미저장 백업(VS Code·Cursor·Windsurf·JetBrains), Notepad++ 백업, Windows 휴지통(`$Recycle.Bin`의 `$R` 본문 + `$I` 원래 경로 해석)까지 포함합니다.
 - **환경설정 · API 키 · 원격/DB 툴 · AI CLI 세션**
   - `.env*`, `.envrc`, JSON·YAML·TOML·XML 설정 파일의 비밀번호·접두어 키(`POSTGRES_PASSWORD`, `JWT_SECRET`, `ACCESS_TOKEN`, `clientSecret` 등)와 한 줄 다중 시크릿을 검사합니다.

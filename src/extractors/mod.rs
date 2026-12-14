@@ -180,13 +180,13 @@ fn read_companion_sqlite_bytes(path: &Path) -> Option<Zeroizing<Vec<u8>>> {
     };
 
     let meta = std::fs::metadata(&companion_path).ok()?;
-    if !meta.is_file() || meta.len() < 32 || meta.len() > MAX_SQLITE_FILE_BYTES {
+    let max_read = MAX_SQLITE_FILE_BYTES * 4;
+    if !meta.is_file() || meta.len() < 32 || meta.len() > max_read {
         return None;
     }
     let mut comp_file = File::open(&companion_path).ok()?;
     let mut comp_buf = Zeroizing::new(Vec::with_capacity(meta.len() as usize));
-    if read_bounded_into_scratch(&mut comp_file, &mut comp_buf, MAX_SQLITE_FILE_BYTES as usize)
-        .is_ok()
+    if read_bounded_into_scratch(&mut comp_file, &mut comp_buf, max_read as usize).is_ok()
         && !comp_buf.is_empty()
     {
         Some(comp_buf)
@@ -437,10 +437,11 @@ fn scan_opened_file(
     // 3. Target SQLite Note DB / WAL (`plum.sqlite*`, `notes.sdk_*.db*`, `NoteStore.sqlite*`)
     if is_note_sqlite {
         let companion = read_companion_sqlite_bytes(path);
+        let max_sqlite_read = MAX_SQLITE_FILE_BYTES * 4;
         with_scratch_read(|bytes| {
-            let cap = size_bytes.min(MAX_SQLITE_FILE_BYTES) as usize;
+            let cap = size_bytes.min(max_sqlite_read) as usize;
             bytes.reserve(cap);
-            let _ = read_bounded_into_scratch(&mut file, bytes, MAX_SQLITE_FILE_BYTES as usize);
+            let _ = read_bounded_into_scratch(&mut file, bytes, max_sqlite_read as usize);
             if sqlite_strings::is_sqlite_header(bytes) || sqlite_strings::is_wal_header(bytes) {
                 for (label, section_text) in sqlite_strings::extract_sqlite_text_sections_with_companion(
                     logical_path,

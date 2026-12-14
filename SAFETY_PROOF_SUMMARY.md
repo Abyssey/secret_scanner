@@ -57,6 +57,7 @@
 ## 5. 최신 검증 및 바이너리 요약 (`v2.4.4`)
 
 - **바이너리 경량화 & 100% Pure Rust (`v2.3.0 → v2.4.4`)**:
+  - **공식 GitHub Releases (CI)**: Windows `.exe` `12,148,224 B → 3,872,768 B` (`3.69 MiB`, **-68.1%**), Linux `12,792,360 B → 4,368,000 B` (`4.17 MiB`, **-65.9%**), macOS arm64 `12,062,000 B → 3,795,680 B` (`3.62 MiB`, **-68.5%**), macOS x86_64 `12,320,440 B → 3,956,816 B` (`3.77 MiB`, **-67.9%**)
   - **로컬 WSL2 크로스 빌드 (`dist/`)**: Linux ELF `12,787,392 B → 4,393,656 B` (`4.19 MiB`, **-65.6%**), Windows MinGW `.exe` `12,464,128 B → 4,070,912 B` (`3.88 MiB`, **-67.3%**, `opt-level = "s"`, Fat LTO, `regex` Unicode 지원, 빌드타임 gzip UI + `Pretendard` 바이너리 임베딩)
 - **자동화 테스트 (`cargo test --all-targets`)**: 총 **98개 테스트 통과** (단위 57 + 통합 37 + 보안감사 4, 실패 0건 — 신버전 Windows 스티커 메모/OneNote Notes SDK `notes.sdk_*.db`·`.db-wal` JSON 리치텍스트·HTML·압축 BLOB·DB↔WAL 교차 오버플로우·WAL 덮어쓰기 스킵·소프트 삭제 제외, 기존 `plum.sqlite*`, 구형 `StickyNotes.snt` OLE2/RTF, Office `OTele`·캐시 가지치기, 제로카피 RFC 7519 JWT, CWE-532 진단 로그, RFC 3986 URI, WSL UNC 폴더 열기 안전성 포함) + **`npx astryx doctor --built .`** (`28 pass, 0 warn, 0 fail`) + **`impeccable detect --json --changed`** (`[]`)
 - **정적 린트 (`cargo clippy --all-targets -- -D warnings`)**: 경고 **0건**
@@ -65,11 +66,14 @@
 - **실측 스캔 검증 (`v2.4.4`)**:
   - **Windows `.exe` `전체 검사` (Native NTFS `C:\`+`D:\`)**: `9,974개` 대상 파일(스킵 `231개`) **`3,903 ms`**(`3.90초`) 완료 — 총 `21개` 파일(`49건`), `Windows 스티커 메모`(`plum.sqlite-wal`) 실제 계정·비밀번호 **5건**(중복 `0건`, 일반 메모·Office `*_Rules.xml`/`OTele` 오탐 `0건`) 정상 검출
   - **Windows `.exe` → WSL UNC (`\\wsl.localhost\Ubuntu\home`)**: **`7,668–8,565 ms`** (`v2.4.1` `37,936 ms` 대비 **4.4–4.9배 가속**, WSL2 Linux 직접 실행 시 **`214 ms`** · 100% 동일 검출)
-- **로컬 빌드 SHA-256 (`dist/SHA256SUMS.txt`, 공식 GitHub Releases `v2.4.4` 체크섬 동기화 예정)**:
+- **공식 배포 SHA-256 ([GitHub Releases `v2.4.4`](https://github.com/Abyssey/secret_scanner/releases/tag/v2.4.4) · [`SHA256SUMS.txt`](https://github.com/Abyssey/secret_scanner/releases/latest/download/SHA256SUMS.txt), Windows `.exe` `3,872,768` B · Linux `4,368,000` B · macOS arm64 `3,795,680` B · macOS x86_64 `3,956,816` B)**:
 
 ```text
-757313eba1406457f5670baac07d405da1a8e06fe3d1557794f60f732f7e6c58  local-secret-audit
-1e0d2a141ad88d4e49d2fec5c703b8428f843dc78dc9ea730b0705e4bc7a9558  local-secret-audit.exe
+d336fd9a30d24303d93a9e16a4b9968de7d2615b400b510b881dc444e7c7bdc4  local-secret-audit.exe
+d336fd9a30d24303d93a9e16a4b9968de7d2615b400b510b881dc444e7c7bdc4  local-secret-audit-windows-x86_64.exe
+5cb8ab0acdf9e66b1416524c743fe9e194eebe98365d6850ca371e749440dc8a  local-secret-audit-macos-arm64
+1b33eb9ce48f23b8d3d69cb7e20cd5b11dab9a704dd2bcc587324d0323a464fd  local-secret-audit-macos-x86_64
+3f18d393737b16fdd3885e7fc4113c2e64239f547184e26b856bb14beef2e66f  local-secret-audit-linux-x86_64
 ```
 
-*(참고: `v2.4.0` Linux ELF 10회 연속 스캔 `/home/abyss/projects` 스트레스 검증에서는 `VmRSS 9,480 kB → 28,892–30,972 kB`, `VmHWM 30,972 kB`, 열려 있는 FD `4`개 고정을 확인했습니다.)*
+*(참고: WSL2 로컬 `./scripts/build-release.sh` 크로스 컴파일 `dist/` 산출물 해시는 환경 차이로 `local-secret-audit` `757313eba1406457f5670baac07d405da1a8e06fe3d1557794f60f732f7e6c58`, `local-secret-audit.exe` `1e0d2a141ad88d4e49d2fec5c703b8428f843dc78dc9ea730b0705e4bc7a9558`이며, `v2.4.0` Linux ELF 10회 연속 스캔 `/home/abyss/projects` 스트레스 검증에서는 `VmRSS 9,480 kB → 28,892–30,972 kB`, `VmHWM 30,972 kB`, 열려 있는 FD `4`개 고정을 확인했습니다.)*

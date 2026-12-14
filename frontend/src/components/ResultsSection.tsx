@@ -240,8 +240,8 @@ export function ResultsSection({
       height="fill"
       padding={0}
       header={
-        <LayoutHeader hasDivider padding={3} paddingBlockEnd={0}>
-          <VStack gap={2}>
+        <LayoutHeader hasDivider padding={3} paddingBlockEnd={2}>
+          <VStack gap={3}>
             {snapshot.error_message ? (
               <Banner
                 status="error"
@@ -289,7 +289,7 @@ export function ResultsSection({
               </HStack>
             </HStack>
 
-            <HStack hAlign="between" vAlign="end" gap={3} wrap="wrap">
+            <HStack hAlign="between" vAlign="center" gap={3} wrap="wrap">
               <TabList
                 value={tab}
                 onChange={(val) => onTabChange(val as ResultsTab)}

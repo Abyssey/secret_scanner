@@ -54,23 +54,19 @@
 
 ---
 
-## 5. 최신 검증 및 바이너리 요약 (`v2.5.0`)
+## 5. 최신 검증 및 바이너리 요약 (`v2.5.1`)
 
-- **바이너리 경량화 & 100% Pure Rust (`v2.3.0 → v2.5.0`)**:
-  - **로컬 WSL2 크로스 빌드 (`dist/`)**: Linux ELF `12,787,392 B → 4,452,360 B` (`4.25 MiB`, **-65.2%**), Windows MinGW `.exe` `12,464,128 B → 4,123,648 B` (`3.93 MiB`, **-66.9%**, `opt-level = "s"`, Fat LTO, `regex` Unicode 지원, 빌드타임 gzip UI + `Pretendard` 바이너리 임베딩)
+- **바이너리 경량화 & 100% Pure Rust (`v2.3.0 → v2.5.1`)**:
+  - **로컬 WSL2 크로스 빌드 (`dist/`)**: Linux ELF `12,787,392 B → 4,452,376 B` (`4.25 MiB`, **-65.2%**), Windows MinGW `.exe` `12,464,128 B → 4,123,648 B` (`3.93 MiB`, **-66.9%**, `opt-level = "s"`, Fat LTO, `regex` Unicode 지원, 빌드타임 gzip UI + `Pretendard` 바이너리 임베딩)
 - **자동화 테스트 (`cargo test --all-targets`)**: 총 **102개 테스트 통과** (단위 59 + 통합 39 + 보안감사 4, 실패 0건 — `Zeroizing` 일회용 256-bit 솔트 `salted_u64` 중복 시크릿 그룹핑 + 스캔 종료 즉시 0 소거, 파일·문서·`notes.sdk_*.db-wal` 인플레이스 비밀번호 편집 재검사, `notes.sdk_*.db` 이중따옴표 JSON·`WITHOUT ROWID`·freelist, `clear_secrets` 힙 해제, `recheck_removed` TOCTOU 방지 포함) + **`npx astryx doctor --built .`** (`28 pass, 0 warn, 0 fail`) + **`impeccable detect --json --changed`** (`[]`)
 - **정적 린트 (`cargo clippy --all-targets -- -D warnings`)**: 경고 **0건**
-- **UI/UX · 실시간 재검사 · 무정보 완료 요약 (`v2.5.0`)**: 헤드리스 Chromium CDP 라이브 검증에서 `동일 시크릿 중복 위치` 클릭 이동(`memo.txt → .env`), 인플레이스 편집 + 삭제 후 창 복귀 시 자동 정리(`3개 정리됨` + `확인할 파일 0개`), 완료 화면 및 `점검 요약 복사`(경로·파일명·계정 정보 **0건**) 확인 — JSX 순수성 `ZERO_VIOLATIONS`, 콘솔 오류 `0건`, HTTP 오류 `0건`, 외부 요청 `0건`, 가로 오버플로 `false` (라이트/다크 모두 통과; `scanner-ping-pong` 동작 유지)
-- **ELF / PE32+ 기계어 심볼 감사 (`v2.5.0`)**: 로컬 빌드 Linux ELF(`4,452,360 B`, `nm -D`) 및 Windows PE32+(`4,123,648 B`, `objdump -p`) 모두 아웃바운드 `connect`·`WSAConnect`·`sendto`·DNS(`getaddrinfo`)·파일삭제(`DeleteFileW`/`RemoveDirectoryW`/`unlink`)·DPAPI(`CryptUnprotectData`) 심볼 **0건**
+- **UI/UX · 헤더 여백 · 실시간 재검사 (`v2.5.1`)**: 헤드리스 Chromium CDP 실측에서 결과 헤더 하단(`TabList` ↔ 구분선 `8–9px`, 검색창 ↔ 구분선 `9px`, 행간 `12px`, 수직 정렬 차 `0.5px`) 여유 확보 및 포커스 링·라이트/다크 육안 검증 완료 (`동일 시크릿 중복 위치` 클릭 이동, 인플레이스 편집+삭제 자동 정리, `점검 요약 복사` 경로·계정 정보 **0건**, JSX 순수성 `ZERO_VIOLATIONS`, 콘솔 오류 `0건`, HTTP 오류 `0건`, 외부 요청 `0건`)
+- **ELF / PE32+ 기계어 심볼 감사 (`v2.5.1`)**: 로컬 빌드 Linux ELF(`4,452,376 B`, `nm -D`) 및 Windows PE32+(`4,123,648 B`, `objdump -p`) 모두 아웃바운드 `connect`·`WSAConnect`·`sendto`·DNS(`getaddrinfo`)·파일삭제(`DeleteFileW`/`RemoveDirectoryW`/`unlink`)·DPAPI(`CryptUnprotectData`) 심볼 **0건**
 - **실측 PC 스캔 검증 (`v2.5.0`)**:
   - **Windows `.exe` `전체 검사` (Native NTFS `C:\`+`D:\`)**: `9,974개` 대상 파일(스킵 `231개`) **`3,669 ms`**(`3.67초`) 완료 — 총 `21개` 파일(`49건`), `Windows 스티커 메모`(`plum.sqlite-wal`) **5건**, 동일 시크릿 중복 클러스터 **7개 그룹**(예: `google-ads.yaml` 2곳 + `전달상품.zip`·`전달상품_250714.zip` 백업 4파일 공통 OAuth 시크릿) 오탐 없이 정상 식별
-- **공식 GitHub Releases `v2.5.0` 바이너리 크기 · SHA-256 ([`SHA256SUMS.txt`](https://github.com/Abyssey/secret_scanner/releases/download/v2.5.0/SHA256SUMS.txt))**:
-  - Windows (`local-secret-audit.exe` / `local-secret-audit-windows-x86_64.exe`): `3,922,432 B` (`3.74 MiB`) · Linux (`local-secret-audit-linux-x86_64`): `4,427,136 B` (`4.22 MiB`) · macOS Apple Silicon (`arm64`): `3,845,312 B` (`3.67 MiB`) · macOS Intel (`x86_64`): `4,014,272 B` (`3.83 MiB`)
+- **로컬 빌드 SHA-256 (`dist/SHA256SUMS.txt`, 공식 GitHub Releases `v2.5.1` 체크섬 동기화 예정)**:
 
 ```text
-ce3b13a66cab97372fef9b8f1fd8cc16a85b3c1614768439a811bbe44c77ad61  local-secret-audit.exe
-ce3b13a66cab97372fef9b8f1fd8cc16a85b3c1614768439a811bbe44c77ad61  local-secret-audit-windows-x86_64.exe
-6c355546998d9c0a713e3d7165647cb95a2bab42c2fd1502311a25da2d5bdcf3  local-secret-audit-macos-arm64
-fa68167996196c7cf0e7e9a365e0e6e814b823045867e9dc1c52a11e755949ed  local-secret-audit-macos-x86_64
-66ddf6021069056ca756b57c776e09072cbe0cbe69f6716b113406d5e3381b88  local-secret-audit-linux-x86_64
+e356c3b60223c880a13a85edea5f42c7b976de34fb895885f60fdce1bc1d3c92  local-secret-audit
+ef8f3ea3f752d930bb4d0557f92d0d7f55d7d52b1c4866a8aecf312e7099f7ab  local-secret-audit.exe
 ```

@@ -32,6 +32,8 @@ export interface Finding {
   paired_id?: string | null;
   remediation_hint: string;
   removed: boolean;
+  reuse_group?: string | null;
+  reuse_file_count?: number;
 }
 
 export interface PresetPreview {
@@ -98,6 +100,7 @@ export interface FileGroup {
   firstId: string;
   hasPairedId: boolean;
   pairedIds: string[];
+  reuseGroups: string[];
   items: Finding[];
 }
 

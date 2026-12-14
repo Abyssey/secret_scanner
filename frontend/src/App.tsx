@@ -12,7 +12,7 @@ import { ScanLaunchStage } from "./components/ScanLaunchStage";
 import { ScanProgressStage } from "./components/ScanProgressStage";
 import { ScannerTopNav } from "./components/ScannerTopNav";
 import { VerifyBinaryDialog } from "./components/VerifyBinaryDialog";
-import { formatCount } from "./format";
+import { buildZeroSecretReceipt, formatCount } from "./format";
 import type { AppInfo, ResultsTab, ScanPreset, ScanSnapshot } from "./types";
 
 const IDLE_SNAPSHOT: ScanSnapshot = {
@@ -183,7 +183,7 @@ export function App() {
       const nowRemoved = nextSnap.findings.filter((f) => f.removed).length;
       if (nowRemoved > prevRemoved) {
         showToast({
-          body: `${formatCount(nowRemoved - prevRemoved)}건의 파일 삭제가 확인되어 목록에서 정리했습니다.`,
+          body: `${formatCount(nowRemoved - prevRemoved)}건의 항목 정리가 확인되어 목록에 반영했습니다.`,
           uniqueID: "recheck-info",
         });
       }
@@ -340,6 +340,32 @@ export function App() {
     }
   };
 
+  const handleSelectSibling = useCallback((path: string) => {
+    setTab("unresolved");
+    setQuery("");
+    setSelectedPath(path);
+  }, []);
+
+  const handleCopyReceipt = useCallback(
+    async (scopeLabel: string) => {
+      const receipt = buildZeroSecretReceipt({
+        scopeLabel,
+        snapshot: snapshotRef.current,
+        binarySha256: appInfo?.safety_proof.binary_sha256,
+      });
+      try {
+        await navigator.clipboard.writeText(receipt);
+        showToast({
+          body: "점검 요약을 복사했습니다 (경로·계정 정보 제외).",
+          uniqueID: "copy-receipt",
+        });
+      } catch {
+        showToast({ type: "error", body: "클립보드 복사 실패", uniqueID: "copy-receipt" });
+      }
+    },
+    [appInfo?.safety_proof.binary_sha256, showToast],
+  );
+
   const handleConfirmShutdown = async () => {
     setIsShutdownOpen(false);
     stopPolling();
@@ -454,6 +480,8 @@ export function App() {
           onOpenFile={(id) => void handleOpenFile(id)}
           onReveal={(id) => void handleReveal(id)}
           onCopyPath={(p) => void handleCopyPath(p)}
+          onSelectSibling={handleSelectSibling}
+          onCopyReceipt={(scope) => void handleCopyReceipt(scope)}
           onChangeScope={() => setShowSetup(true)}
           onRescan={() => void handleStart()}
         />

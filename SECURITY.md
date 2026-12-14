@@ -16,8 +16,9 @@
    - 탐지된 파일의 삭제는 반드시 사용자가 `파일 열기`(텍스트 편집기/기본 뷰어) 또는 `폴더 열기`(OS 탐색기)로 직접 확인한 뒤 수행하며, Windows 로컬 경로와 WSL UNC·확장 경로(`\\wsl.localhost\...`, `\\?\UNC\...`) 모두 Win32 Shell COM(`SHOpenFolderAndSelectItems` 및 최심부 유효 디렉터리 폴백)으로 안전하게 처리합니다. SQLite·WAL(`plum.sqlite*`, `notes.sdk_*.db*`)·`StickyNotes.snt`·OneNote 같은 앱 DB 파일은 편집기 대신 폴더 위치 열기(`RevealOnly`)로 제한하고, Unix 자식 프로세스 회수와 Win32 COM `CoUninitialize` RAII 정리를 통해 좀비 프로세스나 핸들 누수를 남기지 않습니다.
 
 3. **2차 유출 ("보물지도" 생성) 차단**
-   - 탐지된 시크릿 원문, 파일/스트림 추출기 스레드 로컬 버퍼, 로컬 HTTP 서버 세션 토큰·요청 본문은 모두 `zeroize::Zeroizing`으로 감싸 마스킹 직후 즉시 `0`으로 소거하며 `Finding`/`RawFinding`의 `Drop`에서도 일괄 덮어씁니다.
-   - 평문 시크릿을 디스크 파일, 로그, API 응답, 웹 캐시(`Cache-Control: no-store`) 어디에도 남기지 않습니다. 별도 디스크 리포트·CSV 내보내기를 두지 않고 UI의 `경로 복사`와 마스킹된 로컬 상태 응답(`스캔당 최대 10,000건 상한`, `Arc<ScanSnapshot>`)만 제공합니다.
+   - 탐지된 시크릿 원문, 파일/스트림 추출기 스레드 로컬 버퍼, 로컬 HTTP 서버 세션 토큰·요청 본문, 중복 시크릿 그룹핑용 256-bit 임시 솔트는 모두 `zeroize::Zeroizing`으로 감싸 마스킹·그룹핑 직후 즉시 `0`으로 소거하며 `Finding`/`RawFinding`/`RuleEngine`의 `Drop`에서도 일괄 덮어씁니다.
+   - 중복 시크릿 추적은 8바이트 이상 비자리표시자 시크릿에 한해 스캔당 순환하는 메모리 솔트 기반 `u64` 지문으로만 비교한 뒤 불투명 그룹 ID(`dup-1`, `dup-2`…)만 남기고 해시값과 원문을 전혀 보관하지 않습니다.
+   - 평문 시크릿을 디스크 파일, 로그, API 응답, 웹 캐시(`Cache-Control: no-store`) 어디에도 남기지 않습니다. 별도 디스크 리포트·CSV 내보내기를 두지 않고 UI의 `경로 복사`, 경로·파일명·계정 정보가 전혀 포함되지 않은 집계형 `점검 요약 복사`, 그리고 마스킹된 로컬 상태 응답(`스캔당 최대 10,000건 상한`, `Arc<ScanSnapshot>`)만 제공합니다.
    - `ID/PW` 동시 노출 시 함께 표시되는 `paired_id`도 `sanitize_paired_id`를 거쳐 토큰형 문자열은 마스킹 처리됩니다. `ManualReviewMemo` 항목은 파일 본문을 전혀 추출·노출하지 않고 메타데이터 구조 신호만 표시합니다.
 
 4. **로컬 웹 UI 공격(DNS Rebinding / CSRF / Slowloris / 임의 경로 실행) 방어**

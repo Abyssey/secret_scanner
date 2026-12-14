@@ -1,11 +1,12 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
+use std::sync::RwLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use aho_corasick::AhoCorasick;
 use regex::Regex;
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::ast_filter::AstContextMap;
 use crate::context_filter::{
@@ -124,6 +125,7 @@ struct LineHit {
 
 pub struct RuleEngine {
     pack: RulePack,
+    ephemeral_salt: RwLock<Zeroizing<[u8; 32]>>,
     prefilter: AhoCorasick,
     prefilter_masks: Vec<u64>,
     prefilter_pack_masks: Vec<u64>,
@@ -185,6 +187,12 @@ pub struct RuleEngine {
 impl Default for RuleEngine {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+impl Drop for RuleEngine {
+    fn drop(&mut self) {
+        self.zeroize_ephemeral_salt();
     }
 }
 
@@ -307,9 +315,12 @@ impl RuleEngine {
             .ascii_case_insensitive(true)
             .build(&keywords)
             .expect("valid prefilter keywords");
+        let mut ephemeral_salt = Zeroizing::new([0u8; 32]);
+        let _ = getrandom::fill(&mut *ephemeral_salt);
 
         Self {
             pack,
+            ephemeral_salt: RwLock::new(ephemeral_salt),
             prefilter,
             prefilter_masks,
             prefilter_pack_masks,
@@ -493,6 +504,35 @@ impl RuleEngine {
         self.pack.has_keywordless_rules() || self.prefilter.is_match(bytes)
     }
 
+    pub fn rotate_ephemeral_salt(&self) {
+        if let Ok(mut guard) = self.ephemeral_salt.write() {
+            let _ = getrandom::fill(&mut **guard);
+        }
+    }
+
+    pub fn zeroize_ephemeral_salt(&self) {
+        if let Ok(mut guard) = self.ephemeral_salt.write() {
+            guard.as_mut_slice().zeroize();
+        }
+    }
+
+    pub fn is_ephemeral_salt_zeroed(&self) -> bool {
+        self.ephemeral_salt
+            .read()
+            .is_ok_and(|guard| guard.iter().all(|&b| b == 0))
+    }
+
+    fn secret_fingerprint(&self, raw: &str) -> Option<u64> {
+        if !is_eligible_for_reuse_fingerprint(raw) {
+            return None;
+        }
+        let guard = self.ephemeral_salt.read().ok()?;
+        if guard.iter().all(|&b| b == 0) {
+            return None;
+        }
+        Some(crate::sha256::salted_u64(&guard, raw.trim().as_bytes()))
+    }
+
     /// Stage 1: Attacker-style filename/path classification before reading content.
     pub fn scan_filename(&self, path: &Path) -> Option<RawFinding> {
         let name = path.file_name()?.to_string_lossy();
@@ -521,6 +561,7 @@ impl RuleEngine {
                 masked_match: name.into_owned(),
                 paired_id: None,
                 remediation_hint: "사용 중인 API 키·DB 비밀번호를 폐기/재발급한 뒤 파일 내 민감값을 제거하세요.".to_string(),
+                secret_fp: None,
             });
         }
 
@@ -587,6 +628,7 @@ impl RuleEngine {
                         masked_match: name.into_owned(),
                         paired_id: None,
                         remediation_hint: AI_CLI_SESSION_REMEDIATION.to_string(),
+                        secret_fp: None,
                     });
                 }
                 return Some(RawFinding {
@@ -598,6 +640,7 @@ impl RuleEngine {
                     masked_match: name.into_owned(),
                     paired_id: None,
                     remediation_hint: "저장된 액세스 키/토큰/DB 비밀번호를 재발급하고 불필요한 평문 자격증명 파일을 정리하세요.".to_string(),
+                    secret_fp: None,
                 });
             }
         }
@@ -626,6 +669,7 @@ impl RuleEngine {
                 masked_match: name.into_owned(),
                 paired_id: None,
                 remediation_hint: "서버/서비스에 등록된 기존 SSH 키·인증서를 폐기하고 신규 발급 후 교체하세요.".to_string(),
+                secret_fp: None,
             });
         }
 
@@ -652,6 +696,7 @@ impl RuleEngine {
                 masked_match: name.into_owned(),
                 paired_id: None,
                 remediation_hint: "Xshell/FileZilla/DBeaver/RDP 등에 저장된 접속 비밀번호를 삭제하고 해당 서버·DB 계정을 즉시 변경하세요.".to_string(),
+                secret_fp: None,
             });
         }
 
@@ -721,6 +766,7 @@ impl RuleEngine {
                         masked_match: name.into_owned(),
                         paired_id: None,
                         remediation_hint: "파일 내 기록된 비밀번호를 변경한 뒤 보안 공지에 따라 PC에서 영구 삭제하세요.".to_string(),
+                        secret_fp: None,
                     });
                 }
             }
@@ -1401,6 +1447,7 @@ impl RuleEngine {
                     masked_match: format!("{} = {}", entry.key_path, mask_secret(val)),
                     paired_id: None,
                     remediation_hint: AI_CLI_SESSION_REMEDIATION.to_string(),
+                    secret_fp: self.secret_fingerprint(val),
                 });
             } else {
                 findings.push(RawFinding {
@@ -1416,6 +1463,7 @@ impl RuleEngine {
                     masked_match: format!("{} = {}", entry.key_path, mask_secret(val)),
                     paired_id: None,
                     remediation_hint: "설정 파일(JSON/XML/TOML/YAML/INI)에 평문 저장된 자격증명을 제거하고 시크릿 값을 교체하세요.".to_string(),
+                    secret_fp: self.secret_fingerprint(val),
                 });
                 if is_structured_password_leaf(&leaf_lower) {
                     let lines = lazy_lines.get_or_insert_with(|| split_line_strs(text));
@@ -1496,6 +1544,7 @@ impl RuleEngine {
             masked_match: "\"type\": \"service_account\", \"private_key\": \"****\"".to_string(),
             paired_id: None,
             remediation_hint: "GCP IAM에서 서비스 계정 키를 즉시 폐기/재발급하고 JSON 파일을 삭제하세요.".to_string(),
+            secret_fp: None,
         });
     }
 
@@ -2399,6 +2448,11 @@ impl RuleEngine {
                     )
                     && line_byte_offset <= full_text.len();
                 let out_idx = out.len();
+                let secret_fp = if h.rule_id == "secret.private_key_block" {
+                    None
+                } else {
+                    self.secret_fingerprint(raw_val)
+                };
                 out.push(RawFinding {
                     severity: h.severity,
                     category: h.category,
@@ -2413,6 +2467,7 @@ impl RuleEngine {
                     ),
                     paired_id: h.paired_id,
                     remediation_hint: h.remediation_hint,
+                    secret_fp,
                 });
                 if track_pair {
                     stage2_pw_targets.push((out_idx, orig_line_idx, h.val_start, h.val_end, raw_val));
@@ -2519,6 +2574,7 @@ impl RuleEngine {
                                 masked_match: masked_row,
                                 paired_id: clean_acc,
                                 remediation_hint: "계정/비밀번호 표 문서는 전 계정을 새 비밀번호로 변경한 뒤 PC에서 삭제해야 합니다.".to_string(),
+                                secret_fp: self.secret_fingerprint(pw_cell),
                             });
                         } else {
                             // Stop if another header row or non-matching rows end this table
@@ -2610,7 +2666,7 @@ impl RuleEngine {
                         }
                     }
 
-                    if let Some((r_idx, _pw_cell, acc_line_opt, acc_opt)) = chosen {
+                    if let Some((r_idx, pw_cell, acc_line_opt, acc_opt)) = chosen {
                         let clean_acc = acc_opt.and_then(sanitize_paired_id);
                         matched_lines[idx] = true;
                         matched_lines[idx + 1] = true;
@@ -2639,6 +2695,7 @@ impl RuleEngine {
                             masked_match: masked,
                             paired_id: clean_acc,
                             remediation_hint: "계정/비밀번호 표 문서는 전 계정을 새 비밀번호로 변경한 뒤 PC에서 삭제해야 합니다.".to_string(),
+                            secret_fp: self.secret_fingerprint(pw_cell),
                         });
                     }
                 }
@@ -2778,6 +2835,7 @@ impl RuleEngine {
                         ),
                         paired_id: sanitize_paired_id(id_val),
                         remediation_hint: "메모·문서에 계정(ID)과 비밀번호(PW)가 함께 기록되어 있습니다. 실제 계정 비밀번호를 변경한 뒤 PC에서 파일을 삭제하세요.".to_string(),
+                        secret_fp: self.secret_fingerprint(pw_val),
                     });
                     break;
                 }
@@ -2882,6 +2940,7 @@ impl RuleEngine {
                         masked_match: mask_context_line_with_spans(lines[ci], start, end, &spans),
                         paired_id: paired,
                         remediation_hint: "입력한 사내 시스템/계정 키워드 주변에서 비밀번호 형태 문자열이 발견되었습니다. 실제 비밀번호라면 변경 후 삭제하세요.".to_string(),
+                        secret_fp: self.secret_fingerprint(pw_val),
                     });
                     continue;
                 }
@@ -2927,6 +2986,7 @@ impl RuleEngine {
                     masked_match: mask_context_line_with_spans(lines[ci], start, end, &spans),
                     paired_id: paired,
                     remediation_hint: "서비스명·IP·이메일·계정 주변에 비밀번호 형태 문자열이 발견되었습니다. 실제 비밀번호라면 교체 후 삭제하세요.".to_string(),
+                    secret_fp: self.secret_fingerprint(pw_val),
                 });
                 continue;
             }
@@ -2949,6 +3009,7 @@ impl RuleEngine {
                     masked_match: mask_context_line_with_spans(lines[idx], start, end, &spans),
                     paired_id: clean_id,
                     remediation_hint: "키워드 없이 `아이디 / 비밀번호` 형태로 기록된 항목으로 추정됩니다. 확인 후 비밀번호 변경 및 파일 삭제를 권장합니다.".to_string(),
+                    secret_fp: self.secret_fingerprint(&lines[idx][start..end]),
                 });
                 continue;
             }
@@ -2967,6 +3028,7 @@ impl RuleEngine {
                     masked_match: mask_secret(tok),
                     paired_id: None,
                     remediation_hint: "제목·키워드 없이 비밀번호 규칙(영문·숫자·특수문자 조합)에 부합하는 단독 문자열이 발견되었습니다. 비밀번호 메모라면 교체 후 삭제하세요.".to_string(),
+                    secret_fp: self.secret_fingerprint(tok),
                 });
             }
         }
@@ -4050,10 +4112,39 @@ pub fn check_manual_review_memo(
             ),
             paired_id: None,
             remediation_hint: "비밀번호 키워드 없이 작성된 메모 파일입니다. 파일을 열어 실제 비밀번호가 적혀 있다면 교체 후 삭제하세요.".to_string(),
+            secret_fp: None,
         });
     }
 
     None
+}
+
+fn is_eligible_for_reuse_fingerprint(raw: &str) -> bool {
+    let s = raw.trim();
+    let len = s.len();
+    if !(8..=512).contains(&len) || s.bytes().any(|b| b.is_ascii_whitespace()) {
+        return false;
+    }
+    if is_placeholder(s) || is_sequential_string(s) || is_templated_secret(s) {
+        return false;
+    }
+    let mut has_lower = false;
+    let mut has_upper = false;
+    let mut has_digit = false;
+    let mut has_other = false;
+    for b in s.bytes() {
+        if b.is_ascii_lowercase() {
+            has_lower = true;
+        } else if b.is_ascii_uppercase() {
+            has_upper = true;
+        } else if b.is_ascii_digit() {
+            has_digit = true;
+        } else {
+            has_other = true;
+        }
+    }
+    let classes = u8::from(has_lower) + u8::from(has_upper) + u8::from(has_digit) + u8::from(has_other);
+    classes >= 2 || len >= 16
 }
 
 fn is_tabular_document_ext(ext: &str, section_label: Option<&str>) -> bool {

@@ -183,21 +183,25 @@ pub fn is_target_note_sqlite(path: &Path) -> bool {
         || lower.contains("/group.com.apple.notes/")
 }
 
-fn read_companion_sqlite_bytes(path: &Path) -> Option<Zeroizing<Vec<u8>>> {
+pub(crate) fn companion_sqlite_path(path: &Path) -> Option<PathBuf> {
     let name_str = path.file_name()?.to_str()?;
     let lower_name = name_str.to_ascii_lowercase();
-    let companion_path = if lower_name.ends_with("-wal") && name_str.len() > 4 {
-        path.with_file_name(&name_str[..name_str.len() - 4])
+    if lower_name.ends_with("-wal") && name_str.len() > 4 {
+        Some(path.with_file_name(&name_str[..name_str.len() - 4]))
     } else if lower_name.ends_with(".db")
         || lower_name.ends_with(".sqlite")
         || lower_name.ends_with(".sqlite3")
     {
         let mut os = path.as_os_str().to_os_string();
         os.push("-wal");
-        PathBuf::from(os)
+        Some(PathBuf::from(os))
     } else {
-        return None;
-    };
+        None
+    }
+}
+
+fn read_companion_sqlite_bytes(path: &Path) -> Option<Zeroizing<Vec<u8>>> {
+    let companion_path = companion_sqlite_path(path)?;
 
     let meta = std::fs::metadata(&companion_path).ok()?;
     let max_read = MAX_SQLITE_FILE_BYTES * 4;
@@ -363,6 +367,7 @@ fn scan_opened_file(
                     masked_match: enc_hit.detail,
                     paired_id: None,
                     remediation_hint: "긴급 공지에 따라 암호화된 파일 내부의 비밀번호를 교체하고 해당 파일도 PC에서 삭제하세요.".to_string(),
+                    secret_fp: None,
                 });
             }
         }
@@ -396,6 +401,7 @@ fn scan_opened_file(
                         masked_match: enc_hit.detail,
                         paired_id: None,
                         remediation_hint: "긴급 공지에 따라 암호화된 파일 내부의 비밀번호를 교체하고 해당 파일도 PC에서 삭제하세요.".to_string(),
+                        secret_fp: None,
                     });
                 }
             }
@@ -418,6 +424,7 @@ fn scan_opened_file(
                         masked_match: enc_hit.detail,
                         paired_id: None,
                         remediation_hint: "긴급 공지에 따라 암호화된 파일 내부의 비밀번호를 교체하고 해당 파일도 PC에서 삭제하세요.".to_string(),
+                        secret_fp: None,
                     });
                 }
                 return results;
@@ -559,6 +566,7 @@ fn scan_opened_file(
                     masked_match: enc_hit.detail,
                     paired_id: None,
                     remediation_hint: "긴급 공지에 따라 암호화된 파일 내부의 비밀번호를 교체하고 해당 파일도 PC에서 삭제하세요.".to_string(),
+                    secret_fp: None,
                 });
             }
             return;
@@ -576,6 +584,7 @@ fn scan_opened_file(
                     masked_match: enc_hit.detail,
                     paired_id: None,
                     remediation_hint: "긴급 공지에 따라 암호화된 파일 내부의 비밀번호를 교체하고 해당 파일도 PC에서 삭제하세요.".to_string(),
+                    secret_fp: None,
                 });
             }
             return;

@@ -1,25 +1,30 @@
 import { useEffect, useRef, useState } from "react";
 import {
+  ArrowRightIcon,
   ArrowTopRightOnSquareIcon,
   CheckIcon,
   ClipboardDocumentIcon,
   FolderOpenIcon,
+  Square2StackIcon,
 } from "@heroicons/react/24/outline";
 import { Badge } from "@astryxdesign/core/Badge";
 import { Banner } from "@astryxdesign/core/Banner";
 import { Button } from "@astryxdesign/core/Button";
+import { Card } from "@astryxdesign/core/Card";
 import { CodeBlock } from "@astryxdesign/core/CodeBlock";
 import { Divider } from "@astryxdesign/core/Divider";
 import { EmptyState } from "@astryxdesign/core/EmptyState";
 import { Heading } from "@astryxdesign/core/Heading";
 import { Icon } from "@astryxdesign/core/Icon";
 import { HStack, StackItem, VStack } from "@astryxdesign/core/Layout";
+import { List, ListItem } from "@astryxdesign/core/List";
 import { StatusDot } from "@astryxdesign/core/StatusDot";
 import { Text } from "@astryxdesign/core/Text";
 import { Token } from "@astryxdesign/core/Token";
 import {
   CATEGORY_LABELS,
   SEVERITY_LABELS,
+  type ReuseSibling,
   formatBytes,
   formatCount,
   formatDateShort,
@@ -32,16 +37,20 @@ import type { FileGroup } from "@/types";
 
 interface FileDetailInspectorProps {
   group: FileGroup | null;
+  reuseSiblings?: readonly ReuseSibling[];
   onOpenFile: (findingId: string) => void;
   onReveal: (findingId: string) => void;
   onCopyPath: (path: string) => void;
+  onSelectSibling?: (path: string) => void;
 }
 
 export function FileDetailInspector({
   group,
+  reuseSiblings = [],
   onOpenFile,
   onReveal,
   onCopyPath,
+  onSelectSibling,
 }: FileDetailInspectorProps) {
   const [copied, setCopied] = useState(false);
   const copyTimerRef = useRef<number | null>(null);
@@ -108,13 +117,18 @@ export function FileDetailInspector({
         ? "warning"
         : "info";
   const bannerTitle = group.removed
-    ? "PC에서 파일 삭제가 확인되었습니다"
+    ? "파일 정리가 확인되었습니다"
     : group.hasPairedId
       ? "아이디와 비밀번호가 함께 노출되었습니다"
       : isEncryptedGroup
         ? "암호화 파일 조치 안내"
         : "권장 조치 안내";
-  const severityLabel = group.removed ? "파일 삭제됨" : SEVERITY_LABELS[group.maxSeverity];
+  const severityLabel = group.removed ? "정리됨" : SEVERITY_LABELS[group.maxSeverity];
+  const visibleSiblings = !group.removed ? reuseSiblings.slice(0, 4) : [];
+  const hiddenSiblingCount =
+    !group.removed && reuseSiblings.length > visibleSiblings.length
+      ? reuseSiblings.length - visibleSiblings.length
+      : 0;
 
   const handleCopy = () => {
     onCopyPath(group.path);
@@ -187,6 +201,64 @@ export function FileDetailInspector({
         description={bannerDescription}
         collapsible={false}
       />
+
+      {visibleSiblings.length > 0 ? (
+        <VStack gap={1.5}>
+          <HStack hAlign="between" vAlign="center" gap={2} paddingInline={1} wrap="wrap">
+            <HStack gap={1.5} vAlign="center" wrap="wrap">
+              <StackItem size="static">
+                <Icon icon={Square2StackIcon} size="sm" color="secondary" />
+              </StackItem>
+              <Text as="h3" type="supporting" weight="semibold" color="primary">
+                동일 시크릿 중복 위치
+              </Text>
+              <Text type="supporting" color="secondary">
+                한 곳만 지워도 아래 파일에 같은 값이 남습니다
+              </Text>
+            </HStack>
+            <StackItem size="static">
+              <Token
+                size="sm"
+                color="orange"
+                label={`다른 파일 ${formatCount(reuseSiblings.length)}개`}
+              />
+            </StackItem>
+          </HStack>
+
+          <Card padding={0}>
+            <List
+              edge="bleed"
+              density="compact"
+              hasDividers={visibleSiblings.length > 1}
+            >
+              {visibleSiblings.map((sib) => (
+                <ListItem
+                  key={sib.path}
+                  itemKey={sib.path}
+                  onClick={() => onSelectSibling?.(sib.path)}
+                  label={
+                    <Text type="label" weight="semibold" maxLines={1}>
+                      {sib.displayName}
+                    </Text>
+                  }
+                  description={
+                    <Text type="supporting" color="secondary" maxLines={1}>
+                      {sib.parentPath}
+                    </Text>
+                  }
+                  endContent={<Icon icon={ArrowRightIcon} size="sm" color="secondary" />}
+                />
+              ))}
+            </List>
+          </Card>
+
+          {hiddenSiblingCount > 0 ? (
+            <Text type="supporting" color="secondary">
+              {`외 ${formatCount(hiddenSiblingCount)}개 파일에서도 동일한 시크릿이 탐지되었습니다.`}
+            </Text>
+          ) : null}
+        </VStack>
+      ) : null}
 
       <Divider />
 

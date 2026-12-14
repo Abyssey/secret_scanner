@@ -1,11 +1,12 @@
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
-use crate::extractors::{ScanFileOutcome, scan_discovered_file};
+use crate::extractors::{ScanFileOutcome, companion_sqlite_path, is_target_note_sqlite, scan_discovered_file};
 use crate::fast_walk::{FastFileMeta, walk_roots_parallel};
 use crate::model::{Finding, ScanPreset, ScanRequest, ScanSnapshot, ScanStatus, Severity};
 use crate::rules::RuleEngine;
@@ -13,9 +14,47 @@ use crate::targets::{clean_display_path, finding_priority_tier, resolve_targets}
 
 pub const MAX_TOTAL_FINDINGS: usize = 10_000;
 
+#[derive(Clone)]
+struct LastScanOptions {
+    include_encrypted: bool,
+    custom_keywords: Zeroizing<Vec<String>>,
+    include_test_files: bool,
+    include_wide_memo: bool,
+}
+
+impl Drop for LastScanOptions {
+    fn drop(&mut self) {
+        for kw in &mut *self.custom_keywords {
+            kw.zeroize();
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct SingleStamp {
+    size_bytes: u64,
+    modified_nanos: Option<u128>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct FileStamp {
+    primary: SingleStamp,
+    companion: Option<SingleStamp>,
+}
+
+struct SaltZeroizeGuard<'a>(&'a RuleEngine);
+
+impl Drop for SaltZeroizeGuard<'_> {
+    fn drop(&mut self) {
+        self.0.zeroize_ephemeral_salt();
+    }
+}
+
 pub struct ScannerEngine {
     rules: Arc<RuleEngine>,
     state: Arc<RwLock<Arc<ScanSnapshot>>>,
+    last_options: Arc<Mutex<Option<LastScanOptions>>>,
+    file_stamps: Arc<Mutex<HashMap<PathBuf, FileStamp>>>,
     active_run: Arc<AtomicBool>,
     active_cancel: Arc<Mutex<Option<Arc<AtomicBool>>>>,
     worker_handle: Mutex<Option<std::thread::JoinHandle<()>>>,
@@ -60,11 +99,17 @@ impl ScannerEngine {
         Self {
             rules: Arc::new(rules),
             state: Arc::new(RwLock::new(Arc::new(ScanSnapshot::idle()))),
+            last_options: Arc::new(Mutex::new(None)),
+            file_stamps: Arc::new(Mutex::new(HashMap::new())),
             active_run: Arc::new(AtomicBool::new(false)),
             active_cancel: Arc::new(Mutex::new(None)),
             worker_handle: Mutex::new(None),
             run_seq: Arc::new(AtomicU64::new(0)),
         }
+    }
+
+    pub fn is_ephemeral_salt_zeroed(&self) -> bool {
+        self.rules.is_ephemeral_salt_zeroed()
     }
 
     pub fn snapshot_arc(&self) -> Arc<ScanSnapshot> {
@@ -88,7 +133,15 @@ impl ScannerEngine {
             // Replace with a fresh empty snapshot so the prior `Vec<Finding>` heap capacity is
             // freed and every `Finding`'s `Drop` zeroizes its fields immediately.
             *guard = Arc::new(ScanSnapshot::idle());
+            if let Ok(mut og) = self.last_options.lock() {
+                *og = None;
+            }
+            if let Ok(mut sg) = self.file_stamps.lock() {
+                sg.clear();
+                sg.shrink_to_fit();
+            }
         }
+        self.rules.zeroize_ephemeral_salt();
     }
 
     pub fn shutdown_and_join(&self) {
@@ -114,27 +167,177 @@ impl ScannerEngine {
     }
 
     pub fn recheck_removed_arc(&self) -> Arc<ScanSnapshot> {
+        enum PathRecheck {
+            Unchanged,
+            Deleted,
+            Rescanned {
+                present_counts: HashMap<(String, String), usize>,
+                new_stamp: FileStamp,
+                size_bytes: u64,
+                modified_epoch: Option<u64>,
+            },
+        }
+
         let seq_before = self.run_seq.load(Ordering::SeqCst);
         let current = self.snapshot_arc();
         if current.status == ScanStatus::Running || current.findings.is_empty() {
             return current;
         }
-        let removed_flags: Vec<bool> = current
-            .findings
-            .iter()
-            .map(|f| !Path::new(&f.path).exists())
-            .collect();
+
+        let opts = self.last_options.lock().ok().and_then(|g| g.clone());
+        let cached_stamps = self
+            .file_stamps
+            .lock()
+            .ok()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+
+        let mut unique_paths: Vec<String> = Vec::new();
+        let mut seen_paths: HashSet<&str> = HashSet::new();
+        let mut was_all_removed: HashMap<&str, bool> = HashMap::new();
+        for f in &current.findings {
+            let entry = was_all_removed.entry(f.path.as_str()).or_insert(true);
+            *entry = *entry && f.removed;
+            if seen_paths.insert(f.path.as_str()) {
+                unique_paths.push(f.path.clone());
+            }
+        }
+
+        let mut outcomes: HashMap<String, PathRecheck> = HashMap::with_capacity(unique_paths.len());
+        let mut any_rescanned = false;
+        let mut any_effective_change = false;
+
+        for path_str in unique_paths {
+            let p = Path::new(&path_str);
+            if !p.exists() {
+                if !was_all_removed.get(path_str.as_str()).copied().unwrap_or(false) {
+                    any_effective_change = true;
+                }
+                outcomes.insert(path_str, PathRecheck::Deleted);
+                continue;
+            }
+
+            let new_stamp = read_file_stamp(p);
+            if let Some(st) = new_stamp
+                && cached_stamps.get(p) == Some(&st)
+            {
+                outcomes.insert(path_str, PathRecheck::Unchanged);
+                continue;
+            }
+
+            if let (Some(st), Some(meta), Some(o)) =
+                (new_stamp, fast_meta_for_recheck(p), opts.as_ref())
+            {
+                any_rescanned = true;
+                any_effective_change = true;
+                let mut present_counts: HashMap<(String, String), usize> = HashMap::new();
+                if let ScanFileOutcome::Hits(raw_hits) = scan_discovered_file(
+                    p,
+                    meta,
+                    &self.rules,
+                    o.include_encrypted,
+                    &o.custom_keywords,
+                    o.include_test_files,
+                    o.include_wide_memo,
+                ) {
+                    for hit in raw_hits {
+                        *present_counts
+                            .entry((hit.rule_id.clone(), hit.masked_match.clone()))
+                            .or_insert(0) += 1;
+                    }
+                }
+                outcomes.insert(
+                    path_str,
+                    PathRecheck::Rescanned {
+                        present_counts,
+                        new_stamp: st,
+                        size_bytes: meta.size_bytes,
+                        modified_epoch: meta.modified_epoch,
+                    },
+                );
+            } else {
+                outcomes.insert(path_str, PathRecheck::Unchanged);
+            }
+        }
+
+        if any_rescanned {
+            crate::extractors::release_thread_local_scratch();
+            crate::ast_filter::release_thread_local_parser();
+        }
+
+        if !any_effective_change {
+            return current;
+        }
+
         let mut guard = self.state.write().expect("state lock");
-        // Guard against TOCTOU if a new scan replaced the snapshot while we statted paths.
+        // Guard against TOCTOU if a new scan replaced the snapshot while we statted/rescanned paths.
         if self.run_seq.load(Ordering::SeqCst) != seq_before
             || !Arc::ptr_eq(&guard, &current)
         {
             return Arc::clone(&guard);
         }
+
         let mut updated = (**guard).clone();
-        for (f, is_removed) in updated.findings.iter_mut().zip(removed_flags) {
-            f.removed = is_removed;
+        for f in &mut updated.findings {
+            match outcomes.get_mut(&f.path) {
+                Some(PathRecheck::Deleted) => {
+                    f.removed = true;
+                }
+                Some(PathRecheck::Rescanned {
+                    present_counts,
+                    size_bytes,
+                    modified_epoch,
+                    ..
+                }) => {
+                    f.size_bytes = *size_bytes;
+                    f.modified_epoch = *modified_epoch;
+                    let key = (f.rule_id.clone(), f.masked_match.clone());
+                    if let Some(rem) = present_counts.get_mut(&key)
+                        && *rem > 0
+                    {
+                        *rem -= 1;
+                        f.removed = false;
+                    } else {
+                        f.removed = true;
+                    }
+                }
+                Some(PathRecheck::Unchanged) | None => {}
+            }
         }
+
+        // Recompute active reuse file counts per reuse_group after deletion/redaction.
+        let mut active_group_paths: HashMap<String, HashSet<String>> = HashMap::new();
+        for f in &updated.findings {
+            if !f.removed
+                && let Some(ref rg) = f.reuse_group
+            {
+                active_group_paths
+                    .entry(rg.clone())
+                    .or_default()
+                    .insert(f.path.clone());
+            }
+        }
+        for f in &mut updated.findings {
+            if let Some(ref rg) = f.reuse_group {
+                f.reuse_file_count = active_group_paths.get(rg).map_or(0, HashSet::len);
+            }
+        }
+
+        if let Ok(mut stamp_guard) = self.file_stamps.lock() {
+            for (path_str, outcome) in outcomes {
+                let p = PathBuf::from(path_str);
+                match outcome {
+                    PathRecheck::Deleted => {
+                        stamp_guard.remove(&p);
+                    }
+                    PathRecheck::Rescanned { new_stamp, .. } => {
+                        stamp_guard.insert(p, new_stamp);
+                    }
+                    PathRecheck::Unchanged => {}
+                }
+            }
+        }
+
         let arc_snap = Arc::new(updated);
         *guard = Arc::clone(&arc_snap);
         arc_snap
@@ -183,6 +386,12 @@ impl ScannerEngine {
         }
 
         let keywords = Zeroizing::new(normalize_custom_keywords(&req.custom_keywords));
+        let scan_opts = LastScanOptions {
+            include_encrypted: req.include_encrypted,
+            custom_keywords: keywords.clone(),
+            include_test_files: req.include_test_files,
+            include_wide_memo: req.include_wide_memo,
+        };
         let seq = self.run_seq.fetch_add(1, Ordering::SeqCst) + 1;
         let target_roots: Vec<String> = roots.iter().map(|p| clean_display_path(p)).collect();
 
@@ -200,15 +409,22 @@ impl ScannerEngine {
                 read_only_mode: true,
                 offline_only: true,
             });
+            if let Ok(mut og) = self.last_options.lock() {
+                *og = Some(scan_opts);
+            }
+            if let Ok(mut sg) = self.file_stamps.lock() {
+                sg.clear();
+            }
         }
 
         let rules = Arc::clone(&self.rules);
         let state = Arc::clone(&self.state);
+        let file_stamps = Arc::clone(&self.file_stamps);
         let run_seq = Arc::clone(&self.run_seq);
 
         let handle = std::thread::spawn(move || {
             let _active_guard = run_guard;
-            let snapshot = execute_scan(
+            let (snapshot, stamps) = execute_scan(
                 &roots,
                 &target_roots,
                 req.include_encrypted,
@@ -224,6 +440,9 @@ impl ScannerEngine {
                 && let Ok(mut guard) = state.write()
             {
                 *guard = Arc::new(snapshot);
+                if let Ok(mut sg) = file_stamps.lock() {
+                    *sg = stamps;
+                }
             }
         });
         if let Ok(mut wh) = self.worker_handle.lock() {
@@ -262,8 +481,14 @@ impl ScannerEngine {
             return snap;
         }
         let keywords = Zeroizing::new(normalize_custom_keywords(&req.custom_keywords));
+        let scan_opts = LastScanOptions {
+            include_encrypted: req.include_encrypted,
+            custom_keywords: keywords.clone(),
+            include_test_files: req.include_test_files,
+            include_wide_memo: req.include_wide_memo,
+        };
         let target_roots: Vec<String> = roots.iter().map(|p| clean_display_path(p)).collect();
-        let snap = execute_scan(
+        let (snap, stamps) = execute_scan(
             &roots,
             &target_roots,
             req.include_encrypted,
@@ -277,6 +502,12 @@ impl ScannerEngine {
         );
         if let Ok(mut guard) = self.state.write() {
             *guard = Arc::new(snap.clone());
+            if let Ok(mut og) = self.last_options.lock() {
+                *og = Some(scan_opts);
+            }
+            if let Ok(mut sg) = self.file_stamps.lock() {
+                *sg = stamps;
+            }
         }
         snap
     }
@@ -319,13 +550,16 @@ fn execute_scan(
     cancel_flag: &AtomicBool,
     live_state: Option<&Arc<RwLock<Arc<ScanSnapshot>>>>,
     seq_guard: Option<(&Arc<AtomicU64>, u64)>,
-) -> ScanSnapshot {
+) -> (ScanSnapshot, HashMap<PathBuf, FileStamp>) {
+    rules.rotate_ephemeral_salt();
+    let _salt_guard = SaltZeroizeGuard(rules);
+
     let started = Instant::now();
     let scanned_files = AtomicUsize::new(0);
     let skipped_files = AtomicUsize::new(0);
     let next_id = AtomicUsize::new(1);
     let findings_capped = AtomicBool::new(false);
-    let findings_acc: Mutex<Vec<Finding>> = Mutex::new(Vec::new());
+    let findings_acc: Mutex<Vec<(Finding, Option<u64>)>> = Mutex::new(Vec::new());
     let current_path_holder: Mutex<String> = Mutex::new(String::new());
     let publish_gate: Mutex<Instant> = Mutex::new(started);
 
@@ -382,17 +616,19 @@ fn execute_scan(
                     .unwrap_or_else(|| path_str.clone());
                 let size_bytes = meta.size_bytes;
 
-                let new_findings: Vec<Finding> = raw_hits
+                let new_findings: Vec<(Finding, Option<u64>)> = raw_hits
                     .into_iter()
                     .map(|raw| {
                         let id_num = next_id.fetch_add(1, Ordering::Relaxed);
-                        raw.into_finding(
+                        let fp = raw.secret_fp;
+                        let finding = raw.into_finding(
                             format!("f-{id_num}"),
                             path_str.clone(),
                             file_name.clone(),
                             size_bytes,
                             meta.modified_epoch,
-                        )
+                        );
+                        (finding, fp)
                     })
                     .collect();
 
@@ -416,9 +652,21 @@ fn execute_scan(
     crate::extractors::release_thread_local_scratch();
     crate::ast_filter::release_thread_local_parser();
 
-    let mut final_findings = findings_acc.into_inner().unwrap_or_default();
-    sort_findings(&mut final_findings);
+    let mut pairs = findings_acc.into_inner().unwrap_or_default();
+    sort_finding_pairs(&mut pairs);
+    assign_reuse_groups(&mut pairs);
+    let mut final_findings: Vec<Finding> = pairs.into_iter().map(|(f, _)| f).collect();
     final_findings.shrink_to_fit();
+
+    let mut stamps: HashMap<PathBuf, FileStamp> = HashMap::new();
+    for f in &final_findings {
+        let pb = PathBuf::from(&f.path);
+        if !stamps.contains_key(&pb)
+            && let Some(st) = read_file_stamp(&pb)
+        {
+            stamps.insert(pb, st);
+        }
+    }
 
     let status = if cancel_flag.load(Ordering::Relaxed) {
         ScanStatus::Cancelled
@@ -426,18 +674,21 @@ fn execute_scan(
         ScanStatus::Completed
     };
 
-    ScanSnapshot {
-        status,
-        scanned_files: scanned_files.load(Ordering::Relaxed),
-        skipped_files: skipped_files.load(Ordering::Relaxed),
-        elapsed_ms: started.elapsed().as_millis() as u64,
-        current_path: String::new(),
-        target_roots: target_roots.to_vec(),
-        findings: final_findings,
-        error_message: None,
-        read_only_mode: true,
-        offline_only: true,
-    }
+    (
+        ScanSnapshot {
+            status,
+            scanned_files: scanned_files.load(Ordering::Relaxed),
+            skipped_files: skipped_files.load(Ordering::Relaxed),
+            elapsed_ms: started.elapsed().as_millis() as u64,
+            current_path: String::new(),
+            target_roots: target_roots.to_vec(),
+            findings: final_findings,
+            error_message: None,
+            read_only_mode: true,
+            offline_only: true,
+        },
+        stamps,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -501,8 +752,71 @@ fn maybe_publish_progress(
     });
 }
 
-fn sort_findings(findings: &mut [Finding]) {
-    findings.sort_by_cached_key(|f| {
+fn assign_reuse_groups(pairs: &mut [(Finding, Option<u64>)]) {
+    let mut fp_paths: HashMap<u64, HashSet<String>> = HashMap::new();
+    for (f, fp_opt) in pairs.iter() {
+        if let Some(fp) = fp_opt {
+            fp_paths.entry(*fp).or_default().insert(f.path.clone());
+        }
+    }
+
+    let mut labels: HashMap<u64, String> = HashMap::new();
+    let mut next_group = 1usize;
+    for (f, fp_opt) in pairs.iter_mut() {
+        let Some(fp) = fp_opt else {
+            continue;
+        };
+        let distinct_files = fp_paths.get(fp).map_or(0, HashSet::len);
+        if distinct_files < 2 {
+            continue;
+        }
+        let label = labels.entry(*fp).or_insert_with(|| {
+            let id = format!("dup-{next_group}");
+            next_group += 1;
+            id
+        });
+        f.reuse_group = Some(label.clone());
+        f.reuse_file_count = distinct_files;
+    }
+}
+
+fn read_single_stamp(path: &Path) -> Option<SingleStamp> {
+    let meta = std::fs::metadata(path).ok()?;
+    let modified_nanos = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos());
+    Some(SingleStamp {
+        size_bytes: meta.len(),
+        modified_nanos,
+    })
+}
+
+fn read_file_stamp(path: &Path) -> Option<FileStamp> {
+    let primary = read_single_stamp(path)?;
+    let companion = is_target_note_sqlite(path)
+        .then(|| companion_sqlite_path(path).and_then(|cp| read_single_stamp(&cp)))
+        .flatten();
+    Some(FileStamp { primary, companion })
+}
+
+fn fast_meta_for_recheck(path: &Path) -> Option<FastFileMeta> {
+    let meta = std::fs::metadata(path).ok()?;
+    let modified_epoch = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_secs());
+    Some(FastFileMeta {
+        size_bytes: meta.len(),
+        modified_epoch,
+        is_cloud_placeholder: false,
+    })
+}
+
+fn sort_finding_pairs(pairs: &mut [(Finding, Option<u64>)]) {
+    pairs.sort_by_cached_key(|(f, _)| {
         let is_info = f.severity == Severity::Info;
         let tier = if is_info {
             0u8

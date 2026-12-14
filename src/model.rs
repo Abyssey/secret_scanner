@@ -68,6 +68,7 @@ pub struct RawFinding {
     pub masked_match: String,
     pub paired_id: Option<String>,
     pub remediation_hint: String,
+    pub secret_fp: Option<u64>,
 }
 
 impl Drop for RawFinding {
@@ -76,7 +77,12 @@ impl Drop for RawFinding {
         if let Some(ref mut id) = self.paired_id {
             id.zeroize();
         }
+        self.secret_fp = None;
     }
+}
+
+fn is_zero_usize(v: &usize) -> bool {
+    *v == 0
 }
 
 impl RawFinding {
@@ -103,6 +109,8 @@ impl RawFinding {
             paired_id: self.paired_id.take(),
             remediation_hint: std::mem::take(&mut self.remediation_hint),
             removed: false,
+            reuse_group: None,
+            reuse_file_count: 0,
         }
     }
 }
@@ -124,6 +132,10 @@ pub struct Finding {
     pub paired_id: Option<String>,
     pub remediation_hint: String,
     pub removed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reuse_group: Option<String>,
+    #[serde(default, skip_serializing_if = "is_zero_usize")]
+    pub reuse_file_count: usize,
 }
 
 impl Drop for Finding {

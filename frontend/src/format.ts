@@ -3,6 +3,7 @@ import type {
   FindingCategory,
   FileGroup,
   ResultsTab,
+  ScanSnapshot,
   Severity,
   SeveritySection,
 } from "./types";
@@ -10,6 +11,10 @@ import type {
 const NUMBER_FMT = new Intl.NumberFormat("ko-KR");
 const DATE_SHORT_FMT = new Intl.DateTimeFormat("ko-KR", {
   dateStyle: "short",
+});
+const RECEIPT_TIME_FMT = new Intl.DateTimeFormat("ko-KR", {
+  dateStyle: "medium",
+  timeStyle: "short",
 });
 
 export const CATEGORY_LABELS: Record<FindingCategory, string> = {
@@ -240,6 +245,7 @@ export function groupFindings(
     }
 
     const pairedId = f.paired_id?.trim() || null;
+    const reuseGroup = f.reuse_group?.trim() || null;
     const existing = map.get(f.path);
     if (!existing) {
       map.set(f.path, {
@@ -252,6 +258,7 @@ export function groupFindings(
         firstId: f.id,
         hasPairedId: pairedId !== null,
         pairedIds: pairedId ? [pairedId] : [],
+        reuseGroups: reuseGroup ? [reuseGroup] : [],
         items: [f],
       });
     } else {
@@ -263,6 +270,9 @@ export function groupFindings(
         if (!existing.pairedIds.includes(pairedId)) {
           existing.pairedIds.push(pairedId);
         }
+      }
+      if (reuseGroup && !existing.reuseGroups.includes(reuseGroup)) {
+        existing.reuseGroups.push(reuseGroup);
       }
       existing.removed = existing.removed && f.removed;
       existing.items.push(f);
@@ -435,4 +445,101 @@ export function formatTargetRootsSummary(roots: readonly string[]): string {
   const formatted = roots.map(formatDisplayRoot);
   if (formatted.length <= 3) return formatted.join(", ");
   return `${formatted.slice(0, 3).join(", ")} 외 ${formatCount(formatted.length - 3)}개`;
+}
+
+export interface ReuseSibling {
+  path: string;
+  fileName: string;
+  displayName: string;
+  parentPath: string;
+  sharedCount: number;
+}
+
+export function getActiveReuseSiblings(
+  allFindings: readonly Finding[],
+  targetPath: string,
+  targetGroups: readonly string[],
+): ReuseSibling[] {
+  if (targetGroups.length === 0) return [];
+  const targetSet = new Set(targetGroups);
+  const byPath = new Map<
+    string,
+    { fileName: string; displayName: string; parentPath: string; shared: Set<string> }
+  >();
+
+  for (const f of allFindings) {
+    if (isResolvedFinding(f) || f.path === targetPath) continue;
+    const rg = f.reuse_group?.trim();
+    if (!rg || !targetSet.has(rg)) continue;
+    let entry = byPath.get(f.path);
+    if (!entry) {
+      entry = {
+        fileName: f.file_name,
+        displayName: formatDisplayFileName(f.path, f.file_name),
+        parentPath: compactParentPath(f.path),
+        shared: new Set<string>(),
+      };
+      byPath.set(f.path, entry);
+    }
+    entry.shared.add(rg);
+  }
+
+  return Array.from(byPath.entries())
+    .map(([path, info]) => ({
+      path,
+      fileName: info.fileName,
+      displayName: info.displayName,
+      parentPath: info.parentPath,
+      sharedCount: info.shared.size,
+    }))
+    .sort((a, b) => a.displayName.localeCompare(b.displayName, "ko-KR"));
+}
+
+export function countCleanedFiles(findings: readonly Finding[]): number {
+  const byPath = new Map<string, boolean>();
+  for (const f of findings) {
+    const prev = byPath.get(f.path);
+    const resolved = isResolvedFinding(f);
+    byPath.set(f.path, prev === undefined ? resolved : prev && resolved);
+  }
+  let cleaned = 0;
+  for (const allRemoved of byPath.values()) {
+    if (allRemoved) cleaned += 1;
+  }
+  return cleaned;
+}
+
+export function buildZeroSecretReceipt(params: {
+  scopeLabel: string;
+  snapshot: ScanSnapshot;
+  binarySha256?: string;
+}): string {
+  const { scopeLabel, snapshot, binarySha256 } = params;
+  const counts = computeTabCounts(snapshot.findings);
+  const cleanedFiles = countCleanedFiles(snapshot.findings);
+
+  const unresolvedCritFiles = new Set<string>();
+  const unresolvedHighFiles = new Set<string>();
+  for (const f of snapshot.findings) {
+    if (isResolvedFinding(f) || f.category === "manual_review_memo") continue;
+    if (f.severity === "critical") unresolvedCritFiles.add(f.path);
+    else if (f.severity === "high") unresolvedHighFiles.add(f.path);
+  }
+
+  const lines = [
+    "[로컬 보안 점검 요약]",
+    `점검 일시: ${RECEIPT_TIME_FMT.format(new Date())}`,
+    `점검 범위: ${scopeLabel}`,
+    `검사 파일: ${formatCount(snapshot.scanned_files)}개 (${(snapshot.elapsed_ms / 1000).toFixed(2)}초)`,
+    `점검 상태: ${
+      counts.unresolved === 0
+        ? `전체 조치 완료${cleanedFiles > 0 ? ` (${formatCount(cleanedFiles)}개 파일 정리 확인)` : " (위험 파일 0개)"}`
+        : `미조치 ${formatCount(counts.unresolved)}개 (긴급 ${formatCount(unresolvedCritFiles.size)} · 주의 ${formatCount(unresolvedHighFiles.size)} · 암호화 ${formatCount(counts.encrypted)} / 정리됨 ${formatCount(cleanedFiles)}개)`
+    }`,
+  ];
+  if (binarySha256 && binarySha256 !== "unavailable") {
+    lines.push(`검증 바이너리(SHA-256 앞 16자리): ${binarySha256.slice(0, 16)}`);
+  }
+  lines.push("* 파일 경로·파일명·계정 정보는 포함되지 않았습니다.");
+  return lines.join("\n");
 }

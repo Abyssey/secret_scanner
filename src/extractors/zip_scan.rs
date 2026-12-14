@@ -163,6 +163,7 @@ pub fn scan_zip_archive<R: Read + Seek>(
                     masked_match: enc_hit.detail,
                     paired_id: None,
                     remediation_hint: "긴급 공지에 따라 압축 내부의 암호화된 파일 비밀번호를 교체하고 정리하세요.".to_string(),
+                    secret_fp: None,
                 });
             }
             continue;

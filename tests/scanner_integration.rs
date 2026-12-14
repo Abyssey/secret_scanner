@@ -3349,3 +3349,215 @@ fn scans_new_sticky_notes_notes_sdk_db_wal_and_legacy_snt_end_to_end() {
         "single-file scan of .db must also include companion -wal"
     );
 }
+
+#[test]
+fn cross_file_reuse_groups_duplicate_real_secrets_and_zeroizes_salt() {
+    let dir = TempDir::new("reuse_group");
+    let shared_secret = "ReuseBlast!2026#Key9";
+    let unique_secret = "UniqueOnlySecret!987654";
+
+    fs::write(
+        dir.path.join("memo.txt"),
+        format!("id : ops_admin\npw : {shared_secret}\n"),
+    )
+    .unwrap();
+    fs::write(
+        dir.path.join(".env"),
+        format!("SERVICE_PASSWORD={shared_secret}\n"),
+    )
+    .unwrap();
+
+    // Also store the exact same secret inside a .zip archive entry
+    let mut zip_cur = Cursor::new(Vec::new());
+    {
+        let mut zw = ZipWriter::new(&mut zip_cur);
+        zw.start_file("copy.txt", SimpleFileOptions::default())
+            .unwrap();
+        zw.write_all(format!("pw : {shared_secret}\n").as_bytes())
+            .unwrap();
+        zw.finish().unwrap();
+    }
+    fs::write(dir.path.join("backup.zip"), zip_cur.into_inner()).unwrap();
+
+    // Short low-entropy password across 2 files MUST NOT form a noisy reuse group
+    fs::write(dir.path.join("short_a.txt"), "id : alice\npw : 1234\n").unwrap();
+    fs::write(dir.path.join("short_b.txt"), "id : bob\npw : 1234\n").unwrap();
+
+    // Distinct high-entropy singleton secret MUST stay ungrouped
+    fs::write(
+        dir.path.join("single.txt"),
+        format!("API_TOKEN={unique_secret}\n"),
+    )
+    .unwrap();
+
+    let engine = ScannerEngine::new();
+    let snap = engine.run_blocking_scan(ScanRequest {
+        preset: ScanPreset::CustomPaths,
+        custom_paths: vec![dir.path.to_string_lossy().to_string()],
+        include_encrypted: true,
+        custom_keywords: vec![],
+        include_test_files: false,
+        include_wide_memo: false,
+    });
+
+    assert!(
+        engine.is_ephemeral_salt_zeroed(),
+        "ephemeral 256-bit salt MUST be zeroized immediately after scan completion"
+    );
+
+    let reused_files: Vec<(&str, &str, usize)> = snap
+        .findings
+        .iter()
+        .filter_map(|f| {
+            f.reuse_group
+                .as_deref()
+                .map(|rg| (f.file_name.as_str(), rg, f.reuse_file_count))
+        })
+        .collect();
+
+    for expected_file in ["memo.txt", ".env", "backup.zip"] {
+        assert!(
+            reused_files
+                .iter()
+                .any(|&(name, rg, count)| name == expected_file && rg == "dup-1" && count == 3),
+            "expected {expected_file} to belong to dup-1 with count 3; got {reused_files:#?}"
+        );
+    }
+
+    for excluded in ["short_a.txt", "short_b.txt", "single.txt"] {
+        assert!(
+            snap.findings
+                .iter()
+                .filter(|f| f.file_name == excluded)
+                .all(|f| f.reuse_group.is_none() && f.reuse_file_count == 0),
+            "{excluded} must NOT be assigned a reuse_group; got {:#?}",
+            snap.findings
+        );
+    }
+}
+
+#[test]
+fn recheck_auto_clears_inplace_redacted_text_and_sticky_notes_wal() {
+    let dir = TempDir::new("inplace_recheck");
+    let shared_pw = "LiveRedact!2026#Secret";
+
+    let memo_path = dir.path.join("memo.txt");
+    let copy_path = dir.path.join("copy.env");
+    let keep_path = dir.path.join("keep.txt");
+    fs::write(&memo_path, format!("id : ops\npw : {shared_pw}\n")).unwrap();
+    fs::write(&copy_path, format!("SERVICE_PASSWORD={shared_pw}\n")).unwrap();
+    fs::write(&keep_path, "API_SECRET=StillHereSecret!2026#Stay\n").unwrap();
+
+    let cache_dir = dir
+        .path
+        .join("AppData")
+        .join("Local")
+        .join("Microsoft")
+        .join("OneNote")
+        .join("16.0")
+        .join("cache");
+    fs::create_dir_all(&cache_dir).unwrap();
+
+    let clean_db_page = build_sqlite_leaf_page(4096, 100, "ordinary memo note");
+    let db_path = cache_dir.join("notes.sdk_recheck.db");
+    fs::write(&db_path, &clean_db_page).unwrap();
+
+    let write_wal = |wal_path: &Path, note_payload: &str| {
+        let wal_page2 = build_sqlite_leaf_page(4096, 0, note_payload);
+        let mut wal = vec![0u8; 32];
+        wal[0..4].copy_from_slice(&0x377F_0682u32.to_be_bytes());
+        wal[8..12].copy_from_slice(&4096u32.to_be_bytes());
+        wal[16..20].copy_from_slice(&0x1020_3040u32.to_be_bytes());
+        wal[20..24].copy_from_slice(&0x5060_7080u32.to_be_bytes());
+        let mut fh = [0u8; 24];
+        fh[0..4].copy_from_slice(&2u32.to_be_bytes());
+        fh[8..12].copy_from_slice(&0x1020_3040u32.to_be_bytes());
+        fh[12..16].copy_from_slice(&0x5060_7080u32.to_be_bytes());
+        wal.extend_from_slice(&fh);
+        wal.extend_from_slice(&wal_page2);
+        fs::write(wal_path, &wal).unwrap();
+    };
+
+    let wal_path = cache_dir.join("notes.sdk_recheck.db-wal");
+    let dirty_note = serde_json::to_string(
+        r#"{"deletedAt":"0001-01-01T00:00:00Z","document":{"content":[{"type":"paragraph","content":{"text":"id : sticky_ops"}},{"type":"paragraph","content":{"text":"pw : StickyRedact!2026#Now"}}]}}"#,
+    )
+    .unwrap();
+    write_wal(&wal_path, &dirty_note);
+
+    let engine = ScannerEngine::new();
+    let initial = engine.run_blocking_scan(ScanRequest {
+        preset: ScanPreset::CustomPaths,
+        custom_paths: vec![dir.path.to_string_lossy().to_string()],
+        include_encrypted: true,
+        custom_keywords: vec![],
+        include_test_files: false,
+        include_wide_memo: false,
+    });
+
+    assert!(
+        initial
+            .findings
+            .iter()
+            .any(|f| f.file_name == "memo.txt" && !f.removed && f.reuse_file_count == 2)
+    );
+    assert!(
+        initial
+            .findings
+            .iter()
+            .any(|f| f.file_name == "copy.env" && !f.removed && f.reuse_file_count == 2)
+    );
+    assert!(
+        initial
+            .findings
+            .iter()
+            .any(|f| f.file_name == "notes.sdk_recheck.db-wal" && !f.removed)
+    );
+
+    // Edit `memo.txt` and Sticky Notes `-wal` IN PLACE (files stay on disk, passwords removed)
+    fs::write(&memo_path, "회의 메모: 비밀번호 제거 완료\n").unwrap();
+    let cleaned_note = serde_json::to_string(
+        r#"{"deletedAt":"0001-01-01T00:00:00Z","document":{"content":[{"type":"paragraph","content":{"text":"sticky note cleaned"}}]}}"#,
+    )
+    .unwrap();
+    write_wal(&wal_path, &cleaned_note);
+
+    let updated = engine.recheck_removed();
+
+    assert!(
+        updated
+            .findings
+            .iter()
+            .filter(|f| f.file_name == "memo.txt")
+            .all(|f| f.removed),
+        "in-place redacted memo.txt MUST automatically mark removed=true; got {:#?}",
+        updated.findings
+    );
+    assert!(
+        updated
+            .findings
+            .iter()
+            .filter(|f| f.file_name == "notes.sdk_recheck.db-wal")
+            .all(|f| f.removed),
+        "in-place cleaned Sticky Notes -wal MUST automatically mark removed=true; got {:#?}",
+        updated.findings
+    );
+
+    let copy_secret = updated
+        .findings
+        .iter()
+        .find(|f| f.file_name == "copy.env" && f.reuse_group.is_some())
+        .expect("copy.env secret finding should remain active");
+    assert!(!copy_secret.removed);
+    assert_eq!(
+        copy_secret.reuse_file_count, 1,
+        "remaining active reuse count must drop to 1 after memo.txt redaction"
+    );
+
+    let keep_finding = updated
+        .findings
+        .iter()
+        .find(|f| f.file_name == "keep.txt")
+        .expect("keep.txt finding must exist");
+    assert!(!keep_finding.removed);
+}

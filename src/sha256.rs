@@ -2,6 +2,8 @@ use std::fs::File;
 use std::io::Read;
 use std::path::Path;
 
+use zeroize::Zeroize;
+
 const K: [u32; 64] = [
     0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
     0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
@@ -65,7 +67,7 @@ impl Sha256 {
         }
     }
 
-    pub fn finalize_hex(mut self) -> String {
+    pub fn finalize_bytes(mut self) -> [u8; 32] {
         let bit_len = self.total_len.wrapping_mul(8);
         self.buf[self.buf_len] = 0x80;
         self.buf_len += 1;
@@ -85,10 +87,19 @@ impl Sha256 {
         let block = self.buf;
         self.compress(&block);
 
+        let mut digest = [0u8; 32];
+        for (idx, word) in self.state.iter().enumerate() {
+            digest[idx * 4..idx * 4 + 4].copy_from_slice(&word.to_be_bytes());
+        }
+        digest
+    }
+
+    pub fn finalize_hex(self) -> String {
+        let digest = self.finalize_bytes();
         let mut out = String::with_capacity(64);
-        for word in self.state {
+        for b in digest {
             use std::fmt::Write as _;
-            let _ = write!(&mut out, "{word:08x}");
+            let _ = write!(&mut out, "{b:02x}");
         }
         out
     }
@@ -140,6 +151,28 @@ impl Sha256 {
         self.state[6] = self.state[6].wrapping_add(g);
         self.state[7] = self.state[7].wrapping_add(h);
     }
+}
+
+impl Drop for Sha256 {
+    fn drop(&mut self) {
+        self.state.zeroize();
+        self.buf.zeroize();
+        self.buf_len = 0;
+        self.total_len = 0;
+    }
+}
+
+pub fn salted_u64(salt: &[u8; 32], data: &[u8]) -> u64 {
+    let mut h = Sha256::new();
+    h.update(salt);
+    h.update(&[0x00]);
+    h.update(data);
+    let mut digest = h.finalize_bytes();
+    let out = u64::from_be_bytes([
+        digest[0], digest[1], digest[2], digest[3], digest[4], digest[5], digest[6], digest[7],
+    ]);
+    digest.zeroize();
+    out
 }
 
 pub fn sha256_bytes(data: &[u8]) -> String {
@@ -195,5 +228,22 @@ mod tests {
             sha256_bytes(b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"),
             "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
         );
+    }
+
+    #[test]
+    fn salted_u64_is_deterministic_and_salt_sensitive() {
+        let salt_a = [0x11u8; 32];
+        let salt_b = [0x22u8; 32];
+        let fp1 = salted_u64(&salt_a, b"ReuseBlast!2026");
+        let fp2 = salted_u64(&salt_a, b"ReuseBlast!2026");
+        let fp3 = salted_u64(&salt_b, b"ReuseBlast!2026");
+        assert_eq!(fp1, fp2);
+        assert_ne!(fp1, fp3);
+
+        // Verify domain separation byte (0x00) distinguishes split boundaries.
+        let mut salt_x = [b'a'; 32];
+        salt_x[31] = b'b';
+        let salt_y = [b'a'; 32];
+        assert_ne!(salted_u64(&salt_x, b"c"), salted_u64(&salt_y, b"bc"));
     }
 }

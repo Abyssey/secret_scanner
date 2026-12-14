@@ -7,6 +7,40 @@ use std::path::{Path, PathBuf};
 use crate::targets::should_skip_dir;
 
 const FILE_CHUNK_SIZE: usize = 64;
+const UNC_FILE_CHUNK_SIZE: usize = 4;
+const UNC_IO_THREADS: usize = 32;
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn is_windows_unc_path(path: &Path) -> bool {
+    let bytes = path.as_os_str().as_encoded_bytes();
+    if bytes.len() >= 8
+        && (bytes[..8].eq_ignore_ascii_case(br"\\?\UNC\")
+            || bytes[..8].eq_ignore_ascii_case(b"//?/UNC/"))
+    {
+        return true;
+    }
+    if bytes.starts_with(br"\\?\")
+        || bytes.starts_with(br"\\.\")
+        || bytes.starts_with(b"//?/")
+        || bytes.starts_with(b"//./")
+    {
+        return false;
+    }
+    bytes.starts_with(br"\\") || bytes.starts_with(b"//")
+}
+
+#[inline]
+fn is_unc_root_for_runtime(path: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        is_windows_unc_path(path)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        false
+    }
+}
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct FastFileMeta {
@@ -25,25 +59,56 @@ pub fn walk_roots_parallel<F>(
     if roots.is_empty() {
         return;
     }
-    rayon::scope(|s| {
-        for root in roots {
-            let root_clone = root.clone();
-            s.spawn(move |scope| {
-                if cancel_check() {
-                    return;
-                }
-                if root_clone.is_file() {
-                    if let Ok(meta) = std::fs::symlink_metadata(&root_clone) {
-                        on_file(&root_clone, meta_from_std(&meta));
+    let has_unc_root = roots.iter().any(|r| is_unc_root_for_runtime(r));
+    let run_walk = || {
+        rayon::scope(|s| {
+            for root in roots {
+                let root_clone = root.clone();
+                let root_chunk_size = if is_unc_root_for_runtime(&root_clone) {
+                    UNC_FILE_CHUNK_SIZE
+                } else {
+                    FILE_CHUNK_SIZE
+                };
+                s.spawn(move |scope| {
+                    if cancel_check() {
+                        return;
                     }
-                    return;
-                }
-                if root_clone.is_dir() {
-                    walk_dir_task(&root_clone, 0, scope, cancel_check, on_file);
-                }
-            });
-        }
-    });
+                    if root_clone.is_file() {
+                        if let Ok(meta) = std::fs::symlink_metadata(&root_clone) {
+                            on_file(&root_clone, meta_from_std(&meta));
+                        }
+                        return;
+                    }
+                    if root_clone.is_dir() {
+                        walk_dir_task(
+                            &root_clone,
+                            0,
+                            root_chunk_size,
+                            scope,
+                            cancel_check,
+                            on_file,
+                        );
+                    }
+                });
+            }
+        });
+    };
+
+    if has_unc_root
+        && let Ok(pool) = rayon::ThreadPoolBuilder::new()
+            .num_threads(UNC_IO_THREADS)
+            .build()
+    {
+        pool.install(run_walk);
+        // Synchronously release & zeroize TLS scratch/parser buffers on all UNC worker threads
+        // before dropping the pool so no freed/unjoined worker holds scan buffers.
+        pool.broadcast(|_| {
+            crate::extractors::release_thread_local_scratch();
+            crate::ast_filter::release_thread_local_parser();
+        });
+    } else {
+        run_walk();
+    }
 }
 
 fn meta_from_std(meta: &std::fs::Metadata) -> FastFileMeta {
@@ -73,28 +138,30 @@ fn dispatch_dir_work<'scope, F>(
     subdirs: Vec<PathBuf>,
     files: Vec<(PathBuf, FastFileMeta)>,
     next_depth: usize,
+    chunk_size: usize,
     scope: &rayon::Scope<'scope>,
     cancel_check: &'scope (dyn Fn() -> bool + Sync),
     on_file: &'scope F,
 ) where
     F: Fn(&Path, FastFileMeta) + Sync,
 {
-    if subdirs.len() <= 1 && files.len() < 8 {
+    let is_unc_mode = chunk_size < FILE_CHUNK_SIZE;
+    if !is_unc_mode && subdirs.len() <= 1 && files.len() < 8 {
         for sub in subdirs {
-            walk_dir_task(&sub, next_depth, scope, cancel_check, on_file);
+            walk_dir_task(&sub, next_depth, chunk_size, scope, cancel_check, on_file);
         }
     } else {
         for sub in subdirs {
             scope.spawn(move |s| {
-                walk_dir_task(&sub, next_depth, s, cancel_check, on_file);
+                walk_dir_task(&sub, next_depth, chunk_size, s, cancel_check, on_file);
             });
         }
     }
 
-    if files.len() > FILE_CHUNK_SIZE {
+    if files.len() > chunk_size {
         let mut iter = files.into_iter();
-        let mut pending: Vec<(PathBuf, FastFileMeta)> = Vec::with_capacity(FILE_CHUNK_SIZE);
-        while pending.len() < FILE_CHUNK_SIZE {
+        let mut pending: Vec<(PathBuf, FastFileMeta)> = Vec::with_capacity(chunk_size);
+        while pending.len() < chunk_size {
             if let Some(item) = iter.next() {
                 pending.push(item);
             } else {
@@ -102,8 +169,10 @@ fn dispatch_dir_work<'scope, F>(
             }
         }
         let mut remainder: Vec<(PathBuf, FastFileMeta)> = iter.collect();
-        while remainder.len() > FILE_CHUNK_SIZE {
-            let chunk: Vec<(PathBuf, FastFileMeta)> = remainder.drain(..FILE_CHUNK_SIZE).collect();
+        // Split from the back (`O(N)` total) rather than `drain(..chunk_size)` (`O(N^2 / chunk_size)`).
+        while remainder.len() > chunk_size {
+            let split = remainder.len() - chunk_size;
+            let chunk = remainder.split_off(split);
             scope.spawn(move |_| {
                 for (path, meta) in chunk {
                     if cancel_check() {
@@ -188,6 +257,7 @@ pub(super) fn encode_win32_search_pattern_units(units: &[u16]) -> Vec<u16> {
 fn walk_dir_task<'scope, F>(
     dir: &Path,
     depth: usize,
+    chunk_size: usize,
     scope: &rayon::Scope<'scope>,
     cancel_check: &'scope (dyn Fn() -> bool + Sync),
     on_file: &'scope F,
@@ -224,13 +294,22 @@ fn walk_dir_task<'scope, F>(
         }
     }
 
-    dispatch_dir_work(subdirs, files, depth + 1, scope, cancel_check, on_file);
+    dispatch_dir_work(
+        subdirs,
+        files,
+        depth + 1,
+        chunk_size,
+        scope,
+        cancel_check,
+        on_file,
+    );
 }
 
 #[cfg(windows)]
 fn walk_dir_task<'scope, F>(
     dir: &Path,
     depth: usize,
+    chunk_size: usize,
     scope: &rayon::Scope<'scope>,
     cancel_check: &'scope (dyn Fn() -> bool + Sync),
     on_file: &'scope F,
@@ -246,7 +325,15 @@ fn walk_dir_task<'scope, F>(
         return;
     }
 
-    dispatch_dir_work(subdirs, files, depth + 1, scope, cancel_check, on_file);
+    dispatch_dir_work(
+        subdirs,
+        files,
+        depth + 1,
+        chunk_size,
+        scope,
+        cancel_check,
+        on_file,
+    );
 }
 
 #[cfg(windows)]
@@ -463,5 +550,12 @@ mod tests {
         let long_str = String::from_utf16_lossy(&long_out[..long_out.len() - 1]);
         assert!(long_str.starts_with(r"\\?\C:\Users\"));
         assert!(long_str.ends_with(r"\*"));
+
+        assert!(is_windows_unc_path(Path::new(r"\\wsl.localhost\Ubuntu\home")));
+        assert!(is_windows_unc_path(Path::new(r"\\?\UNC\wsl.localhost\Ubuntu\home")));
+        assert!(is_windows_unc_path(Path::new(r"\\?\unc\wsl.localhost\Ubuntu\home")));
+        assert!(!is_windows_unc_path(Path::new(r"\\?\C:\Users\User")));
+        assert!(!is_windows_unc_path(Path::new(r"C:\Users\User")));
+        assert!(!is_windows_unc_path(Path::new("/home/user")));
     }
 }

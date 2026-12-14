@@ -2846,3 +2846,181 @@ fn red_team_v241_wave2_end_to_end() {
         "JSON resource \"id\" must not elevate severity to Critical"
     );
 }
+
+#[test]
+fn v242_vendor_agnostic_log_jwt_uri_and_template_precision() {
+    let dir = TempDir::new("v242_precision");
+
+    // Helper: base64url JWTs:
+    // 1. Expired in 2022: {"alg":"RS256","typ":"JWT"} + {"sub":"u1","exp":1665186589}
+    let expired_jwt = "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJ1MSIsImV4cCI6MTY2NTE4NjU4OX0.SigExpired2022AbcDef012345";
+    // 2. Short-lived 1h OIDC id_token+jwt: {"alg":"RS256","typ":"id_token+jwt"} + {"sub":"u1","iat":1797171252}
+    let short_lived_id_jwt = "eyJhbGciOiJSUzI1NiIsInR5cCI6ImlkX3Rva2VuK2p3dCJ9.eyJzdWIiOiJ1MSIsImlhdCI6MTc5NzE3MTI1Mn0.SigShortLivedAbcDef012345";
+    // 3. Permanent non-expiring service_role JWT: {"alg":"HS256","typ":"JWT"} + {"sub":"svc","role":"service_role"}
+    let permanent_jwt = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJzdmMiLCJyb2xlIjoic2VydmljZV9yb2xlIn0.SigActiveLiveAbcDef012345";
+
+    // 1. Expired JWT in system.yaml & export.html -> must produce 0 findings
+    fs::write(dir.path.join("system.yaml"), format!("token: {expired_jwt}\n")).unwrap();
+    fs::write(
+        dir.path.join("export.html"),
+        format!("<html><body>\"{expired_jwt}\"</body></html>\n"),
+    )
+    .unwrap();
+
+    // 2. Diagnostic Logs/ folder: ephemeral trace noise skipped, CWE-532 permanent secrets (including
+    //    permanent JWT, camelCase stripeSecret, and AWS/DB_PASSWORD) kept, and Logs/passwords.txt +
+    //    Logs/login.json stay fully scanned!
+    let logs_dir = dir.path.join("DesktopApp").join("Logs");
+    fs::create_dir_all(&logs_dir).unwrap();
+    fs::write(
+        logs_dir.join("client.log"),
+        format!(
+            "INFO args: --remoting-auth-token=xG_Z9kLm2Pq8XiNw --app-pid=42\n\
+             DEBUG \"auth-token\": \"pRb-7mN2qX8kLqFQ\"\n\
+             DEBUG Launching URL using user token: customapp://launch/12345\n\
+             DEBUG Updating id token: {short_lived_id_jwt}\n"
+        ),
+    )
+    .unwrap();
+    fs::write(
+        logs_dir.join("client-tracing.json"),
+        format!(r#"{{"token":"{short_lived_id_jwt}","accessToken":"{short_lived_id_jwt}"}}"#),
+    )
+    .unwrap();
+    let fake_aws = ["AKIA", "IOSFODNN7REALKEY"].concat();
+    let fake_whsec = ["whsec_", "9kLm2Pq8XiNw01AbCdEf"].concat();
+    fs::write(
+        logs_dir.join("backend_leak.log"),
+        format!(
+            "ERROR DB_PASSWORD=ProdLeakPass!99xZ\n\
+             ERROR AWS={fake_aws}\n\
+             ERROR stripeSecret={fake_whsec}\n\
+             ERROR Authorization: Bearer {permanent_jwt}\n"
+        ),
+    )
+    .unwrap();
+    fs::write(logs_dir.join("passwords.txt"), "id : ops_admin\npw : OpsPass!99\n").unwrap();
+    fs::write(
+        logs_dir.join("login.json"),
+        format!(r#"{{"access_token":"{short_lived_id_jwt}"}}"#),
+    )
+    .unwrap();
+
+    // 3. Home-level dot-IDE extensions/ bundled JRE template skipped, while project `.github/extensions` stays scanned!
+    let ide_ext = dir
+        .path
+        .join("Users")
+        .join("dev")
+        .join(".custom-ide")
+        .join("extensions")
+        .join("lang.java-1.0")
+        .join("jre")
+        .join("conf");
+    fs::create_dir_all(&ide_ext).unwrap();
+    fs::write(
+        ide_ext.join("jmxremote.password.template"),
+        "# hashedPassword = base64_encoded_64_byte_salt W base64_encoded_hash\n",
+    )
+    .unwrap();
+    let repo_gh_ext = dir.path.join("repo").join(".github").join("extensions");
+    fs::create_dir_all(&repo_gh_ext).unwrap();
+    fs::write(
+        repo_gh_ext.join("deploy.env"),
+        "DEPLOY_API_KEY=RealGithubExtKey99!xZ\n",
+    )
+    .unwrap();
+
+    // 4. Windows-style ProgramData/<Vendor>/Logs: ephemeral IPC noise filtered by content rules,
+    //    while real CWE-532 server log leak in ProgramData/PostgreSQL/log/postgresql.log MUST be caught!
+    let pd_logs = dir.path.join("ProgramData").join("HardwareUtil").join("Logs");
+    fs::create_dir_all(&pd_logs).unwrap();
+    fs::write(
+        pd_logs.join("daemon.log"),
+        "INFO --remoting-auth-token=aB3cD4eF5gH6iJ7k --app-pid=99\n",
+    )
+    .unwrap();
+    let pd_pg_logs = dir.path.join("ProgramData").join("PostgreSQL").join("log");
+    fs::create_dir_all(&pd_pg_logs).unwrap();
+    fs::write(
+        pd_pg_logs.join("postgresql.log"),
+        "FATAL password authentication failed: postgresql://postgres:ProdDbPass!99@10.0.0.5/app\n",
+    )
+    .unwrap();
+
+    // 5. Real auth.json with expired id_token + live refresh_token -> still caught via refresh_token
+    fs::write(
+        dir.path.join("auth.json"),
+        format!(
+            "{{\n  \"id_token\": \"{expired_jwt}\",\n  \"refresh_token\": \"rt.1RealLiveRefreshToken99xZqAbc\"\n}}\n"
+        ),
+    )
+    .unwrap();
+
+    let snap = ScannerEngine::new().run_blocking_scan(ScanRequest {
+        preset: ScanPreset::CustomPaths,
+        custom_paths: vec![dir.path.to_string_lossy().into_owned()],
+        include_encrypted: false,
+        custom_keywords: vec![],
+        include_test_files: false,
+        include_wide_memo: false,
+    });
+
+    for suppressed in [
+        "system.yaml",
+        "export.html",
+        "client.log",
+        "client-tracing.json",
+        "jmxremote.password.template",
+        "daemon.log",
+    ] {
+        assert!(
+            !snap.findings.iter().any(|f| f.file_name == suppressed),
+            "Expected {suppressed} to have 0 findings, got: {:#?}",
+            snap.findings
+                .iter()
+                .filter(|f| f.file_name == suppressed)
+                .collect::<Vec<_>>()
+        );
+    }
+
+    let leak_hits: Vec<_> = snap
+        .findings
+        .iter()
+        .filter(|f| f.file_name == "backend_leak.log")
+        .collect();
+    assert_eq!(
+        leak_hits.len(),
+        4,
+        "All 4 CWE-532 permanent secrets (DB_PASSWORD, AWS, stripeSecret, permanent Bearer JWT) in backend_leak.log must be caught, got {leak_hits:#?}"
+    );
+    assert!(
+        snap.findings
+            .iter()
+            .any(|f| f.file_name == "passwords.txt" && f.paired_id.as_deref() == Some("ops_admin")),
+        "User passwords.txt inside Logs/ must still be detected with paired_id"
+    );
+    assert!(
+        snap.findings.iter().any(|f| f.file_name == "login.json"),
+        "Logs/login.json must NOT be misclassified as a diagnostic trace log"
+    );
+    assert!(
+        snap.findings.iter().any(|f| f.file_name == "deploy.env"),
+        "repo/.github/extensions/deploy.env must NOT be pruned"
+    );
+    assert!(
+        snap.findings
+            .iter()
+            .any(|f| f.file_name == "postgresql.log" && f.rule_id == "secret.db_connection_uri"),
+        "CWE-532 DB URI in ProgramData/PostgreSQL/log/postgresql.log must be detected"
+    );
+    let auth_hits: Vec<_> = snap
+        .findings
+        .iter()
+        .filter(|f| f.file_name == "auth.json")
+        .collect();
+    assert_eq!(
+        auth_hits.len(),
+        1,
+        "auth.json should report only live refresh_token (skipping expired id_token), got {auth_hits:#?}"
+    );
+}

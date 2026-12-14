@@ -612,6 +612,8 @@ pub fn should_skip_dir(path: &Path) -> bool {
     };
     let mut name_has_skip_match = false;
     let mut is_uwp_cache_name = false;
+    let mut is_extensions_dir = false;
+    let mut is_ide_server_runtime_subdir = false;
     with_ascii_lower(name, |lower| {
         name_has_skip_match = matches!(
             lower,
@@ -741,6 +743,9 @@ pub fn should_skip_dir(path: &Path) -> bool {
         ) || lower.ends_with(".egg-info")
             || lower.ends_with(".dist-info");
         if !name_has_skip_match {
+            is_extensions_dir = lower == "extensions";
+            is_ide_server_runtime_subdir =
+                matches!(lower, "bin" | "extensions" | "cli" | "data");
             is_uwp_cache_name = matches!(
                 lower,
                 "localcache"
@@ -753,6 +758,61 @@ pub fn should_skip_dir(path: &Path) -> bool {
         }
     });
     if name_has_skip_match {
+        return true;
+    }
+    // Prune heavy runtime subdirectories (`bin/`, `extensions/`, `cli/`, `data/`) inside home-level
+    // remote IDE server dot-directories (e.g. `~/.antigravity-ide-server/{bin,extensions,data}`),
+    // while keeping top-level `.env`/config files and infra server dot-dirs (`.mcp-server`, `.auth-server`, etc.) scanned.
+    if is_ide_server_runtime_subdir
+        && let Some(parent) = path.parent()
+        && let Some(parent_name) = parent.file_name().and_then(|n| n.to_str())
+        && parent_name.starts_with('.')
+        && parent.parent().is_some_and(is_user_home_dir)
+    {
+        let parent_lower = parent_name.to_ascii_lowercase();
+        if (parent_lower.ends_with("-server") || parent_lower.ends_with("-server-insiders"))
+            && !matches!(
+                parent_lower.as_str(),
+                ".mcp-server"
+                    | ".auth-server"
+                    | ".oauth-server"
+                    | ".vault-server"
+                    | ".ssh-server"
+                    | ".vpn-server"
+                    | ".db-server"
+                    | ".prod-server"
+                    | ".api-server"
+                    | ".proxy-server"
+                    | ".mail-server"
+                    | ".git-server"
+            )
+        {
+            return true;
+        }
+    }
+    if is_extensions_dir
+        && let Some(parent) = path.parent()
+        && let Some(parent_name) = parent.file_name().and_then(|n| n.to_str())
+        && parent_name.starts_with('.')
+        && parent.parent().is_some_and(is_user_home_dir)
+        && !matches!(
+            parent_name.to_ascii_lowercase().as_str(),
+            ".config"
+                | ".local"
+                | ".ssh"
+                | ".aws"
+                | ".azure"
+                | ".docker"
+                | ".gcloud"
+                | ".gnupg"
+                | ".kube"
+                | ".cargo"
+                | ".github"
+                | ".gitlab"
+                | ".devcontainer"
+                | ".vault"
+        )
+    {
         return true;
     }
 
@@ -768,6 +828,7 @@ pub fn should_skip_dir(path: &Path) -> bool {
                 ".codex",
                 ".cursor",
                 ".windsurf",
+                ".agents",
                 ".git",
                 ".cargo",
                 ".m2",
@@ -936,19 +997,25 @@ pub fn should_skip_dir(path: &Path) -> bool {
         }
     }
 
-    // Principled credential-subdir allowlist for AI CLI dot-directories:
-    // Top-level files inside `/.gemini/`, `/.claude/`, `/.codex/`, `/.cursor/`, `/.windsurf/`
+    // Principled credential-subdir allowlist for AI CLI / agent dot-directories:
+    // Top-level files inside `/.gemini/`, `/.claude/`, `/.codex/`, `/.cursor/`, `/.windsurf/`, `/.agents/`
     // stay 100% scanned, while subdirectories are pruned unless their first segment stores auth/config.
-    let is_ai_cli_non_auth_subdir =
-        ["/.gemini/", "/.claude/", "/.codex/", "/.cursor/", "/.windsurf/"]
-            .iter()
-            .any(|cli_root| {
-                path_lower.split_once(cli_root).is_some_and(|(_, tail)| {
-                    let first = tail.split('/').next().unwrap_or("");
-                    !first.is_empty()
-                        && !matches!(first, "auth" | "credentials" | "mcp" | "keys" | "profiles")
-                })
-            });
+    let is_ai_cli_non_auth_subdir = [
+        "/.gemini/",
+        "/.claude/",
+        "/.codex/",
+        "/.cursor/",
+        "/.windsurf/",
+        "/.agents/",
+    ]
+    .iter()
+    .any(|cli_root| {
+        path_lower.split_once(cli_root).is_some_and(|(_, tail)| {
+            let first = tail.split('/').next().unwrap_or("");
+            !first.is_empty()
+                && !matches!(first, "auth" | "credentials" | "mcp" | "keys" | "profiles")
+        })
+    });
     if is_ai_cli_non_auth_subdir {
         return true;
     }
@@ -988,7 +1055,6 @@ pub fn should_skip_dir(path: &Path) -> bool {
         || path_lower.ends_with("/users/default")
         || path_lower.ends_with("/users/default user")
         || path_lower.ends_with("/library/caches")
-        || path_lower.ends_with("/.vscode/extensions")
         || path_lower.ends_with("/.local/opt")
         || path_lower.ends_with("/.local/lib")
         || path_lower.ends_with("/.local/bin")
@@ -1025,6 +1091,48 @@ pub fn should_skip_dir(path: &Path) -> bool {
         path_str,
         "/proc" | "/sys" | "/dev" | "/run" | "/usr" | "/snap" | "/tmp" | "/var/tmp"
     )
+}
+
+fn is_root_anchored_home_container(gp: &Path) -> bool {
+    let Some(anc) = gp.parent() else {
+        return true;
+    };
+    let lower_raw = anc.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
+    let norm = lower_raw
+        .strip_prefix("//?/unc/")
+        .or_else(|| lower_raw.strip_prefix("//?/"))
+        .unwrap_or(&lower_raw)
+        .trim_end_matches('/');
+    // Filesystem root `/`, Windows drive root `c:`, WSL mount `/mnt/c`, or UNC share `//wsl.localhost/<distro>`
+    if norm.is_empty()
+        || (norm.len() == 2 && norm.as_bytes()[0].is_ascii_alphabetic() && norm.as_bytes()[1] == b':')
+    {
+        return true;
+    }
+    if norm.starts_with("/mnt/") && norm.len() == 6 && norm.as_bytes()[5].is_ascii_alphabetic() {
+        return true;
+    }
+    // `//wsl.localhost/<distro>` or `//wsl$/<distro>` or `wsl.localhost/<distro>` (stripped `//?/unc/`)
+    let stripped = norm.trim_start_matches('/');
+    let mut segs = stripped.split('/');
+    matches!(segs.next(), Some("wsl.localhost" | "wsl$"))
+        && segs.next().is_some_and(|d| !d.is_empty())
+        && segs.next().is_none()
+}
+
+fn is_user_home_dir(dir: &Path) -> bool {
+    let Some(name) = dir.file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+    if name.eq_ignore_ascii_case("root") && is_root_anchored_home_container(dir) {
+        return true;
+    }
+    dir.parent().is_some_and(|gp| {
+        gp.file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|g| g.eq_ignore_ascii_case("home") || g.eq_ignore_ascii_case("users"))
+            && is_root_anchored_home_container(gp)
+    })
 }
 
 pub fn is_manual_memo_priority_dir(path: &Path) -> bool {
@@ -1381,6 +1489,40 @@ mod tests {
         assert!(!should_skip_dir(Path::new(
             "/mnt/c/Users/User/AppData/Roaming/Code/User"
         )));
+
+        // Home-level dot-IDE extensions/ and remote IDE `.*-server/{bin,extensions,cli,data}` pruning,
+        // while preserving top-level `.env`, infra dot-servers, project dot-dirs, cloud dot-dirs, and ProgramData logs
+        assert!(should_skip_dir(Path::new("/home/user/.antigravity/extensions")));
+        assert!(should_skip_dir(Path::new("/mnt/c/Users/User/.antigravity-ide/extensions")));
+        assert!(should_skip_dir(Path::new("/home/user/.zed/extensions")));
+        assert!(should_skip_dir(Path::new("/home/user/.antigravity-ide-server/bin")));
+        assert!(should_skip_dir(Path::new("/home/user/.antigravity-ide-server/extensions")));
+        assert!(should_skip_dir(Path::new("/home/user/.antigravity-ide-server/data")));
+        assert!(!should_skip_dir(Path::new("/home/user/.antigravity-ide-server")));
+        assert!(!should_skip_dir(Path::new("/home/user/.mcp-server")));
+        assert!(!should_skip_dir(Path::new("/home/user/.mcp-server/data")));
+        assert!(!should_skip_dir(Path::new("/home/user/.auth-server/bin")));
+        assert!(!should_skip_dir(Path::new("/home/user/.vault-server/data")));
+        assert!(!should_skip_dir(Path::new("/home/user/repo/users/alice/.custom/extensions")));
+        assert!(should_skip_dir(Path::new("//wsl.localhost/Ubuntu/home/abyss/.antigravity-ide-server/bin")));
+        assert!(should_skip_dir(Path::new("//wsl.localhost/Ubuntu/root/.antigravity-ide-server/extensions")));
+        #[cfg(windows)]
+        {
+            assert!(should_skip_dir(Path::new(r"\\wsl.localhost\Ubuntu\home\abyss\.antigravity-ide-server\bin")));
+            assert!(should_skip_dir(Path::new(r"\\wsl.localhost\Ubuntu\root\.antigravity-ide-server\extensions")));
+        }
+        assert!(should_skip_dir(Path::new("/home/user/.agents/skills")));
+        assert!(!should_skip_dir(Path::new("/home/user/.agents")));
+        assert!(!should_skip_dir(Path::new("/home/user/.agents/auth")));
+        assert!(!should_skip_dir(Path::new("/home/user/Desktop/extensions")));
+        assert!(!should_skip_dir(Path::new("/home/user/.config/extensions")));
+        assert!(!should_skip_dir(Path::new("/home/user/.azure/extensions")));
+        assert!(!should_skip_dir(Path::new("/home/user/.docker/extensions")));
+        assert!(!should_skip_dir(Path::new("/home/user/projects/myapp/.github/extensions")));
+        assert!(!should_skip_dir(Path::new("/home/user/projects/app/extensions")));
+        assert!(!should_skip_dir(Path::new("/mnt/c/ProgramData/PostgreSQL/16/data/log")));
+        assert!(!should_skip_dir(Path::new("/mnt/c/ProgramData/Jenkins/logs")));
+        assert!(!should_skip_dir(Path::new("/mnt/c/ProgramData/SomeVendor/config")));
 
         let sample_mounts = "\
 C:\\134 /mnt/c 9p rw,noatime,aname=drvfs;path=C:\\;uid=1000 0 0\n\

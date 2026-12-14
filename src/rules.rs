@@ -5,6 +5,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use aho_corasick::AhoCorasick;
 use regex::Regex;
+use zeroize::Zeroizing;
 
 use crate::ast_filter::AstContextMap;
 use crate::context_filter::{
@@ -100,6 +101,14 @@ const B_STRUCT_ANY: u64 = B_DISCORD
     | B_FILEZILLA
     | B_REMOTE_PASS
     | B_JWT;
+
+#[derive(Clone, Copy)]
+struct ScanLineFlags {
+    is_shell_history: bool,
+    is_remote_tool: bool,
+    is_diagnostic_log: bool,
+    now_secs: u64,
+}
 
 struct LineHit {
     severity: Severity,
@@ -832,6 +841,17 @@ impl RuleEngine {
         } else {
             false
         };
+        let is_diagnostic_log = is_diagnostic_log_file(path, &ext, &file_name_lower);
+        let now_secs = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let line_flags = ScanLineFlags {
+            is_shell_history,
+            is_remote_tool,
+            is_diagnostic_log,
+            now_secs,
+        };
 
         if !has_keywordless_pack {
             // Single fast SIMD prefilter scan of the first match before allocating anything.
@@ -909,8 +929,7 @@ impl RuleEngine {
                                         &mut ast_cache,
                                         include_test_files,
                                         section_label,
-                                        is_shell_history,
-                                        is_remote_tool,
+                                        line_flags,
                                         &ext,
                                         &file_name_lower,
                                         wmask,
@@ -944,8 +963,7 @@ impl RuleEngine {
                                     &mut ast_cache,
                                     include_test_files,
                                     section_label,
-                                    is_shell_history,
-                                    is_remote_tool,
+                                    line_flags,
                                     &ext,
                                     &file_name_lower,
                                     mask,
@@ -985,8 +1003,7 @@ impl RuleEngine {
                     &file_name_lower,
                     text,
                     section_label,
-                    is_shell_history,
-                    is_remote_tool,
+                    line_flags,
                     is_ai_cli,
                     &stage2_matched_map,
                     &mut matched_line_set,
@@ -1119,8 +1136,7 @@ impl RuleEngine {
                         &mut ast_cache,
                         include_test_files,
                         section_label,
-                        is_shell_history,
-                        is_remote_tool,
+                        line_flags,
                         &ext,
                         &file_name_lower,
                         mask,
@@ -1154,8 +1170,7 @@ impl RuleEngine {
                 &mut ast_cache,
                 include_test_files,
                 section_label,
-                is_shell_history,
-                is_remote_tool,
+                line_flags,
                 &ext,
                 &file_name_lower,
                 mask,
@@ -1181,8 +1196,7 @@ impl RuleEngine {
                 &file_name_lower,
                 text,
                 section_label,
-                is_shell_history,
-                is_remote_tool,
+                line_flags,
                 is_ai_cli,
                 &stage2_matched_map,
                 &mut matched_line_set,
@@ -1274,8 +1288,7 @@ impl RuleEngine {
         file_name_lower: &str,
         text: &'t str,
         section_label: Option<&str>,
-        is_shell_history: bool,
-        is_remote_tool: bool,
+        flags: ScanLineFlags,
         is_ai_cli: bool,
         stage2_matched_map: &HashMap<usize, Vec<&str>>,
         matched_line_set: &mut HashSet<usize>,
@@ -1283,8 +1296,13 @@ impl RuleEngine {
         stage2_pw_targets: &mut Vec<(usize, usize, usize, usize, &'t str)>,
         findings: &mut Vec<RawFinding>,
     ) {
-        let surface =
-            surface_kind_for(path, ext, file_name_lower, is_shell_history, is_remote_tool);
+        let surface = surface_kind_for(
+            path,
+            ext,
+            file_name_lower,
+            flags.is_shell_history,
+            flags.is_remote_tool,
+        );
         let mut seen_structured = Vec::new();
         for entry in extract_structured_secret_entries(ext, text, is_structured_secret_key) {
             if findings.len() >= 64 {
@@ -1299,6 +1317,15 @@ impl RuleEngine {
                 continue;
             }
             let leaf_lower = entry.leaf_key.to_ascii_lowercase();
+            let jwt_v = classify_jwt(val, flags.now_secs);
+            if jwt_v == JwtValidity::InactiveOrNonAuth
+                || (flags.is_diagnostic_log && jwt_v == JwtValidity::ActiveShortLived)
+            {
+                continue;
+            }
+            if flags.is_diagnostic_log && is_ephemeral_log_key(&leaf_lower, val, jwt_v, false) {
+                continue;
+            }
             let is_conn_str = leaf_lower.contains("connection");
             let val_lower = val.to_ascii_lowercase();
             if is_conn_str {
@@ -1316,7 +1343,7 @@ impl RuleEngine {
                 || is_likely_id_string(val)
                 || has_gitleaks_stopword(val)
                 || has_ignored_filename_or_domain_suffix(&val_lower)
-                || is_non_secret_value(val, true)
+                || is_non_secret_value(val, is_structured_password_leaf(&leaf_lower))
                 || is_natural_language_identifier(val)
             {
                 continue;
@@ -1504,8 +1531,7 @@ impl RuleEngine {
         ast_cache: &mut Option<Option<AstContextMap>>,
         include_test_files: bool,
         section_label: Option<&str>,
-        is_shell_history: bool,
-        is_remote_tool: bool,
+        flags: ScanLineFlags,
         ext: &str,
         file_name_lower: &str,
         mask: u64,
@@ -1515,6 +1541,8 @@ impl RuleEngine {
         stage2_pw_targets: &mut Vec<(usize, usize, usize, usize, &'t str)>,
         orig_line_idx: usize,
     ) {
+        let is_shell_history = flags.is_shell_history;
+        let is_remote_tool = flags.is_remote_tool;
         let base_cat = if is_shell_history {
             FindingCategory::ShellHistory
         } else if is_remote_tool {
@@ -1905,14 +1933,23 @@ impl RuleEngine {
                 });
             }
 
-            // JWT Token (decode JSON header to confirm, enforce RFC 7519 3-segment boundary, classify AI CLI stores uniformly)
+            // JWT Token (zero-copy offline RFC 7519 header & payload validation:
+            // filter expired >24h / unsigned / non-auth profile JWTs; in diagnostic logs
+            // skip short-lived session traces while ALWAYS keeping permanent/long-lived JWTs)
             if (mask & B_JWT) != 0 {
+                let diag_log_non_ai = flags.is_diagnostic_log && !is_ai_cli_auth_file(path);
                 for m in self.jwt_token.find_iter(line) {
                     let starts_after_dot = m.start() > 0 && line.as_bytes()[m.start() - 1] == b'.';
-                    if !starts_after_dot
-                        && !overlaps_any(&hits, m.start(), m.end())
-                        && is_valid_jwt_header(m.as_str())
-                    {
+                    let jwt_v = classify_jwt(m.as_str(), flags.now_secs);
+                    let accept_jwt = if diag_log_non_ai {
+                        jwt_v == JwtValidity::ActiveLongLivedOrPermanent
+                    } else {
+                        matches!(
+                            jwt_v,
+                            JwtValidity::ActiveShortLived | JwtValidity::ActiveLongLivedOrPermanent
+                        )
+                    };
+                    if !starts_after_dot && !overlaps_any(&hits, m.start(), m.end()) && accept_jwt {
                         if is_ai_cli_auth_file(path) {
                             hits.push(LineHit {
                                 severity: Severity::High,
@@ -2056,6 +2093,30 @@ impl RuleEngine {
                     continue;
                 }
                 if is_unquoted_call_target(val, &line[m.end()..], was_quoted) {
+                    continue;
+                }
+                let jwt_v = classify_jwt(val, flags.now_secs);
+                if jwt_v == JwtValidity::InactiveOrNonAuth
+                    || (flags.is_diagnostic_log && jwt_v == JwtValidity::ActiveShortLived)
+                {
+                    continue;
+                }
+                if flags.is_diagnostic_log {
+                    let has_local_ipc = line_has_local_ipc_arg(line);
+                    let mut skip_log_key = false;
+                    with_ascii_lower(key_m.as_str(), |key_lower| {
+                        skip_log_key =
+                            is_ephemeral_log_key(key_lower, val, jwt_v, has_local_ipc);
+                    });
+                    if skip_log_key {
+                        continue;
+                    }
+                }
+                let is_hash_comment_in_cfg = is_hash_comment_config_ext(ext)
+                    && full_text
+                        .get(host_line_start..host_line_end)
+                        .is_some_and(|hl| hl.trim_start().starts_with('#'));
+                if is_hash_comment_in_cfg && is_natural_language_identifier(val) {
                     continue;
                 }
                 if val.starts_with("AIza")
@@ -4836,6 +4897,12 @@ fn is_non_secret_en_key(key_lower: &str) -> bool {
         "password_hash",
         "passwd_hash",
         "pw_hash",
+        "hashed_password",
+        "hashedpassword",
+        "hashed_passwd",
+        "hashed_pw",
+        "password_digest",
+        "passwd_digest",
         "password_salt",
         "password_policy",
         "pw_policy",
@@ -4994,7 +5061,13 @@ fn is_non_secret_value(val: &str, is_pw_key: bool) -> bool {
         || val.starts_with("../")
         || val.starts_with('/')
     {
-        return !val.contains('@');
+        return !val.contains('@')
+            && !has_secret_query_param(&lower)
+            && !lower.contains("/webhooks/")
+            && !lower.contains("/services/t");
+    }
+    if !is_pw_key && is_credentialless_uri(val) {
+        return true;
     }
     for unit in ["px", "em", "rem", "vh", "vw", "pt", "ms", "%"] {
         if let Some(stem) = lower.strip_suffix(unit)
@@ -5305,34 +5378,721 @@ fn is_firebase_public_web_config_around(text: &str, line_start: usize, line_end:
     })
 }
 
-fn is_valid_jwt_header(token: &str) -> bool {
-    let Some(header_b64) = token.split('.').next() else {
-        return false;
-    };
-    let Some(decoded) = decode_base64url(header_b64) else {
-        return false;
-    };
-    let Ok(header_str) = std::str::from_utf8(&decoded) else {
-        return false;
-    };
-    let trimmed = header_str.trim();
-    trimmed.starts_with('{') && (trimmed.contains("\"alg\"") || trimmed.contains("\"typ\""))
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum JwtValidity {
+    NotJwt,
+    InactiveOrNonAuth,
+    ActiveShortLived,
+    ActiveLongLivedOrPermanent,
 }
 
-fn decode_base64url(input: &str) -> Option<Vec<u8>> {
-    let mut buf: u32 = 0;
-    let mut bits: u8 = 0;
-    let mut out = Vec::with_capacity(input.len() * 3 / 4);
-    for b in input.bytes() {
-        if b == b'=' {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum JwtTypKind {
+    None,
+    Other,
+    NonAuthProfile,
+    IdToken,
+}
+
+struct BorrowedKey<'de>(Cow<'de, str>);
+
+impl<'de> serde::Deserialize<'de> for BorrowedKey<'de> {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct KeyVisitor;
+        impl<'de> serde::de::Visitor<'de> for KeyVisitor {
+            type Value = BorrowedKey<'de>;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a JSON object key string")
+            }
+            fn visit_borrowed_str<E: serde::de::Error>(self, v: &'de str) -> Result<Self::Value, E> {
+                Ok(BorrowedKey(Cow::Borrowed(v)))
+            }
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                Ok(BorrowedKey(Cow::Owned(v.to_owned())))
+            }
+            fn visit_string<E: serde::de::Error>(self, v: String) -> Result<Self::Value, E> {
+                Ok(BorrowedKey(Cow::Owned(v)))
+            }
+        }
+        deserializer.deserialize_str(KeyVisitor)
+    }
+}
+
+fn is_jwt_auth_claim_key(key: &str) -> bool {
+    let k = key.trim();
+    k.eq_ignore_ascii_case("sub")
+        || k.eq_ignore_ascii_case("iss")
+        || k.eq_ignore_ascii_case("aud")
+        || k.eq_ignore_ascii_case("nbf")
+        || k.eq_ignore_ascii_case("jti")
+        || k.eq_ignore_ascii_case("client_id")
+        || k.eq_ignore_ascii_case("clientid")
+        || k.eq_ignore_ascii_case("azp")
+        || k.eq_ignore_ascii_case("email")
+        || k.eq_ignore_ascii_case("uid")
+        || k.eq_ignore_ascii_case("user_id")
+        || k.eq_ignore_ascii_case("userid")
+        || k.eq_ignore_ascii_case("account_id")
+        || k.eq_ignore_ascii_case("accountid")
+        || k.eq_ignore_ascii_case("tenant")
+        || k.eq_ignore_ascii_case("tenant_id")
+        || k.eq_ignore_ascii_case("tenantid")
+        || k.eq_ignore_ascii_case("org")
+        || k.eq_ignore_ascii_case("org_id")
+        || k.eq_ignore_ascii_case("orgid")
+        || k.eq_ignore_ascii_case("member_id")
+        || k.eq_ignore_ascii_case("memberid")
+        || k.eq_ignore_ascii_case("app_id")
+        || k.eq_ignore_ascii_case("appid")
+        || k.eq_ignore_ascii_case("user")
+        || k.eq_ignore_ascii_case("username")
+        || k.eq_ignore_ascii_case("admin")
+        || k.eq_ignore_ascii_case("is_admin")
+        || k.eq_ignore_ascii_case("isadmin")
+        || k.eq_ignore_ascii_case("service")
+        || k.eq_ignore_ascii_case("groups")
+        || k.eq_ignore_ascii_case("authorities")
+        || k.eq_ignore_ascii_case("claims")
+        || k.eq_ignore_ascii_case("acct")
+        || k.eq_ignore_ascii_case("cid")
+        || k.ends_with("/claims")
+        || k.ends_with("/auth")
+}
+
+struct OptAlgVal(Option<bool>);
+
+impl<'de> serde::Deserialize<'de> for OptAlgVal {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> serde::de::Visitor<'de> for V {
+            type Value = OptAlgVal;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("alg string or ignored JSON value")
+            }
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                if v.is_empty() {
+                    Ok(OptAlgVal(None))
+                } else {
+                    Ok(OptAlgVal(Some(v.eq_ignore_ascii_case("none"))))
+                }
+            }
+            fn visit_bool<E: serde::de::Error>(self, _: bool) -> Result<Self::Value, E> {
+                Ok(OptAlgVal(None))
+            }
+            fn visit_i64<E: serde::de::Error>(self, _: i64) -> Result<Self::Value, E> {
+                Ok(OptAlgVal(None))
+            }
+            fn visit_u64<E: serde::de::Error>(self, _: u64) -> Result<Self::Value, E> {
+                Ok(OptAlgVal(None))
+            }
+            fn visit_f64<E: serde::de::Error>(self, _: f64) -> Result<Self::Value, E> {
+                Ok(OptAlgVal(None))
+            }
+            fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+                Ok(OptAlgVal(None))
+            }
+            fn visit_none<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+                Ok(OptAlgVal(None))
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> Result<Self::Value, A::Error> {
+                while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+                Ok(OptAlgVal(None))
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<Self::Value, A::Error> {
+                while map
+                    .next_entry::<serde::de::IgnoredAny, serde::de::IgnoredAny>()?
+                    .is_some()
+                {}
+                Ok(OptAlgVal(None))
+            }
+        }
+        deserializer.deserialize_any(V)
+    }
+}
+
+struct OptTypVal(JwtTypKind);
+
+impl<'de> serde::Deserialize<'de> for OptTypVal {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> serde::de::Visitor<'de> for V {
+            type Value = OptTypVal;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("typ string or ignored JSON value")
+            }
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                if v.is_empty() {
+                    return Ok(OptTypVal(JwtTypKind::None));
+                }
+                let norm = if v.len() >= 12
+                    && v.as_bytes()[..12].eq_ignore_ascii_case(b"application/")
+                {
+                    &v[12..]
+                } else {
+                    v
+                };
+                let kind = if norm.eq_ignore_ascii_case("userinfo+jwt")
+                    || norm.eq_ignore_ascii_case("secevent+jwt")
+                    || norm.eq_ignore_ascii_case("logout+jwt")
+                {
+                    JwtTypKind::NonAuthProfile
+                } else if norm.eq_ignore_ascii_case("id_token+jwt") {
+                    JwtTypKind::IdToken
+                } else {
+                    JwtTypKind::Other
+                };
+                Ok(OptTypVal(kind))
+            }
+            fn visit_bool<E: serde::de::Error>(self, _: bool) -> Result<Self::Value, E> {
+                Ok(OptTypVal(JwtTypKind::None))
+            }
+            fn visit_i64<E: serde::de::Error>(self, _: i64) -> Result<Self::Value, E> {
+                Ok(OptTypVal(JwtTypKind::None))
+            }
+            fn visit_u64<E: serde::de::Error>(self, _: u64) -> Result<Self::Value, E> {
+                Ok(OptTypVal(JwtTypKind::None))
+            }
+            fn visit_f64<E: serde::de::Error>(self, _: f64) -> Result<Self::Value, E> {
+                Ok(OptTypVal(JwtTypKind::None))
+            }
+            fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+                Ok(OptTypVal(JwtTypKind::None))
+            }
+            fn visit_none<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+                Ok(OptTypVal(JwtTypKind::None))
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> Result<Self::Value, A::Error> {
+                while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+                Ok(OptTypVal(JwtTypKind::None))
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<Self::Value, A::Error> {
+                while map
+                    .next_entry::<serde::de::IgnoredAny, serde::de::IgnoredAny>()?
+                    .is_some()
+                {}
+                Ok(OptTypVal(JwtTypKind::None))
+            }
+        }
+        deserializer.deserialize_any(V)
+    }
+}
+
+struct JwtHeaderClaims {
+    has_alg: bool,
+    alg_is_none: bool,
+    typ_kind: JwtTypKind,
+}
+
+impl<'de> serde::Deserialize<'de> for JwtHeaderClaims {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct HeaderVisitor;
+        impl<'de> serde::de::Visitor<'de> for HeaderVisitor {
+            type Value = JwtHeaderClaims;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a JWT JSON header object")
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<Self::Value, A::Error> {
+                let mut out = JwtHeaderClaims {
+                    has_alg: false,
+                    alg_is_none: false,
+                    typ_kind: JwtTypKind::None,
+                };
+                while let Some(BorrowedKey(key)) = map.next_key::<BorrowedKey<'de>>()? {
+                    match key.as_ref() {
+                        "alg" => {
+                            if let Some(is_none) = map.next_value::<OptAlgVal>()?.0 {
+                                out.has_alg = true;
+                                out.alg_is_none = is_none;
+                            }
+                        }
+                        "typ" => {
+                            out.typ_kind = map.next_value::<OptTypVal>()?.0;
+                        }
+                        _ => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                Ok(out)
+            }
+        }
+        deserializer.deserialize_map(HeaderVisitor)
+    }
+}
+
+struct OptEpochSecs(Option<u64>);
+
+impl<'de> serde::Deserialize<'de> for OptEpochSecs {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct EpochVisitor;
+        impl<'de> serde::de::Visitor<'de> for EpochVisitor {
+            type Value = OptEpochSecs;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("numeric epoch timestamp or ignored value")
+            }
+            fn visit_i64<E: serde::de::Error>(self, v: i64) -> Result<Self::Value, E> {
+                Ok(OptEpochSecs(normalize_jwt_epoch_i64(v)))
+            }
+            fn visit_u64<E: serde::de::Error>(self, v: u64) -> Result<Self::Value, E> {
+                Ok(OptEpochSecs(
+                    i64::try_from(v).ok().and_then(normalize_jwt_epoch_i64),
+                ))
+            }
+            fn visit_f64<E: serde::de::Error>(self, v: f64) -> Result<Self::Value, E> {
+                if v.is_finite() && v > 0.0 && v < (i64::MAX as f64) {
+                    Ok(OptEpochSecs(normalize_jwt_epoch_i64(v as i64)))
+                } else {
+                    Ok(OptEpochSecs(None))
+                }
+            }
+            fn visit_str<E: serde::de::Error>(self, _: &str) -> Result<Self::Value, E> {
+                Ok(OptEpochSecs(None))
+            }
+            fn visit_bool<E: serde::de::Error>(self, _: bool) -> Result<Self::Value, E> {
+                Ok(OptEpochSecs(None))
+            }
+            fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+                Ok(OptEpochSecs(None))
+            }
+            fn visit_none<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+                Ok(OptEpochSecs(None))
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> Result<Self::Value, A::Error> {
+                while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+                Ok(OptEpochSecs(None))
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<Self::Value, A::Error> {
+                while map
+                    .next_entry::<serde::de::IgnoredAny, serde::de::IgnoredAny>()?
+                    .is_some()
+                {}
+                Ok(OptEpochSecs(None))
+            }
+        }
+        deserializer.deserialize_any(EpochVisitor)
+    }
+}
+
+fn normalize_jwt_epoch_i64(raw: i64) -> Option<u64> {
+    if raw <= 0 {
+        return None;
+    }
+    if raw > 100_000_000_000 {
+        Some((raw / 1000) as u64)
+    } else {
+        Some(raw as u64)
+    }
+}
+
+struct JwtPayloadClaims {
+    exp_secs: Option<u64>,
+    iat_secs: Option<u64>,
+    has_auth_claim: bool,
+    has_at_hash: bool,
+    has_role_or_scope: bool,
+}
+
+impl<'de> serde::Deserialize<'de> for JwtPayloadClaims {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct PayloadVisitor;
+        impl<'de> serde::de::Visitor<'de> for PayloadVisitor {
+            type Value = JwtPayloadClaims;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a JWT JSON payload object")
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<Self::Value, A::Error> {
+                let mut out = JwtPayloadClaims {
+                    exp_secs: None,
+                    iat_secs: None,
+                    has_auth_claim: false,
+                    has_at_hash: false,
+                    has_role_or_scope: false,
+                };
+                while let Some(BorrowedKey(key)) = map.next_key::<BorrowedKey<'de>>()? {
+                    match key.as_ref() {
+                        "exp" => {
+                            out.has_auth_claim = true;
+                            out.exp_secs = map.next_value::<OptEpochSecs>()?.0;
+                        }
+                        "iat" => {
+                            out.has_auth_claim = true;
+                            out.iat_secs = map.next_value::<OptEpochSecs>()?.0;
+                        }
+                        "at_hash" => {
+                            out.has_auth_claim = true;
+                            out.has_at_hash = true;
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                        "role" | "roles" | "scope" | "scp" | "permissions" | "perms" => {
+                            out.has_auth_claim = true;
+                            out.has_role_or_scope = true;
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                        other => {
+                            if is_jwt_auth_claim_key(other) {
+                                out.has_auth_claim = true;
+                            }
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                Ok(out)
+            }
+        }
+        deserializer.deserialize_map(PayloadVisitor)
+    }
+}
+
+fn is_valid_jwt_sig_segment(sig_b64: &str) -> bool {
+    let pad_len = sig_b64.bytes().rev().take_while(|&b| b == b'=').count();
+    if pad_len > 2 || (pad_len > 0 && !sig_b64.len().is_multiple_of(4)) {
+        return false;
+    }
+    let body = &sig_b64[..sig_b64.len() - pad_len];
+    body.bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+fn classify_jwt(token: &str, now_secs: u64) -> JwtValidity {
+    if !token.starts_with("eyJ") {
+        return JwtValidity::NotJwt;
+    }
+    let mut parts = token.split('.');
+    let (Some(hdr_b64), Some(pay_b64), Some(sig_b64), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return JwtValidity::NotJwt;
+    };
+    if hdr_b64.len() < 8
+        || pay_b64.len() < 8
+        || hdr_b64.len() > 4096
+        || pay_b64.len() > 16384
+        || !is_valid_jwt_sig_segment(sig_b64)
+    {
+        return JwtValidity::NotJwt;
+    }
+    let Some(hdr_bytes) = decode_jwt_base64url(hdr_b64) else {
+        return JwtValidity::NotJwt;
+    };
+    let Ok(hdr) = serde_json::from_slice::<JwtHeaderClaims>(&hdr_bytes) else {
+        return JwtValidity::NotJwt;
+    };
+    if !hdr.has_alg && hdr.typ_kind == JwtTypKind::None {
+        return JwtValidity::NotJwt;
+    }
+    if hdr.alg_is_none {
+        if !sig_b64.is_empty() && sig_b64.len() < 10 {
+            return JwtValidity::NotJwt;
+        }
+    } else if sig_b64.len() < 10 {
+        return JwtValidity::NotJwt;
+    }
+
+    // Always validate payload JSON object BEFORE classifying as InactiveOrNonAuth
+    // so malformed/evasion payloads cannot masquerade behind an `alg: "none"` header.
+    let Some(pay_bytes) = decode_jwt_base64url(pay_b64) else {
+        return JwtValidity::NotJwt;
+    };
+    let Ok(pay) = serde_json::from_slice::<JwtPayloadClaims>(&pay_bytes) else {
+        return JwtValidity::NotJwt;
+    };
+
+    // Never drop tokens that explicitly declare a JWT media type (`typ: "JWT"`, etc.) for custom claims;
+    // only filter typ-less JWS data blobs (`hdr.typ_kind == JwtTypKind::None`) with zero auth claims.
+    if hdr.alg_is_none
+        || hdr.typ_kind == JwtTypKind::NonAuthProfile
+        || (hdr.typ_kind == JwtTypKind::None && !pay.has_auth_claim)
+    {
+        return JwtValidity::InactiveOrNonAuth;
+    }
+
+    // Offline RFC 7519 `exp` expiration & TTL classification:
+    // - Expired >24h ago -> InactiveOrNonAuth (suppressed everywhere)
+    // - Short-lived session token (already expired within 24h grace, or TTL <= 7d expiring within 7d) -> ActiveShortLived
+    // - Non-expiring or long-lived (>7d) token -> ActiveLongLivedOrPermanent (caught even in diagnostic logs)
+    if now_secs >= 1_700_000_000
+        && let Some(exp_secs) = pay.exp_secs
+    {
+        if exp_secs.saturating_add(86_400) < now_secs {
+            return JwtValidity::InactiveOrNonAuth;
+        }
+        if exp_secs < now_secs {
+            return JwtValidity::ActiveShortLived;
+        }
+        let seven_days = 7 * 86_400;
+        if exp_secs <= now_secs.saturating_add(seven_days)
+            && pay
+                .iat_secs
+                .is_none_or(|iat| exp_secs.saturating_sub(iat) <= seven_days)
+        {
+            return JwtValidity::ActiveShortLived;
+        }
+    }
+
+    // OIDC Core §3.3.2.11: `id_token+jwt` and `at_hash` (without role/scope) mark ID/assertion tokens.
+    if hdr.typ_kind == JwtTypKind::IdToken || (pay.has_at_hash && !pay.has_role_or_scope) {
+        return JwtValidity::ActiveShortLived;
+    }
+
+    JwtValidity::ActiveLongLivedOrPermanent
+}
+
+fn is_diagnostic_log_file(path: &Path, ext: &str, file_name_lower: &str) -> bool {
+    if ext == "log" || file_name_lower.contains(".log.") {
+        return true;
+    }
+    // Check only parent or grandparent (up to 2 levels, e.g. `Logs/file.json` or `Logs/Sub Logs/file.json`)
+    // rather than arbitrary deep workspace ancestors like `/projects/log/...`.
+    let mut in_log_dir = false;
+    let mut cur = path.parent();
+    for _ in 0..2 {
+        let Some(dir) = cur else {
+            break;
+        };
+        if dir
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|s| s.eq_ignore_ascii_case("logs") || s.eq_ignore_ascii_case("log"))
+        {
+            in_log_dir = true;
             break;
         }
+        cur = dir.parent();
+    }
+    if !in_log_dir {
+        return false;
+    }
+    if matches!(ext, "trace" | "jsonl") {
+        return true;
+    }
+    if ext != "json" {
+        return false;
+    }
+    let stem = file_name_lower.strip_suffix(".json").unwrap_or(file_name_lower);
+    stem.split(['-', '_', '.', ' ']).any(|tok| {
+        matches!(
+            tok,
+            "log"
+                | "logs"
+                | "trace"
+                | "tracing"
+                | "diag"
+                | "diagnostics"
+                | "telemetry"
+                | "metric"
+                | "metrics"
+                | "perf"
+        )
+    })
+}
+
+fn line_has_local_ipc_arg(line: &str) -> bool {
+    fn has_ci(hay: &[u8], needle: &[u8]) -> bool {
+        hay.len() >= needle.len() && hay.windows(needle.len()).any(|w| w.eq_ignore_ascii_case(needle))
+    }
+    let b = line.as_bytes();
+    has_ci(b, b"--app-pid=")
+        || has_ci(b, b"--app-port=")
+        || has_ci(b, b"-app-port=")
+        || has_ci(b, b"--remoting-auth-token=")
+        || has_ci(b, b"--ipc-")
+}
+
+fn is_ephemeral_log_key(
+    key_lower: &str,
+    val: &str,
+    jwt_v: JwtValidity,
+    line_has_local_ipc: bool,
+) -> bool {
+    // Permanent or long-lived JWTs MUST always be reported even inside diagnostic logs.
+    if jwt_v == JwtValidity::ActiveLongLivedOrPermanent {
+        return false;
+    }
+    // Always preserve known static/long-lived service & OAuth refresh token prefixes even in logs.
+    if val.starts_with("1//0")
+        || val.starts_with("rt.")
+        || val.starts_with("ya29.")
+        || val.starts_with("shpat_")
+        || val.starts_with("shpca_")
+        || val.starts_with("shpss_")
+        || val.starts_with("shppa_")
+        || val.starts_with("tskey-")
+        || val.starts_with("whsec_")
+    {
+        return false;
+    }
+    let k = key_lower.trim_start_matches('-');
+    let leaf = k.rsplit('.').next().unwrap_or(k);
+    // Local loopback IPC process launch flags (`--remoting-auth-token=...`, or `--*-auth-token=...` paired with `--app-pid`/`-app-port`)
+    if key_lower.starts_with("--")
+        && (k == "remoting-auth-token"
+            || k == "remoting_auth_token"
+            || k.ends_with("-remoting-auth-token")
+            || k.ends_with("-remoting-token")
+            || (k.ends_with("-auth-token") && line_has_local_ipc))
+    {
+        return true;
+    }
+    // Always-ephemeral CSRF / loopback IPC / rolling ID/session token keys in diagnostic logs
+    if matches!(
+        leaf,
+        "remoting-auth-token"
+            | "remoting_auth_token"
+            | "csrf-token"
+            | "csrf_token"
+            | "csrftoken"
+            | "xsrf-token"
+            | "xsrf_token"
+            | "xsrftoken"
+            | "id-token"
+            | "id_token"
+            | "idtoken"
+            | "session-token"
+            | "session_token"
+            | "sessiontoken"
+    ) {
+        return true;
+    }
+    // Short opaque loopback/session nonces (<=24B strict base64url) or short-lived JWTs under generic token keys in logs;
+    // longer static opaque service tokens (e.g. Okta/Shopify/K8s >=25 chars or special chars) stay detected.
+    if matches!(
+        leaf,
+        "token"
+            | "auth-token"
+            | "auth_token"
+            | "authtoken"
+            | "access-token"
+            | "access_token"
+            | "accesstoken"
+    ) && (jwt_v == JwtValidity::ActiveShortLived
+        || (val.len() <= 24
+            && val
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')))
+    {
+        return true;
+    }
+    // Fail-closed explicit deny-list of known non-credential multiplayer/presence lobby telemetry fields
+    matches!(
+        leaf,
+        "joinsecret"
+            | "spectatesecret"
+            | "matchsecret"
+            | "presencesecret"
+            | "lobbysecret"
+            | "partysecret"
+    )
+}
+
+fn is_hash_comment_config_ext(ext: &str) -> bool {
+    matches!(ext, "template" | "sample" | "dist" | "example")
+}
+
+fn has_secret_query_param(lower: &str) -> bool {
+    fn check_kv_segment(seg: &str) -> bool {
+        seg.contains("key=")
+            || seg.contains("token=")
+            || seg.contains("secret=")
+            || seg.contains("password=")
+            || seg.contains("passwd=")
+            || seg.contains("pwd=")
+            || seg.contains("pass=")
+            || seg.contains("pw=")
+            || seg.contains("auth=")
+            || seg.contains("jwt=")
+            || seg.contains("bearer=")
+            || seg.contains("sig=")
+            || seg.contains("signature=")
+            || seg.contains("credential=")
+    }
+    lower
+        .split_once('?')
+        .is_some_and(|(_, q)| check_kv_segment(q))
+        || lower
+            .split_once('#')
+            .is_some_and(|(_, frag)| check_kv_segment(frag))
+}
+
+fn is_credentialless_uri(val: &str) -> bool {
+    let Some((scheme, rest)) = val.split_once("://") else {
+        return false;
+    };
+    if scheme.len() < 2 || scheme.len() > 24 || rest.is_empty() {
+        return false;
+    }
+    let sb = scheme.as_bytes();
+    if !sb[0].is_ascii_lowercase()
+        || !sb[1..]
+            .iter()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'+' | b'-' | b'.'))
+    {
+        return false;
+    }
+    if rest.contains('@') || rest.contains('?') || (rest.contains('#') && rest.contains('=')) {
+        return false;
+    }
+    // Require a URI structure (`/` or `.`) and a strictly lowercase authority/host label
+    // so opaque mixed-case secrets like `ab://CdEfGhIjKlMnOpQrStUv12` are never misclassified.
+    if !rest.contains('/') && !rest.contains('.') {
+        return false;
+    }
+    let authority = rest.split(['/', ':', '#']).next().unwrap_or("");
+    if authority.is_empty()
+        || !authority
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'-' | b'_'))
+    {
+        return false;
+    }
+    rest.bytes().all(|b| {
+        b.is_ascii_alphanumeric()
+            || matches!(b, b'/' | b'.' | b'-' | b'_' | b':' | b'~' | b'%' | b'#')
+    })
+}
+
+fn decode_jwt_base64url(input: &str) -> Option<Zeroizing<Vec<u8>>> {
+    let pad_len = input.bytes().rev().take_while(|&b| b == b'=').count();
+    if pad_len > 2 || (pad_len > 0 && !input.len().is_multiple_of(4)) {
+        return None;
+    }
+    let body = &input[..input.len() - pad_len];
+    if body.is_empty() || body.len() % 4 == 1 {
+        return None;
+    }
+    let mut buf: u32 = 0;
+    let mut bits: u8 = 0;
+    let mut out = Zeroizing::new(Vec::with_capacity(body.len() * 3 / 4));
+    for b in body.bytes() {
         let val: u32 = match b {
             b'A'..=b'Z' => u32::from(b - b'A'),
             b'a'..=b'z' => u32::from(b - b'a') + 26,
             b'0'..=b'9' => u32::from(b - b'0') + 52,
-            b'-' | b'+' => 62,
-            b'_' | b'/' => 63,
+            b'-' => 62,
+            b'_' => 63,
             _ => return None,
         };
         buf = (buf << 6) | val;
@@ -6038,5 +6798,442 @@ font_hash = "sha512-pPWXpBv123456AA=="
                 "expected 0 FPs for benign sample {benign:?}, got {neg_hits:#?}"
             );
         }
+    }
+
+    fn b64url_encode(input: &[u8]) -> String {
+        const TABLE: &[u8; 64] =
+            b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+        let mut out = String::new();
+        let mut i = 0;
+        while i + 3 <= input.len() {
+            let n = ((input[i] as u32) << 16)
+                | ((input[i + 1] as u32) << 8)
+                | (input[i + 2] as u32);
+            out.push(TABLE[((n >> 18) & 63) as usize] as char);
+            out.push(TABLE[((n >> 12) & 63) as usize] as char);
+            out.push(TABLE[((n >> 6) & 63) as usize] as char);
+            out.push(TABLE[(n & 63) as usize] as char);
+            i += 3;
+        }
+        let rem = input.len() - i;
+        if rem == 1 {
+            let n = (input[i] as u32) << 16;
+            out.push(TABLE[((n >> 18) & 63) as usize] as char);
+            out.push(TABLE[((n >> 12) & 63) as usize] as char);
+        } else if rem == 2 {
+            let n = ((input[i] as u32) << 16) | ((input[i + 1] as u32) << 8);
+            out.push(TABLE[((n >> 18) & 63) as usize] as char);
+            out.push(TABLE[((n >> 12) & 63) as usize] as char);
+            out.push(TABLE[((n >> 6) & 63) as usize] as char);
+        }
+        out
+    }
+
+    fn make_test_jwt(header_json: &str, payload_json: &str) -> String {
+        format!(
+            "{}.{}.SigAbcDef0123456789_-XYZ",
+            b64url_encode(header_json.as_bytes()),
+            b64url_encode(payload_json.as_bytes())
+        )
+    }
+
+    #[test]
+    fn offline_jwt_validation_filters_expired_and_non_auth_profile_jwts() {
+        let engine = RuleEngine::new();
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(1_800_000_000);
+
+        let expired_old = make_test_jwt(
+            r#"{"alg":"RS256","typ":"JWT"}"#,
+            r#"{"sub":"u1","exp":1665186589}"#,
+        );
+        let expired_just_over_24h = make_test_jwt(
+            r#"{"alg":"RS256","typ":"JWT"}"#,
+            &format!(r#"{{"sub":"u1","exp":{}}}"#, now.saturating_sub(90_000)),
+        );
+        let expired_within_grace = make_test_jwt(
+            r#"{"alg":"RS256","typ":"JWT"}"#,
+            &format!(r#"{{"sub":"u1","exp":{}}}"#, now.saturating_sub(3_600)),
+        );
+        let active_short_lived = make_test_jwt(
+            r#"{"alg":"RS256","typ":"JWT"}"#,
+            &format!(
+                r#"{{"sub":"u1","iat":{},"exp":{}}}"#,
+                now.saturating_sub(60),
+                now.saturating_add(3_600)
+            ),
+        );
+        let active_long_lived = make_test_jwt(
+            r#"{"alg":"RS256","typ":"JWT"}"#,
+            &format!(
+                r#"{{"sub":"u1","iat":{},"exp":{}}}"#,
+                now.saturating_sub(60),
+                now.saturating_add(30 * 86_400)
+            ),
+        );
+        let non_expiring = make_test_jwt(
+            r#"{"alg":"HS256","typ":"JWT"}"#,
+            r#"{"sub":"svc","role":"service_role"}"#,
+        );
+        let userinfo_profile = make_test_jwt(
+            r#"{"alg":"RS256","typ":"userinfo+jwt"}"#,
+            r#"{"sub":"u1","country":"KR"}"#,
+        );
+        let non_auth_data_jws = make_test_jwt(
+            r#"{"alg":"RS256"}"#,
+            r#"{"seasons":[1,2],"queues":["ranked"]}"#,
+        );
+        let entitlement_receipt = make_test_jwt(
+            r#"{"alg":"RS256"}"#,
+            r#"{"sub":"u1","iat":1797171252,"at_hash":"abc","entitlements":["item1"]}"#,
+        );
+        let alg_none = make_test_jwt(
+            r#"{"alg":"none","typ":"JWT"}"#,
+            r#"{"sub":"u1","role":"admin"}"#,
+        );
+        let alg_none_empty_sig = format!(
+            "{}.{}.",
+            b64url_encode(br#"{"alg":"none","typ":"JWT"}"#),
+            b64url_encode(br#"{"sub":"u1"}"#)
+        );
+        let alg_none_garbage_evasion =
+            "eyJhbGciOiJub25lIn0=GARBAGE!@#.NOT_EVEN_JSON!.my_real_secret_token!99";
+
+        assert_eq!(classify_jwt(&expired_old, now), JwtValidity::InactiveOrNonAuth);
+        assert_eq!(
+            classify_jwt(&expired_just_over_24h, now),
+            JwtValidity::InactiveOrNonAuth
+        );
+        assert_eq!(
+            classify_jwt(&expired_within_grace, now),
+            JwtValidity::ActiveShortLived
+        );
+        assert_eq!(
+            classify_jwt(&active_short_lived, now),
+            JwtValidity::ActiveShortLived
+        );
+        assert_eq!(
+            classify_jwt(&active_long_lived, now),
+            JwtValidity::ActiveLongLivedOrPermanent
+        );
+        assert_eq!(
+            classify_jwt(&non_expiring, now),
+            JwtValidity::ActiveLongLivedOrPermanent
+        );
+        assert_eq!(
+            classify_jwt(&userinfo_profile, now),
+            JwtValidity::InactiveOrNonAuth
+        );
+        assert_eq!(
+            classify_jwt(&non_auth_data_jws, now),
+            JwtValidity::InactiveOrNonAuth
+        );
+        assert_eq!(
+            classify_jwt(&entitlement_receipt, now),
+            JwtValidity::ActiveShortLived
+        );
+        assert_eq!(classify_jwt(&alg_none, now), JwtValidity::InactiveOrNonAuth);
+        assert_eq!(
+            classify_jwt(&alg_none_empty_sig, now),
+            JwtValidity::InactiveOrNonAuth
+        );
+        assert_eq!(classify_jwt(alg_none_garbage_evasion, now), JwtValidity::NotJwt);
+        assert!(decode_jwt_base64url("eyJhIjoxMjN9A").is_none());
+        assert!(decode_jwt_base64url("eyJhIjoxMjN9=XYZ").is_none());
+
+        // Red Team N-1: custom-claim / camelCase JWTs with explicit `typ: "JWT"` MUST stay detected!
+        let custom_camel_jwt = make_test_jwt(
+            r#"{"alg":"HS256","typ":"JWT"}"#,
+            r#"{"userId":"12345","isAdmin":true}"#,
+        );
+        let custom_service_jwt = make_test_jwt(
+            r#"{"alg":"RS256","typ":"JWT"}"#,
+            r#"{"service":"billing","env":"prod"}"#,
+        );
+        let hasura_jwt = make_test_jwt(
+            r#"{"alg":"HS256","typ":"JWT"}"#,
+            r#"{"https://hasura.io/jwt/claims":{"x-hasura-default-role":"admin"}}"#,
+        );
+        assert_eq!(
+            classify_jwt(&custom_camel_jwt, now),
+            JwtValidity::ActiveLongLivedOrPermanent
+        );
+        assert_eq!(
+            classify_jwt(&custom_service_jwt, now),
+            JwtValidity::ActiveLongLivedOrPermanent
+        );
+        assert_eq!(
+            classify_jwt(&hasura_jwt, now),
+            JwtValidity::ActiveLongLivedOrPermanent
+        );
+
+        // Red Team N-3: malformed headers (`{"typ":null}`, `{"alg":null}`, `{"alg":123}`) MUST be NotJwt!
+        let typ_null_jwt = make_test_jwt(r#"{"typ":null}"#, r#"{"sub":"1"}"#);
+        let alg_null_jwt = make_test_jwt(r#"{"alg":null}"#, r#"{"sub":"1"}"#);
+        let alg_num_jwt = make_test_jwt(r#"{"alg":123}"#, r#"{"sub":"1"}"#);
+        let multibyte_typ_jwt = make_test_jwt(r#"{"alg":"HS256","typ":"aaaaaaaaaa한글"}"#, r#"{"sub":"1"}"#);
+        assert_eq!(classify_jwt(&typ_null_jwt, now), JwtValidity::NotJwt);
+        assert_eq!(classify_jwt(&alg_null_jwt, now), JwtValidity::NotJwt);
+        assert_eq!(classify_jwt(&alg_num_jwt, now), JwtValidity::NotJwt);
+        assert_eq!(
+            classify_jwt(&multibyte_typ_jwt, now),
+            JwtValidity::ActiveLongLivedOrPermanent
+        );
+
+        // Expired, userinfo, non-auth data, and alg:none empty-sig JWTs in YAML -> 0 findings
+        let yaml_expired = format!(
+            "token: {expired_old}\nuserinfo: {userinfo_profile}\ndata: {non_auth_data_jws}\nunsigned: {alg_none_empty_sig}\n"
+        );
+        let yaml_hits = engine.scan_text(
+            Path::new("/app/system.yaml"),
+            None,
+            &yaml_expired,
+            yaml_expired.len() as u64,
+            false,
+            &[],
+        );
+        assert!(
+            yaml_hits.is_empty(),
+            "expired/userinfo/unsigned JWT in YAML must produce 0 findings, got {yaml_hits:#?}"
+        );
+
+        // Active short-lived & non-expiring JWTs in YAML MUST still be caught
+        let yaml_active = format!("token: {active_short_lived}\nservice_jwt: {non_expiring}\n");
+        let active_hits = engine.scan_text(
+            Path::new("/app/config.yaml"),
+            None,
+            &yaml_active,
+            yaml_active.len() as u64,
+            false,
+            &[],
+        );
+        assert_eq!(
+            active_hits.len(),
+            2,
+            "active and non-expiring JWTs must be detected, got {active_hits:#?}"
+        );
+    }
+
+    #[test]
+    fn diagnostic_logs_preserve_cwe532_permanent_secrets_and_suppress_ephemeral_noise() {
+        let engine = RuleEngine::new();
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(1_800_000_000);
+        let short_lived_jwt = make_test_jwt(
+            r#"{"alg":"RS256","typ":"JWT"}"#,
+            &format!(
+                r#"{{"sub":"u1","iat":{},"exp":{}}}"#,
+                now.saturating_sub(60),
+                now.saturating_add(3_600)
+            ),
+        );
+        let non_expiring_jwt = make_test_jwt(
+            r#"{"alg":"HS256","typ":"JWT"}"#,
+            r#"{"sub":"svc","role":"service_role"}"#,
+        );
+
+        // 1. Pure ephemeral runtime noise inside a diagnostic `.log` -> 0 findings
+        let noisy_log = format!(
+            "2026-12-13 INFO launch args: --remoting-auth-token=xG_Z9kLm2Pq8XiNw --app-pid=1234\n\
+             2026-12-13 INFO args: --desktopclient-auth-token=pRb-7mN2qX8kLqFQ --desktopclient-app-port=54321\n\
+             2026-12-13 DEBUG \"auth-token\": \"pRb-7mN2qX8kLqFQ\"\n\
+             2026-12-13 DEBUG Updating access token: {short_lived_jwt}\n\
+             2026-12-13 DEBUG Launching URL using user token: customapp://open/item/12345\n\
+             2026-12-13 TRACE {{\"players\":1,\"joinSecret\":\"join9kLm2Pq8XiNw01\",\"presenceSecret\":\"pres9kLm2Pq8XiNw01\"}}\n"
+        );
+        let noise_hits = engine.scan_text(
+            Path::new("/opt/SomeApp/Logs/client.log"),
+            None,
+            &noisy_log,
+            noisy_log.len() as u64,
+            false,
+            &[],
+        );
+        assert!(
+            noise_hits.is_empty(),
+            "ephemeral runtime log telemetry must produce 0 findings, got {noise_hits:#?}"
+        );
+
+        // 2. Real CWE-532 permanent secrets (including Red Team C-1, H-1, H-3 payloads!) in `.log` -> ALL caught!
+        let fake_aws = ["AKIA", "IOSFODNN7REALKEY"].concat();
+        let fake_oauth = ["GOCSPX-", "RealClientSecretValue1234567"].concat();
+        let fake_whsec = ["whsec_", "9kLm2Pq8XiNw01AbCdEf"].concat();
+        let fake_shpat = ["shpat_", "9f8e7d6c5b4a3210fedcba9876543210"].concat();
+        let fake_tskey = ["tskey-auth-", "k123456CNTRL-AbCdEfGhIjKlMnOpQrStUv"].concat();
+        let cwe532_log = format!(
+            "2026-12-13 ERROR AWS_ACCESS_KEY_ID={fake_aws}\n\
+             2026-12-13 ERROR oauth={fake_oauth}\n\
+             2026-12-13 ERROR db=postgresql://admin:ProdPass!99xZ@db.corp.internal:5432/prod\n\
+             2026-12-13 ERROR DB_PASSWORD=ProdDbSecret!99xZ\n\
+             2026-12-13 ERROR stripeSecret={fake_whsec}\n\
+             2026-12-13 ERROR auth.clientSecret=ProdClientSecret!99xZ\n\
+             2026-12-13 ERROR myServiceSecret=ProdServiceSecret!99xZ\n\
+             2026-12-13 ERROR refresh_token=1//0gRealRefreshTokenValue99xZqAbc\n\
+             2026-12-13 ERROR access_token={fake_shpat}\n\
+             2026-12-13 ERROR token={fake_tskey}\n\
+             2026-12-13 ERROR access_token=00AbCdEfGhIjKlMnOpQrStUvWxYz1234567890\n\
+             2026-12-13 ERROR bearer_token=K8sProdPermanentBearerToken99xZqAbc\n\
+             2026-12-13 ERROR auth_token=ProdServiceAuthToken!99xZqAbc\n\
+             2026-12-13 ERROR cli --api-auth-token=ProdStaticServiceToken99xZ\n\
+             2026-12-13 ERROR Authorization: Bearer {non_expiring_jwt}\n\
+             2026-12-13 ERROR 관리자 비밀번호: ProdKoPass!99\n"
+        );
+        let real_hits = engine.scan_text(
+            Path::new("/opt/SomeApp/Logs/server.log"),
+            None,
+            &cwe532_log,
+            cwe532_log.len() as u64,
+            false,
+            &[],
+        );
+        assert_eq!(
+            real_hits.len(),
+            16,
+            "all 16 CWE-532 permanent secrets in .log must be caught, got {}: {real_hits:#?}",
+            real_hits.len()
+        );
+
+        // 3. Non-diagnostic files (`Logs/passwords.txt`, `Logs/login.json`, deep `/projects/log/app/config.json`) keep full scan!
+        assert!(!is_diagnostic_log_file(
+            Path::new("/srv/logs/login.json"),
+            "json",
+            "login.json"
+        ));
+        assert!(!is_diagnostic_log_file(
+            Path::new("/srv/logs/catalog.json"),
+            "json",
+            "catalog.json"
+        ));
+        assert!(!is_diagnostic_log_file(
+            Path::new("/home/user/projects/log/app/src/app-trace.json"),
+            "json",
+            "app-trace.json"
+        ));
+        assert!(is_diagnostic_log_file(
+            Path::new("/opt/App/Logs/Sub Logs/client-tracing.json"),
+            "json",
+            "client-tracing.json"
+        ));
+        let txt_in_logs = format!("auth-token: pRb-7mN2qX8kLqFQ\n{short_lived_jwt}\n");
+        let txt_hits = engine.scan_text(
+            Path::new("/home/user/Desktop/Logs/passwords.txt"),
+            None,
+            &txt_in_logs,
+            txt_in_logs.len() as u64,
+            false,
+            &[],
+        );
+        assert!(
+            txt_hits.len() >= 2,
+            "plain .txt inside Desktop/Logs must remain fully scanned, got {txt_hits:#?}"
+        );
+    }
+
+    #[test]
+    fn template_comments_hashed_password_and_credentialless_uris_filtered() {
+        let engine = RuleEngine::new();
+
+        // OpenJDK-style `.template` documentation comment & hashedPassword key -> 0 findings
+        let jmx_template = "\
+# Passwords can be specified via clear text or via a hash.\n\
+# hashedPassword = base64_encoded_64_byte_salt W base64_encoded_hash W hash_algorithm\n\
+# db_password = your_production_db_password_value\n";
+        let tpl_hits = engine.scan_text(
+            Path::new("/opt/jre/conf/management/jmxremote.password.template"),
+            None,
+            jmx_template,
+            jmx_template.len() as u64,
+            false,
+            &[],
+        );
+        assert!(
+            tpl_hits.is_empty(),
+            "template comment identifiers & hashedPassword must produce 0 findings, got {tpl_hits:#?}"
+        );
+
+        // Commented-out REAL passphrase in live YAML config MUST still be caught (L-1)!
+        let live_yaml_passphrase = "# DB_PASSWORD = correct-horse-battery-staple\n";
+        let live_yaml_hits = engine.scan_text(
+            Path::new("/app/prod.yaml"),
+            None,
+            live_yaml_passphrase,
+            live_yaml_passphrase.len() as u64,
+            false,
+            &[],
+        );
+        assert!(
+            !live_yaml_hits.is_empty(),
+            "commented-out passphrase in live prod.yaml must still be caught"
+        );
+
+        // Commented-out REAL high-entropy secret in `.template` MUST still be caught!
+        let commented_real = "# DB_PASSWORD = X9k@mP2vQ7!rL4z\n";
+        let commented_hits = engine.scan_text(
+            Path::new("/app/config.conf.template"),
+            None,
+            commented_real,
+            commented_real.len() as u64,
+            false,
+            &[],
+        );
+        assert!(
+            !commented_hits.is_empty(),
+            "commented-out real high-entropy password must still be caught"
+        );
+
+        // Credentialless RFC 3986 URIs filtered in BOTH line scan and structured JSON/YAML (M-4)!
+        let uri_samples = "\
+token: customapp://open/item/12345\n\
+token: vscode://file/home/user/project\n\
+redirect_token: https://portal.acme-corp.io/auth/callback\n";
+        let uri_fp_hits = engine.scan_text(
+            Path::new("/app/config.yaml"),
+            None,
+            uri_samples,
+            uri_samples.len() as u64,
+            false,
+            &[],
+        );
+        assert!(
+            uri_fp_hits.is_empty(),
+            "credentialless RFC 3986 URIs in YAML must produce 0 findings, got {uri_fp_hits:#?}"
+        );
+        let json_uri = r#"{"auth_token": "customapp://open/item/12345"}"#;
+        let json_uri_hits = engine.scan_text(
+            Path::new("/app/config.json"),
+            None,
+            json_uri,
+            json_uri.len() as u64,
+            false,
+            &[],
+        );
+        assert!(
+            json_uri_hits.is_empty(),
+            "credentialless RFC 3986 URI in JSON structured config must produce 0 findings, got {json_uri_hits:#?}"
+        );
+
+        // Query/fragment secret params, opaque `ab://MixedSecret`, and password with `://` MUST stay caught (M-5)!
+        let uri_real = "\
+api_token: https://api.acme-corp.io/v1?pass=X9kMp2vQ7rL4z82n\n\
+callback_token: https://app.acme-corp.io/cb#access_token=X9kMp2vQ7rL4z82n\n\
+api_secret: ab://CdEfGhIjKlMnOpQrStUv12\n\
+password: myPass://Secret!99\n";
+        let uri_real_hits = engine.scan_text(
+            Path::new("/app/config.ini"),
+            None,
+            uri_real,
+            uri_real.len() as u64,
+            false,
+            &[],
+        );
+        assert_eq!(
+            uri_real_hits.len(),
+            4,
+            "query/fragment secret URIs, opaque scheme-like secret, and password with :// must all be caught, got {uri_real_hits:#?}"
+        );
     }
 }

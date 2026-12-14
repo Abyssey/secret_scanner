@@ -54,31 +54,23 @@
 
 ---
 
-## 5. 최신 검증 및 바이너리 요약 (`v2.4.1`)
+## 5. 최신 검증 및 바이너리 요약 (`v2.4.2`)
 
-- **바이너리 경량화 & 100% Pure Rust (`v2.3.0 → v2.4.1`)**:
-  - **공식 GitHub Releases (CI)**: Windows `.exe` `12,148,224 B → 3,787,776 B` (`3.61 MiB`, **-68.8%**), Linux `12,792,360 B → 4,274,136 B` (`4.08 MiB`, **-66.6%**), macOS arm64 `12,062,000 B → 3,712,944 B` (`3.54 MiB`, **-69.2%**), macOS x86_64 `12,320,440 B → 3,874,624 B` (`3.70 MiB`, **-68.6%**)
-  - **로컬 WSL2 크로스 빌드 (`dist/`)**: Linux ELF `12,787,392 B → 4,299,792 B` (**-66.4%**), Windows MinGW `.exe` `12,464,128 B → 3,983,872 B` (**-68.0%**, `opt-level = "s"`, Fat LTO, `regex` Unicode 지원 복원, 빌드타임 gzip UI + `Pretendard` 바이너리 임베딩)
-- **자동화 테스트 (`cargo test --all-targets`)**: 총 **84개 테스트 통과** (단위 47 + 통합 33 + 보안감사 4, 실패 0건 — Pure-Rust 6개 언어 렉서 Wave 1/2 엣지케이스, GCP SA 이중 이스케이프 `.env`·`--rules` 무키워드 경로·YAML/XML `Zeroizing`·`q=0` gzip 거부·`.woff2` 인증 라우트 포함) + **`npx astryx doctor --built .`** (`28 pass, 0 warn, 0 fail`) + **`impeccable detect --json --changed`** (`[]`)
+- **바이너리 경량화 & 100% Pure Rust (`v2.3.0 → v2.4.2`)**:
+  - **로컬 WSL2 크로스 빌드 (`dist/`)**: Linux ELF `12,787,392 B → 4,320,512 B` (`4.12 MiB`, **-66.2%**), Windows MinGW `.exe` `12,464,128 B → 4,005,888 B` (`3.82 MiB`, **-67.9%**, `opt-level = "s"`, Fat LTO, `regex` Unicode 지원, 빌드타임 gzip UI + `Pretendard` 바이너리 임베딩)
+- **자동화 테스트 (`cargo test --all-targets`)**: 총 **88개 테스트 통과** (단위 50 + 통합 34 + 보안감사 4, 실패 0건 — 제로카피 RFC 7519 JWT 만료/비인증 판별, CWE-532 진단 로그 정밀도, RFC 3986 자격증명 없는 URI, `hashedPassword`·템플릿 주석, 홈 레벨 원격 IDE/확장 스킵, Windows UNC `32`스레드 TLS 소거 포함) + **`npx astryx doctor --built .`** (`28 pass, 0 warn, 0 fail`) + **`impeccable detect --json --changed`** (`[]`)
 - **정적 린트 (`cargo clippy --all-targets -- -D warnings`)**: 경고 **0건**
-- **UI · 폰트 · 압축 E2E (`Playwright`, `v2.4.1`)**: `/`·`/assets/app.css`·`/assets/app.js` **`Content-Encoding: gzip`**, `Pretendard` `.woff2`(400/500/600) **`HTTP 200 font/woff2`** 및 로드 확인, 외부 네트워크 요청 **`0`건**, 4xx/5xx **`0`건**, 콘솔/페이지 오류 **`0/0`**, 평문 시크릿 DOM 노출 **`0`건**
-- **독립 레드팀 재검증 (`v2.4.1` Wave 2)**: 별도 subagent(`8746c086`) 독립 감사에서 Wave 1/2 13개 항목 전부 **`VERIFIED_CLOSED`**, 신규 CRITICAL/HIGH 회귀 **0건** 확인
-- **ELF / PE32+ 기계어 심볼 감사 (`v2.4.1`)**: GitHub Releases `v2.4.1` 공식 `local-secret-audit.exe`(`3,787,776 B`, `objdump -p`) 및 로컬 빌드 ELF(`4,299,792 B`, `nm -D`)·PE32+(`3,983,872 B`, `objdump -p`) 모두 아웃바운드 `connect`·`WSAConnect`·`sendto`·DNS(`getaddrinfo`)·파일삭제(`DeleteFileW`/`RemoveDirectoryW`/`unlink`)·DPAPI(`CryptUnprotectData`) 심볼 **0건**
-- **동일 조건 교차 실측 벤치마크 (`v2.3.0` 공식 바이너리 vs `v2.4.1`)**:
-  - **Windows `.exe` `전체 검사` (Native NTFS `C:\`+`D:\`)**: **`3,136 / 2,922 ms`** (`v2.3.0` `10,132 / 8,529 ms` 대비 **2.9–3.2배 가속**, `51`건 탐지 — `ecdsakey.pyi` 오탐 3건 제거 · 실제 시크릿 미탐 0건; I/O 바운드 `Desktop`은 `827 / 808 ms` vs `v2.3.0` `772 / 824 ms`로 **~1.0배** 동등)
-  - **Linux / WSL2 벤치마크**:
-    - `wsl-env`: 중앙값 **`200 ms`** (`197, 217, 200 ms`, `v2.3.0` `4,395, 3,458, 3,726 ms` 대비 **18.6배 가속**, 10건 탐지)
-    - `projects`: 중앙값 **`34 ms`** (`33, 40, 34 ms`, `v2.3.0` `429, 511, 409 ms` 대비 **12.6배 가속**, 5건 탐지)
-    - `.agents`: 중앙값 **`86 ms`** (`76, 86, 96 ms`, `v2.3.0` `3,024, 3,313, 3,044 ms` 대비 **35.4배 가속**, 0건)
-    - `.cache`: **`937 / 801 ms`** (`v2.3.0` `6,332 / 3,269 ms` 대비 **4.1–6.8배 가속**, 13건 탐지 — `.pyi` 오탐 4건 제거)
-- **공식 배포 SHA-256 ([GitHub Releases `v2.4.1`](https://github.com/Abyssey/secret_scanner/releases/tag/v2.4.1) · [`SHA256SUMS.txt`](https://github.com/Abyssey/secret_scanner/releases/latest/download/SHA256SUMS.txt), Windows `.exe` `3,787,776` B · Linux `4,274,136` B · macOS arm64 `3,712,944` B · macOS x86_64 `3,874,624` B)**:
+- **독립 레드팀 3회 전수 검증 (`v2.4.2`)**: 별도 subagent(`3f73cadb`) 1차·2차·3차 독립 감사에서 도출된 `C-1`, `H-1`~`H-3`, `M-1`~`M-6`, `L-1`~`L-2`, `N-1`~`N-7` 전 항목 수정·회귀 테스트 반영 완료(게임명·벤더명 하드코딩 **0건**)
+- **ELF / PE32+ 기계어 심볼 감사 (`v2.4.2` 로컬 빌드)**: Linux ELF(`4,320,512 B`, `nm -D`) 및 Windows PE32+(`4,005,888 B`, `objdump -p`) 모두 아웃바운드 `connect`·`WSAConnect`·`sendto`·DNS(`getaddrinfo`)·파일삭제(`DeleteFileW`/`RemoveDirectoryW`/`unlink`)·DPAPI(`CryptUnprotectData`) 심볼 **0건**
+- **실측 벤치마크 & Windows↔WSL 패리티 (`v2.4.2`)**:
+  - **Windows `.exe` `전체 검사` (Native NTFS `C:\`+`D:\`)**: **`1,610 ms`** (`v2.4.1` `2,778 ms` 대비 **1.7배**, `v2.3.0` `8,529–10,132 ms` 대비 **5.3–6.3배 가속**; 노이즈 제거 후 `178 → 48`건 / `36 → 21`개 파일, 긴급 `9`건·실제 시크릿 미탐 `0`건)
+  - **Windows `.exe` → WSL UNC (`\\wsl.localhost\Ubuntu\home`)**: **`7,668–8,565 ms`** (`v2.4.1` `37,936 ms` 대비 **4.4–4.9배 가속**, `7,808 → 1,122`개 파일, `15`건 / `6`개 파일)
+  - **WSL2 Linux 직접 실행 (`wsl-env`)**: **`214 ms`** (`1,122`개 파일, `15`건 / `6`개 파일 — Windows UNC 결과와 **15/15 100% 완전 일치**)
+- **로컬 빌드 산출물 SHA-256 (`dist/SHA256SUMS.txt`, [GitHub Releases `v2.4.2`](https://github.com/Abyssey/secret_scanner/releases/tag/v2.4.2) · [`SHA256SUMS.txt`](https://github.com/Abyssey/secret_scanner/releases/latest/download/SHA256SUMS.txt) 공식 해시는 릴리즈 직후 반영)**:
 
 ```text
-f04b7e563e67787adbe071d664a8d6b690e682f7c6c98bf7e9baa6b1e7c497e3  local-secret-audit.exe
-f04b7e563e67787adbe071d664a8d6b690e682f7c6c98bf7e9baa6b1e7c497e3  local-secret-audit-windows-x86_64.exe
-4317272d820c9b832d8393134f5fc4b5057ed37ce2690af70f3e4c503cfc684b  local-secret-audit-macos-arm64
-a7639366426f61ce51aff4a6de92a7e771abab009ba779c5a9e365d8abd1fc3a  local-secret-audit-macos-x86_64
-c481da2220cdb6317b4ce35b57a5a531255dc4630a55433d9930591905a43f91  local-secret-audit-linux-x86_64
+109a7645953a670b65e40a25491231f6595b8f7422bc30993af2d31b407f5719  local-secret-audit
+59563e2ce20f838b5badb5f36a945501383a02c6686c339d9f52972d509fee0d  local-secret-audit.exe
 ```
 
-*(참고: WSL2 로컬 `./scripts/build-release.sh` 크로스 컴파일 `dist/` 산출물 해시는 환경 차이로 `local-secret-audit` `caf697adb771846782498580d5d86396a74e7f3eb7a350dcb9757c77ddff0aba`, `local-secret-audit.exe` `c5559245ef0a8e5c2c5eeea55c2a2be2bae619eff0f039d97ddc75ff95aac54d`이며, `v2.4.0` Linux ELF 10회 연속 스캔 `/home/abyss/projects` 스트레스 검증에서는 `VmRSS 9,480 kB → 28,892–30,972 kB`, `VmHWM 30,972 kB`, 열려 있는 FD `4`개 고정을 확인했습니다.)*
+*(참고: `v2.4.0` Linux ELF 10회 연속 스캔 `/home/abyss/projects` 스트레스 검증에서는 `VmRSS 9,480 kB → 28,892–30,972 kB`, `VmHWM 30,972 kB`, 열려 있는 FD `4`개 고정을 확인했습니다.)*

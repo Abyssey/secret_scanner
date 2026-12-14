@@ -811,6 +811,7 @@ pub fn is_skip_binary_ext(ext: &str) -> bool {
             | "ani"
             | "tiff"
             | "tif"
+            | "svg"
             | "heic"
             | "heif"
             | "avif"

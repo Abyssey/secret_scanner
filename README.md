@@ -4,7 +4,7 @@ PC에 남아 있는 비밀번호 메모, `.env` 설정, 암호화 파일을 빠�
 
 - **외부 통신 0%**: `connect` / `HTTP` / `TLS` / `DNS` 코드 자체를 포함하지 않아 비행기 모드나 랜선을 뽑은 상태에서도 똑같이 작동합니다.
 - **자동 삭제·수정 0%**: 파일을 수정하거나 지우는 API가 없습니다. 점검 뒤 파일이나 폴더를 열어 직접 확인하고 삭제합니다.
-- 임직원 공유용 1페이지 안전성 요약: [SAFETY_PROOF_SUMMARY.md](SAFETY_PROOF_SUMMARY.md) · 보안팀 감사 가이드: [SECURITY.md](SECURITY.md)
+- 임직원 공유용 1페이지 안전성 요약: [SAFETY_PROOF_SUMMARY.md](SAFETY_PROOF_SUMMARY.md) · 보안팀 감사 가이드: [SECURITY.md](SECURITY.md) · 사내 게시글 초안: [INTERNAL_POST.md](INTERNAL_POST.md)
 
 ---
 

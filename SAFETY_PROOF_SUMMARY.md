@@ -57,20 +57,24 @@
 ## 5. 최신 검증 및 바이너리 요약 (`v2.4.2`)
 
 - **바이너리 경량화 & 100% Pure Rust (`v2.3.0 → v2.4.2`)**:
+  - **공식 GitHub Releases (CI)**: Windows `.exe` `12,148,224 B → 3,808,768 B` (`3.63 MiB`, **-68.6%**), Linux `12,792,360 B → 4,294,920 B` (`4.10 MiB`, **-66.4%**), macOS arm64 `12,062,000 B → 3,746,000 B` (`3.57 MiB`, **-68.9%**), macOS x86_64 `12,320,440 B → 3,895,176 B` (`3.71 MiB`, **-68.4%**)
   - **로컬 WSL2 크로스 빌드 (`dist/`)**: Linux ELF `12,787,392 B → 4,320,512 B` (`4.12 MiB`, **-66.2%**), Windows MinGW `.exe` `12,464,128 B → 4,005,888 B` (`3.82 MiB`, **-67.9%**, `opt-level = "s"`, Fat LTO, `regex` Unicode 지원, 빌드타임 gzip UI + `Pretendard` 바이너리 임베딩)
 - **자동화 테스트 (`cargo test --all-targets`)**: 총 **88개 테스트 통과** (단위 50 + 통합 34 + 보안감사 4, 실패 0건 — 제로카피 RFC 7519 JWT 만료/비인증 판별, CWE-532 진단 로그 정밀도, RFC 3986 자격증명 없는 URI, `hashedPassword`·템플릿 주석, 홈 레벨 원격 IDE/확장 스킵, Windows UNC `32`스레드 TLS 소거 포함) + **`npx astryx doctor --built .`** (`28 pass, 0 warn, 0 fail`) + **`impeccable detect --json --changed`** (`[]`)
 - **정적 린트 (`cargo clippy --all-targets -- -D warnings`)**: 경고 **0건**
 - **독립 레드팀 3회 전수 검증 (`v2.4.2`)**: 별도 subagent(`3f73cadb`) 1차·2차·3차 독립 감사에서 도출된 `C-1`, `H-1`~`H-3`, `M-1`~`M-6`, `L-1`~`L-2`, `N-1`~`N-7` 전 항목 수정·회귀 테스트 반영 완료(게임명·벤더명 하드코딩 **0건**)
-- **ELF / PE32+ 기계어 심볼 감사 (`v2.4.2` 로컬 빌드)**: Linux ELF(`4,320,512 B`, `nm -D`) 및 Windows PE32+(`4,005,888 B`, `objdump -p`) 모두 아웃바운드 `connect`·`WSAConnect`·`sendto`·DNS(`getaddrinfo`)·파일삭제(`DeleteFileW`/`RemoveDirectoryW`/`unlink`)·DPAPI(`CryptUnprotectData`) 심볼 **0건**
+- **ELF / PE32+ 기계어 심볼 감사 (`v2.4.2`)**: GitHub Releases `v2.4.2` 공식 `local-secret-audit.exe`(`3,808,768 B`, `objdump -p`) 및 로컬 빌드 ELF(`4,320,512 B`, `nm -D`)·PE32+(`4,005,888 B`, `objdump -p`) 모두 아웃바운드 `connect`·`WSAConnect`·`sendto`·DNS(`getaddrinfo`)·파일삭제(`DeleteFileW`/`RemoveDirectoryW`/`unlink`)·DPAPI(`CryptUnprotectData`) 심볼 **0건**
 - **실측 벤치마크 & Windows↔WSL 패리티 (`v2.4.2`)**:
   - **Windows `.exe` `전체 검사` (Native NTFS `C:\`+`D:\`)**: **`1,610 ms`** (`v2.4.1` `2,778 ms` 대비 **1.7배**, `v2.3.0` `8,529–10,132 ms` 대비 **5.3–6.3배 가속**; 노이즈 제거 후 `178 → 48`건 / `36 → 21`개 파일, 긴급 `9`건·실제 시크릿 미탐 `0`건)
   - **Windows `.exe` → WSL UNC (`\\wsl.localhost\Ubuntu\home`)**: **`7,668–8,565 ms`** (`v2.4.1` `37,936 ms` 대비 **4.4–4.9배 가속**, `7,808 → 1,122`개 파일, `15`건 / `6`개 파일)
   - **WSL2 Linux 직접 실행 (`wsl-env`)**: **`214 ms`** (`1,122`개 파일, `15`건 / `6`개 파일 — Windows UNC 결과와 **15/15 100% 완전 일치**)
-- **로컬 빌드 산출물 SHA-256 (`dist/SHA256SUMS.txt`, [GitHub Releases `v2.4.2`](https://github.com/Abyssey/secret_scanner/releases/tag/v2.4.2) · [`SHA256SUMS.txt`](https://github.com/Abyssey/secret_scanner/releases/latest/download/SHA256SUMS.txt) 공식 해시는 릴리즈 직후 반영)**:
+- **공식 배포 SHA-256 ([GitHub Releases `v2.4.2`](https://github.com/Abyssey/secret_scanner/releases/tag/v2.4.2) · [`SHA256SUMS.txt`](https://github.com/Abyssey/secret_scanner/releases/latest/download/SHA256SUMS.txt), Windows `.exe` `3,808,768` B · Linux `4,294,920` B · macOS arm64 `3,746,000` B · macOS x86_64 `3,895,176` B)**:
 
 ```text
-109a7645953a670b65e40a25491231f6595b8f7422bc30993af2d31b407f5719  local-secret-audit
-59563e2ce20f838b5badb5f36a945501383a02c6686c339d9f52972d509fee0d  local-secret-audit.exe
+5d360448a153cf809ae085286942dcf94dafd075cf6adffc7ebcbb6bcf5bce6a  local-secret-audit.exe
+5d360448a153cf809ae085286942dcf94dafd075cf6adffc7ebcbb6bcf5bce6a  local-secret-audit-windows-x86_64.exe
+784c90c83ddfa965485070aa2f376135ad9b7a331dc3187e8efe7eaafdaac7cc  local-secret-audit-macos-arm64
+0d930619613677ca086ad817abc396e1c8dab3c50d7e8c24a1e15d49b919c881  local-secret-audit-macos-x86_64
+b78274a5c6a4e767273e1815d037cce1187b9ccdc0a8970125dc7556af44acc8  local-secret-audit-linux-x86_64
 ```
 
-*(참고: `v2.4.0` Linux ELF 10회 연속 스캔 `/home/abyss/projects` 스트레스 검증에서는 `VmRSS 9,480 kB → 28,892–30,972 kB`, `VmHWM 30,972 kB`, 열려 있는 FD `4`개 고정을 확인했습니다.)*
+*(참고: WSL2 로컬 `./scripts/build-release.sh` 크로스 컴파일 `dist/` 산출물 해시는 환경 차이로 `local-secret-audit` `109a7645953a670b65e40a25491231f6595b8f7422bc30993af2d31b407f5719`, `local-secret-audit.exe` `59563e2ce20f838b5badb5f36a945501383a02c6686c339d9f52972d509fee0d`이며, `v2.4.0` Linux ELF 10회 연속 스캔 `/home/abyss/projects` 스트레스 검증에서는 `VmRSS 9,480 kB → 28,892–30,972 kB`, `VmHWM 30,972 kB`, 열려 있는 FD `4`개 고정을 확인했습니다.)*

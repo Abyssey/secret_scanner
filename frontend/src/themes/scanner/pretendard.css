@@ -23,3 +23,13 @@
   font-weight: 600;
   src: url("./fonts/Pretendard-SemiBold.subset.woff2") format("woff2");
 }
+
+/* Smooth edge-to-edge ping-pong sweep for the 38%-wide indeterminate scan bar (0% -> 62% left offset). */
+@keyframes scanner-ping-pong {
+  0% {
+    transform: translateX(0%);
+  }
+  100% {
+    transform: translateX(163.16%);
+  }
+}

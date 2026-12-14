@@ -1,9 +1,21 @@
 use std::collections::HashSet;
 use std::io::{Cursor, Read};
 
-use zeroize::Zeroizing;
+use zeroize::{Zeroize as _, Zeroizing};
+
+use super::read_bounded_into_zeroizing;
 
 const MAX_OLE_STREAM_BYTES: u64 = 2 * 1024 * 1024;
+const MAX_OLE_CARVED_BYTES: usize = 1024 * 1024;
+
+fn fnv1a_64(s: &str) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in s.as_bytes() {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    h
+}
 
 /// Carves printable UTF-16LE and ASCII/UTF-8 text strings from unencrypted legacy Office
 /// OLE2 containers (`.xls`, `.doc`, `.ppt`) purely in memory.
@@ -46,7 +58,8 @@ pub fn for_each_ole_office_section(
             .to_string();
         if let Ok(stream) = comp.open_stream(&sp) {
             let mut raw = Zeroizing::new(Vec::new());
-            if stream.take(MAX_OLE_STREAM_BYTES).read_to_end(&mut raw).is_ok() {
+            let mut limited = stream.take(MAX_OLE_STREAM_BYTES);
+            if read_bounded_into_zeroizing(&mut limited, &mut raw, MAX_OLE_STREAM_BYTES as usize).is_ok() {
                 let carved = Zeroizing::new(carve_printable_strings(&raw));
                 if !carved.trim().is_empty()
                     && !on_section(format!("구형Office({label})"), carved)
@@ -58,13 +71,16 @@ pub fn for_each_ole_office_section(
     }
 }
 
-fn push_utf16_candidate(run: &str, seen: &mut HashSet<String>, lines: &mut String) {
+fn push_utf16_candidate(run: &str, seen: &mut HashSet<u64>, lines: &mut String) {
+    if lines.len() >= MAX_OLE_CARVED_BYTES {
+        return;
+    }
     let trimmed = run.trim();
     let count = trimmed.chars().count();
     let has_hangul = trimmed.chars().any(is_hangul_char);
     let all_hangul = count > 0 && trimmed.chars().all(is_hangul_char);
     let accept = count >= 5 || (has_hangul && count >= 3) || (all_hangul && count >= 2);
-    if accept && seen.insert(trimmed.to_string()) {
+    if accept && seen.insert(fnv1a_64(trimmed)) {
         lines.push_str(trimmed);
         lines.push('\n');
     }
@@ -72,32 +88,37 @@ fn push_utf16_candidate(run: &str, seen: &mut HashSet<String>, lines: &mut Strin
 
 fn carve_printable_strings(data: &[u8]) -> String {
     let mut lines = String::new();
-    let mut seen: HashSet<String> = HashSet::new();
+    let mut seen: HashSet<u64> = HashSet::new();
 
     // 1. Carve UTF-16LE runs across both even (0) and odd (1) byte alignments, because
     //    Excel BIFF8 SST records prefix each string with a 3-byte header, shifting offsets to odd.
     for parity in [0usize, 1usize] {
-        let mut utf16_run = String::new();
+        let mut utf16_run = Zeroizing::new(String::new());
         let mut i = parity;
-        while i + 1 < data.len() && lines.len() < 1024 * 1024 {
+        while i + 1 < data.len() && lines.len() < MAX_OLE_CARVED_BYTES {
             let cu = u16::from_le_bytes([data[i], data[i + 1]]);
             if let Some(ch) = char::from_u32(u32::from(cu))
                 && is_useful_doc_char(ch)
+                && utf16_run.len() < 4096
             {
                 utf16_run.push(ch);
                 i += 2;
                 continue;
             }
             push_utf16_candidate(&utf16_run, &mut seen, &mut lines);
-            utf16_run.clear();
+            utf16_run.zeroize();
             i += 2;
         }
         push_utf16_candidate(&utf16_run, &mut seen, &mut lines);
     }
 
-    // 2. Carve ASCII printable runs (>= 6 chars)
+    // 2. Carve ASCII printable runs (>= 6 chars), bounded to MAX_OLE_CARVED_BYTES
     let mut ascii_start: Option<usize> = None;
     for (idx, &b) in data.iter().enumerate() {
+        if lines.len() >= MAX_OLE_CARVED_BYTES {
+            ascii_start = None;
+            break;
+        }
         if (0x20..=0x7E).contains(&b) || b == b'\t' {
             if ascii_start.is_none() {
                 ascii_start = Some(idx);
@@ -107,18 +128,19 @@ fn carve_printable_strings(data: &[u8]) -> String {
             && let Ok(s) = std::str::from_utf8(&data[st..idx])
         {
             let trimmed = s.trim();
-            if trimmed.len() >= 6 && seen.insert(trimmed.to_string()) {
+            if trimmed.len() >= 6 && seen.insert(fnv1a_64(trimmed)) {
                 lines.push_str(trimmed);
                 lines.push('\n');
             }
         }
     }
-    if let Some(st) = ascii_start
+    if lines.len() < MAX_OLE_CARVED_BYTES
+        && let Some(st) = ascii_start
         && data.len() - st >= 6
         && let Ok(s) = std::str::from_utf8(&data[st..])
     {
         let trimmed = s.trim();
-        if trimmed.len() >= 6 && seen.insert(trimmed.to_string()) {
+        if trimmed.len() >= 6 && seen.insert(fnv1a_64(trimmed)) {
             lines.push_str(trimmed);
             lines.push('\n');
         }
@@ -160,7 +182,8 @@ pub fn extract_legacy_sticky_notes_snt(bytes: &[u8]) -> Vec<(String, String)> {
             continue;
         };
         let mut raw = Zeroizing::new(Vec::new());
-        if stream.take(512 * 1024).read_to_end(&mut raw).is_err() {
+        let mut limited = stream.take(512 * 1024);
+        if read_bounded_into_zeroizing(&mut limited, &mut raw, 512 * 1024).is_err() {
             continue;
         }
         if raw.starts_with(b"{\\rtf") {

@@ -152,13 +152,19 @@ impl LocalWebServer {
                         let tok = Zeroizing::new(token_clone.as_str().to_string());
                         let sd = Arc::clone(&shutdown_clone);
                         let sp = Arc::clone(&safety_proof);
-                        std::thread::spawn(move || {
-                            let _guard = conn_guard;
-                            handle_connection(stream, port, tok.as_str(), &sc, &sd, &sp);
-                        });
+                        if std::thread::Builder::new()
+                            .name("lsa-http".to_string())
+                            .spawn(move || {
+                                let _guard = conn_guard;
+                                handle_connection(stream, port, tok.as_str(), &sc, &sd, &sp);
+                            })
+                            .is_err()
+                        {
+                            // Drop guard and skip if OS refused thread creation
+                        }
                     }
                     Err(e) if e.kind() == ErrorKind::WouldBlock => {
-                        std::thread::sleep(Duration::from_millis(5));
+                        std::thread::sleep(Duration::from_millis(25));
                     }
                     Err(_) => {
                         std::thread::sleep(Duration::from_millis(50));
@@ -223,6 +229,16 @@ struct ParsedRequest {
     target: String,
     headers: HashMap<String, String>,
     body: Zeroizing<Vec<u8>>,
+}
+
+impl Drop for ParsedRequest {
+    fn drop(&mut self) {
+        use zeroize::Zeroize as _;
+        self.target.zeroize();
+        for v in self.headers.values_mut() {
+            v.zeroize();
+        }
+    }
 }
 
 fn handle_connection(
@@ -339,9 +355,9 @@ fn handle_connection(
     }
 
     let set_cookie_header = if query_token_valid {
-        Some(format!(
+        Some(Zeroizing::new(format!(
             "{COOKIE_NAME}={session_token}; HttpOnly; SameSite=Strict; Path=/"
-        ))
+        )))
     } else {
         None
     };
@@ -355,7 +371,7 @@ fn handle_connection(
                 accept_encoding,
                 "text/html; charset=utf-8",
                 UI_INDEX_HTML_GZ,
-                set_cookie_header.as_deref(),
+                set_cookie_header.as_deref().map(String::as_str),
             );
         }
         ("GET", "/assets/app.css") => {
@@ -586,8 +602,8 @@ fn handle_connection(
             }
         }
         ("POST", "/api/recheck") => {
-            let snap = scanner.recheck_removed();
-            send_json(&mut stream, "200 OK", &snap, None);
+            let snap = scanner.recheck_removed_arc();
+            send_json(&mut stream, "200 OK", &*snap, None);
         }
         ("POST", "/api/shutdown") => {
             scanner.shutdown_and_join();

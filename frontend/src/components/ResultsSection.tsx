@@ -1,4 +1,4 @@
-import { useRef } from "react";
+import { useDeferredValue, useMemo, useRef } from "react";
 import { Badge } from "@astryxdesign/core/Badge";
 import { Banner } from "@astryxdesign/core/Banner";
 import { Button } from "@astryxdesign/core/Button";
@@ -95,19 +95,36 @@ export function ResultsSection({
         : "특정 경로";
   const rootsSummary = formatTargetRootsSummary(snapshot.target_roots);
 
-  const counts = computeTabCounts(snapshot.findings);
-  const unresolvedPairedFiles = new Set(
-    snapshot.findings
-      .filter((f) => Boolean(f.paired_id) && !isResolvedFinding(f))
-      .map((f) => f.path),
-  ).size;
-  const groups = groupFindings(snapshot.findings, tab, query);
-  const sections = groupBySeveritySection(groups);
-  const orderedGroups = sections.flatMap((section) => section.groups);
-  const activeGroup =
-    orderedGroups.find((g) => g.path === selectedPath) ??
-    orderedGroups[0] ??
-    null;
+  const deferredQuery = useDeferredValue(query);
+  const counts = useMemo(
+    () => computeTabCounts(snapshot.findings),
+    [snapshot.findings],
+  );
+  const unresolvedPairedFiles = useMemo(
+    () =>
+      new Set(
+        snapshot.findings
+          .filter((f) => Boolean(f.paired_id) && !isResolvedFinding(f))
+          .map((f) => f.path),
+      ).size,
+    [snapshot.findings],
+  );
+  const { groups, sections, orderedGroups } = useMemo(() => {
+    const grouped = groupFindings(snapshot.findings, tab, deferredQuery);
+    const bySeverity = groupBySeveritySection(grouped);
+    return {
+      groups: grouped,
+      sections: bySeverity,
+      orderedGroups: bySeverity.flatMap((section) => section.groups),
+    };
+  }, [snapshot.findings, tab, deferredQuery]);
+  const activeGroup = useMemo(
+    () =>
+      orderedGroups.find((g) => g.path === selectedPath) ??
+      orderedGroups[0] ??
+      null,
+    [orderedGroups, selectedPath],
+  );
 
   useHotkeys([
     {

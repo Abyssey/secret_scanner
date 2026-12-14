@@ -85,10 +85,9 @@ impl ScannerEngine {
 
     pub fn clear_secrets(&self) {
         if let Ok(mut guard) = self.state.write() {
-            let mut next = (**guard).clone();
-            next.findings.clear();
-            next.current_path.clear();
-            *guard = Arc::new(next);
+            // Replace with a fresh empty snapshot so the prior `Vec<Finding>` heap capacity is
+            // freed and every `Finding`'s `Drop` zeroizes its fields immediately.
+            *guard = Arc::new(ScanSnapshot::idle());
         }
     }
 
@@ -111,20 +110,34 @@ impl ScannerEngine {
     }
 
     pub fn recheck_removed(&self) -> ScanSnapshot {
+        (*self.recheck_removed_arc()).clone()
+    }
+
+    pub fn recheck_removed_arc(&self) -> Arc<ScanSnapshot> {
+        let seq_before = self.run_seq.load(Ordering::SeqCst);
         let current = self.snapshot_arc();
+        if current.status == ScanStatus::Running || current.findings.is_empty() {
+            return current;
+        }
         let removed_flags: Vec<bool> = current
             .findings
             .iter()
             .map(|f| !Path::new(&f.path).exists())
             .collect();
         let mut guard = self.state.write().expect("state lock");
+        // Guard against TOCTOU if a new scan replaced the snapshot while we statted paths.
+        if self.run_seq.load(Ordering::SeqCst) != seq_before
+            || !Arc::ptr_eq(&guard, &current)
+        {
+            return Arc::clone(&guard);
+        }
         let mut updated = (**guard).clone();
         for (f, is_removed) in updated.findings.iter_mut().zip(removed_flags) {
             f.removed = is_removed;
         }
-        let arc_snap = Arc::new(updated.clone());
-        *guard = arc_snap;
-        updated
+        let arc_snap = Arc::new(updated);
+        *guard = Arc::clone(&arc_snap);
+        arc_snap
     }
 
     pub fn start_scan(&self, req: ScanRequest) -> Result<(), String> {
@@ -155,7 +168,7 @@ impl ScannerEngine {
         let roots = resolve_targets(req.preset, &req.custom_paths);
         if roots.is_empty() {
             let mut guard = self.state.write().expect("state lock");
-            let mut next = (**guard).clone();
+            let mut next = ScanSnapshot::idle();
             next.status = ScanStatus::Error;
             next.error_message = Some(
                 if req.preset == ScanPreset::WslEnvironment {
@@ -311,16 +324,17 @@ fn execute_scan(
     let scanned_files = AtomicUsize::new(0);
     let skipped_files = AtomicUsize::new(0);
     let next_id = AtomicUsize::new(1);
+    let findings_capped = AtomicBool::new(false);
     let findings_acc: Mutex<Vec<Finding>> = Mutex::new(Vec::new());
     let current_path_holder: Mutex<String> = Mutex::new(String::new());
-    let publish_gate: Mutex<(Instant, usize)> = Mutex::new((started, 0));
+    let publish_gate: Mutex<Instant> = Mutex::new(started);
 
     if !roots.is_empty() && !cancel_flag.load(Ordering::Relaxed) {
         walk_roots_parallel(
             roots,
-            &|| cancel_flag.load(Ordering::Relaxed),
+            &|| cancel_flag.load(Ordering::Relaxed) || findings_capped.load(Ordering::Relaxed),
             &|path: &Path, meta: FastFileMeta| {
-                if cancel_flag.load(Ordering::Relaxed) {
+                if cancel_flag.load(Ordering::Relaxed) || findings_capped.load(Ordering::Relaxed) {
                     return;
                 }
                 let raw_hits = match scan_discovered_file(
@@ -353,7 +367,6 @@ fn execute_scan(
                         &scanned_files,
                         &skipped_files,
                         &current_path_holder,
-                        &findings_acc,
                         &publish_gate,
                     );
                 }
@@ -383,11 +396,14 @@ fn execute_scan(
                     })
                     .collect();
 
-                if let Ok(mut acc) = findings_acc.lock()
-                    && acc.len() < MAX_TOTAL_FINDINGS
-                {
-                    let rem = MAX_TOTAL_FINDINGS - acc.len();
-                    acc.extend(new_findings.into_iter().take(rem));
+                if let Ok(mut acc) = findings_acc.lock() {
+                    if acc.len() < MAX_TOTAL_FINDINGS {
+                        let rem = MAX_TOTAL_FINDINGS - acc.len();
+                        acc.extend(new_findings.into_iter().take(rem));
+                    }
+                    if acc.len() >= MAX_TOTAL_FINDINGS {
+                        findings_capped.store(true, Ordering::Relaxed);
+                    }
                 }
             },
         );
@@ -397,9 +413,12 @@ fn execute_scan(
         crate::extractors::release_thread_local_scratch();
         crate::ast_filter::release_thread_local_parser();
     });
+    crate::extractors::release_thread_local_scratch();
+    crate::ast_filter::release_thread_local_parser();
 
     let mut final_findings = findings_acc.into_inner().unwrap_or_default();
     sort_findings(&mut final_findings);
+    final_findings.shrink_to_fit();
 
     let status = if cancel_flag.load(Ordering::Relaxed) {
         ScanStatus::Cancelled
@@ -430,8 +449,7 @@ fn maybe_publish_progress(
     scanned_files: &AtomicUsize,
     skipped_files: &AtomicUsize,
     current_path_holder: &Mutex<String>,
-    findings_acc: &Mutex<Vec<Finding>>,
-    publish_gate: &Mutex<(Instant, usize)>,
+    publish_gate: &Mutex<Instant>,
 ) {
     let Some(state) = live_state else {
         return;
@@ -441,35 +459,18 @@ fn maybe_publish_progress(
     {
         return;
     }
-    let Ok(mut gate) = publish_gate.try_lock() else {
+    let Ok(mut last_publish) = publish_gate.try_lock() else {
         return;
     };
-    if gate.0.elapsed() < Duration::from_millis(120) {
+    if last_publish.elapsed() < Duration::from_millis(120) {
         return;
     }
-    gate.0 = Instant::now();
+    *last_publish = Instant::now();
 
     let cur_path = current_path_holder
         .try_lock()
         .map(|g| g.clone())
         .unwrap_or_default();
-
-    let updated_findings: Option<Vec<Finding>> = {
-        let Ok(acc) = findings_acc.lock() else {
-            return;
-        };
-        if acc.len() != gate.1 {
-            gate.1 = acc.len();
-            Some(acc.clone())
-        } else {
-            None
-        }
-    };
-
-    let sorted_findings = updated_findings.map(|mut partial| {
-        sort_findings(&mut partial);
-        partial
-    });
 
     if let Some((seq_atomic, my_seq)) = seq_guard
         && seq_atomic.load(Ordering::SeqCst) != my_seq
@@ -480,7 +481,8 @@ fn maybe_publish_progress(
     let Ok(mut guard) = state.write() else {
         return;
     };
-    let findings = sorted_findings.unwrap_or_else(|| guard.findings.clone());
+    // Publish lightweight progress metadata only while running (zero findings cloning/sorting
+    // or multi-MB JSON serialization every 150ms; full sorted findings publish on completion).
     *guard = Arc::new(ScanSnapshot {
         status: ScanStatus::Running,
         scanned_files: scanned_files.load(Ordering::Relaxed),
@@ -492,7 +494,7 @@ fn maybe_publish_progress(
             cur_path
         },
         target_roots: target_roots.to_vec(),
-        findings,
+        findings: Vec::new(),
         error_message: None,
         read_only_mode: true,
         offline_only: true,

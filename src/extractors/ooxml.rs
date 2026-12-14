@@ -224,14 +224,16 @@ fn parse_xlsx_sheet<R: Read>(reader: R, shared: &[String], max_bytes: usize) -> 
                 let local = local_name(qname.as_ref());
                 if local == "v" || local == "t" {
                     in_val = false;
-                    if cell_is_shared {
-                        if let Ok(idx) = cell_buf.trim().parse::<usize>()
-                            && let Some(s) = shared.get(idx)
-                        {
-                            row_cells.push(s.replace(['\r', '\n'], " "));
+                    if row_cells.len() < 256 {
+                        if cell_is_shared {
+                            if let Ok(idx) = cell_buf.trim().parse::<usize>()
+                                && let Some(s) = shared.get(idx)
+                            {
+                                row_cells.push(s.replace(['\r', '\n'], " "));
+                            }
+                        } else if !cell_buf.trim().is_empty() {
+                            row_cells.push(cell_buf.trim().replace(['\r', '\n'], " "));
                         }
-                    } else if !cell_buf.trim().is_empty() {
-                        row_cells.push(cell_buf.trim().replace(['\r', '\n'], " "));
                     }
                     cell_buf.clear();
                 } else if local == "c" {

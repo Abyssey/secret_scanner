@@ -28,7 +28,13 @@ const IDLE_SNAPSHOT: ScanSnapshot = {
   offline_only: true,
 };
 
-const MIN_SWEEP_VISUAL_MS = 750;
+const MIN_SWEEP_VISUAL_MS = 900;
+const POLL_INTERVAL_MS = 160;
+const RECHECK_COOLDOWN_MS = 1000;
+
+function isAbortError(err: unknown): boolean {
+  return err instanceof DOMException && err.name === "AbortError";
+}
 
 export function App() {
   const { effectiveDark, toggleColorMode } = useColorMode();
@@ -53,46 +59,90 @@ export function App() {
   const [isTerminated, setIsTerminated] = useState(false);
   const [isSweepHolding, setIsSweepHolding] = useState(false);
 
+  const mountedRef = useRef(true);
   const pollTimerRef = useRef<number | null>(null);
+  const pollAbortRef = useRef<AbortController | null>(null);
   const sweepTimerRef = useRef<number | null>(null);
+  const scanGenRef = useRef(0);
+  const recheckInFlightRef = useRef(false);
+  const lastRecheckAtRef = useRef(0);
+  const snapshotRef = useRef<ScanSnapshot>(IDLE_SNAPSHOT);
+  snapshotRef.current = snapshot;
 
-  const stopPolling = useCallback(() => {
-    if (pollTimerRef.current !== null) {
-      window.clearInterval(pollTimerRef.current);
-      pollTimerRef.current = null;
+  const clearSweepTimer = useCallback(() => {
+    if (sweepTimerRef.current !== null) {
+      window.clearTimeout(sweepTimerRef.current);
+      sweepTimerRef.current = null;
     }
   }, []);
 
-  const refreshStatus = useCallback(async () => {
-    try {
-      const snap = await api.getStatus();
-      setSnapshot(snap);
-      if (snap.status !== "running") {
-        stopPolling();
-        if (snap.status !== "idle") {
-          setShowSetup(false);
-        }
-      }
-    } catch (err) {
-      stopPolling();
-      showToast({
-        type: "error",
-        body: err instanceof Error ? err.message : "상태 조회 실패",
-        uniqueID: "status-error",
-      });
+  const stopPolling = useCallback(() => {
+    if (pollTimerRef.current !== null) {
+      window.clearTimeout(pollTimerRef.current);
+      pollTimerRef.current = null;
     }
-  }, [stopPolling, showToast]);
+    if (pollAbortRef.current !== null) {
+      pollAbortRef.current.abort();
+      pollAbortRef.current = null;
+    }
+  }, []);
+
+  const pollStatusLoop = useCallback(
+    async (gen: number) => {
+      if (!mountedRef.current || scanGenRef.current !== gen) {
+        return;
+      }
+      if (pollAbortRef.current !== null) {
+        pollAbortRef.current.abort();
+      }
+      const controller = new AbortController();
+      pollAbortRef.current = controller;
+
+      try {
+        const snap = await api.getStatus(controller.signal);
+        if (!mountedRef.current || scanGenRef.current !== gen) {
+          return;
+        }
+        setSnapshot(snap);
+        if (snap.status === "running") {
+          pollTimerRef.current = window.setTimeout(() => {
+            void pollStatusLoop(gen);
+          }, POLL_INTERVAL_MS);
+        } else {
+          pollAbortRef.current = null;
+          if (snap.status !== "idle") {
+            setShowSetup(false);
+          }
+        }
+      } catch (err) {
+        if (isAbortError(err) || !mountedRef.current || scanGenRef.current !== gen) {
+          return;
+        }
+        stopPolling();
+        clearSweepTimer();
+        setIsSweepHolding(false);
+        showToast({
+          type: "error",
+          body: err instanceof Error ? err.message : "상태 조회 실패",
+          uniqueID: "status-error",
+        });
+      }
+    },
+    [clearSweepTimer, showToast, stopPolling],
+  );
 
   useEffect(() => {
-    let active = true;
+    mountedRef.current = true;
+    const initController = new AbortController();
+
     api
-      .getInfo()
+      .getInfo(initController.signal)
       .then((info) => {
-        if (!active) return;
+        if (!mountedRef.current) return;
         setAppInfo(info);
       })
       .catch((err) => {
-        if (!active) return;
+        if (isAbortError(err) || !mountedRef.current) return;
         showToast({
           type: "error",
           body: err instanceof Error ? err.message : "초기화 실패",
@@ -100,24 +150,35 @@ export function App() {
         });
       });
 
-    refreshStatus();
+    const gen = ++scanGenRef.current;
+    void pollStatusLoop(gen);
 
     return () => {
-      active = false;
+      mountedRef.current = false;
+      initController.abort();
       stopPolling();
-      if (sweepTimerRef.current !== null) {
-        window.clearTimeout(sweepTimerRef.current);
-      }
+      clearSweepTimer();
     };
-  }, [refreshStatus, stopPolling, showToast]);
+  }, [clearSweepTimer, pollStatusLoop, showToast, stopPolling]);
 
   const handleRecheck = useCallback(async () => {
-    if (snapshot.status === "running" || snapshot.findings.length === 0) {
+    const cur = snapshotRef.current;
+    if (cur.status === "running" || cur.findings.length === 0) {
       return;
     }
-    const prevRemoved = snapshot.findings.filter((f) => f.removed).length;
+    const now = Date.now();
+    if (recheckInFlightRef.current || now - lastRecheckAtRef.current < RECHECK_COOLDOWN_MS) {
+      return;
+    }
+    recheckInFlightRef.current = true;
+    lastRecheckAtRef.current = now;
+    const prevRemoved = cur.findings.filter((f) => f.removed).length;
+    const gen = scanGenRef.current;
     try {
       const nextSnap = await api.recheck();
+      if (!mountedRef.current || scanGenRef.current !== gen) {
+        return;
+      }
       setSnapshot(nextSnap);
       const nowRemoved = nextSnap.findings.filter((f) => f.removed).length;
       if (nowRemoved > prevRemoved) {
@@ -128,8 +189,10 @@ export function App() {
       }
     } catch {
       // Ignore silent focus recheck failures
+    } finally {
+      recheckInFlightRef.current = false;
     }
-  }, [snapshot.status, snapshot.findings, showToast]);
+  }, [showToast]);
 
   useEffect(() => {
     const onFocus = () => {
@@ -167,16 +230,26 @@ export function App() {
       return;
     }
 
+    stopPolling();
+    clearSweepTimer();
+    const gen = ++scanGenRef.current;
+
     setSelectedPath(null);
+    setQuery("");
     setTab("unresolved");
     setShowSetup(false);
+    setSnapshot((prev) => ({
+      ...IDLE_SNAPSHOT,
+      status: "running",
+      target_roots: prev.target_roots,
+    }));
 
     setIsSweepHolding(true);
-    if (sweepTimerRef.current !== null) {
-      window.clearTimeout(sweepTimerRef.current);
-    }
     sweepTimerRef.current = window.setTimeout(() => {
-      setIsSweepHolding(false);
+      sweepTimerRef.current = null;
+      if (mountedRef.current) {
+        setIsSweepHolding(false);
+      }
     }, MIN_SWEEP_VISUAL_MS);
 
     try {
@@ -188,12 +261,15 @@ export function App() {
         include_test_files: includeTests,
         include_wide_memo: includeWideMemo,
       });
-      await refreshStatus();
-      stopPolling();
-      pollTimerRef.current = window.setInterval(() => {
-        void refreshStatus();
-      }, 150);
+      if (!mountedRef.current || scanGenRef.current !== gen) {
+        return;
+      }
+      await pollStatusLoop(gen);
     } catch (err) {
+      if (isAbortError(err) || !mountedRef.current || scanGenRef.current !== gen) {
+        return;
+      }
+      clearSweepTimer();
       setIsSweepHolding(false);
       showToast({
         type: "error",
@@ -204,11 +280,17 @@ export function App() {
   };
 
   const handleCancel = async () => {
+    stopPolling();
+    clearSweepTimer();
     setIsSweepHolding(false);
+    const gen = ++scanGenRef.current;
     try {
       await api.cancelScan();
-      await refreshStatus();
+      await pollStatusLoop(gen);
     } catch (err) {
+      if (isAbortError(err) || !mountedRef.current) {
+        return;
+      }
       showToast({
         type: "error",
         body: err instanceof Error ? err.message : "중지 요청 실패",
@@ -261,8 +343,16 @@ export function App() {
   const handleConfirmShutdown = async () => {
     setIsShutdownOpen(false);
     stopPolling();
+    clearSweepTimer();
+    setIsSweepHolding(false);
+    ++scanGenRef.current;
     try {
       await api.shutdown();
+      setSnapshot(IDLE_SNAPSHOT);
+      setQuery("");
+      setKeywords("");
+      setCustomPaths("");
+      setSelectedPath(null);
       setIsTerminated(true);
     } catch (err) {
       showToast({

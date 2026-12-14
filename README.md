@@ -60,7 +60,7 @@ chmod +x ./local-secret-audit-linux-x86_64
 
 ---
 
-## 3. 무엇을 어떻게 찾나요? (`v2.4.5`)
+## 3. 무엇을 어떻게 찾나요? (`v2.4.6`)
 
 - **문서 · 메모 · 앱 DB · 이메일 · 휴지통**
   - 일반 텍스트·표(`.txt`, `.md`, `.csv`, `.tsv` — UTF-8·UTF-16·한국 Windows CP949/EUC-KR 자동 해독), Office(`.xlsx`, `.docx`, `.pptx` 및 구형 `.xls`, `.doc`, `.ppt`), 한글(`.hwp`, `.hwpx`), PDF, `.zip` 내부 파일, 이메일(`.eml`, `.msg`)을 디스크에 쓰지 않고 메모리에서만 읽습니다.

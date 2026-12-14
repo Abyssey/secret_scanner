@@ -538,9 +538,11 @@
   }
 
   .astryx-progress-bar-fill {
+    width: 38%;
+    animation-name: scanner-ping-pong;
     animation-direction: alternate;
-    animation-duration: 1.05s;
-    animation-timing-function: cubic-bezier(0.32, 0.72, 0, 1);
+    animation-duration: 0.68s;
+    animation-timing-function: ease-in-out;
   }
 
   .astryx-card {
@@ -756,6 +758,18 @@
     --color-text-secondary: light-dark(#27272a, #d4d4dc);
     --color-border: light-dark(#0000002e, #ffffff33);
     --color-border-emphasized: light-dark(#00000047, #ffffff4d);
+  }
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  @scope ([data-astryx-theme="scanner"]) to ([data-astryx-theme]) {
+    .astryx-progress-bar-fill {
+    width: 100%;
+    animation-name: revert;
+    animation-direction: alternate;
+    animation-duration: 1.6s;
+    animation-timing-function: ease-in-out;
   }
   }
 }

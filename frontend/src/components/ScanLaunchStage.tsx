@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { ShieldCheckIcon } from "@heroicons/react/24/outline";
 import { Badge } from "@astryxdesign/core/Badge";
 import { Banner } from "@astryxdesign/core/Banner";
@@ -88,6 +88,9 @@ export function ScanLaunchStage({
         ? `대상 경로: ${wslSummary}`
         : null;
 
+  const onStartRef = useRef(onStart);
+  onStartRef.current = onStart;
+
   useEffect(() => {
     if (isHotkeyDisabled) {
       return;
@@ -108,11 +111,11 @@ export function ScanLaunchStage({
         return;
       }
       event.preventDefault();
-      onStart();
+      onStartRef.current();
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [isHotkeyDisabled, onStart]);
+  }, [isHotkeyDisabled]);
 
   return (
     <Center axis="both" height="100%" minHeight={480} padding={5}>

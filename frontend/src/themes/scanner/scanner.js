@@ -434,9 +434,11 @@ export const scannerTheme = {
         "backgroundColor": "light-dark(var(--color-text-secondary), #b9b9b9)"
       },
       "base": {
+        "width": "38%",
+        "animationName": "scanner-ping-pong",
         "animationDirection": "alternate",
-        "animationDuration": "1.05s",
-        "animationTimingFunction": "cubic-bezier(0.32, 0.72, 0, 1)"
+        "animationDuration": "0.68s",
+        "animationTimingFunction": "ease-in-out"
       }
     },
     "card": {
@@ -571,6 +573,24 @@ export const scannerTheme = {
               "#00000047",
               "#ffffff4d"
             ]
+          }
+        }
+      },
+      {
+        "when": {
+          "motion": "reduce"
+        },
+        "value": {
+          "components": {
+            "progress-bar-fill": {
+              "base": {
+                "width": "100%",
+                "animationName": "revert",
+                "animationDirection": "alternate",
+                "animationDuration": "1.6s",
+                "animationTimingFunction": "ease-in-out"
+              }
+            }
           }
         }
       }

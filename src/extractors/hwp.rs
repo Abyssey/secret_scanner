@@ -141,7 +141,7 @@ fn parse_hwp_para_text(data: &[u8]) -> String {
 
 fn decode_hwp_utf16_record(rec: &[u8], out: &mut String) {
     let mut i = 0usize;
-    while i + 1 < rec.len() {
+    while i + 1 < rec.len() && out.len() < MAX_HWP_SECTION_TEXT_BYTES {
         let cu = u16::from_le_bytes([rec[i], rec[i + 1]]);
         i += 2;
         match cu {

@@ -4,10 +4,13 @@
 
 use std::path::Path;
 
-use regex::Regex;
+use regex::{Regex, RegexBuilder};
 use serde::Deserialize;
 
 use crate::model::{FindingCategory, Severity};
+
+const MAX_RULE_PACK_FILE_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_COMPILED_REGEX_SIZE_BYTES: usize = 4 * 1024 * 1024;
 
 pub const DEFAULT_RULES_TOML: &str = include_str!("../rules/default_rules.toml");
 
@@ -66,7 +69,9 @@ impl RulePack {
             toml::from_str(src).map_err(|e| format!("TOML 룰 파일 파싱 실패: {e}"))?;
         let mut compiled = Vec::with_capacity(parsed.rules.len());
         for def in parsed.rules {
-            let re = Regex::new(&def.regex)
+            let re = RegexBuilder::new(&def.regex)
+                .size_limit(MAX_COMPILED_REGEX_SIZE_BYTES)
+                .build()
                 .map_err(|e| format!("룰 '{}' 정규식 컴파일 오류: {e}", def.id))?;
             compiled.push(CompiledPackRule {
                 id: def.id,
@@ -89,6 +94,14 @@ impl RulePack {
     }
 
     pub fn from_file(path: &Path) -> Result<Self, String> {
+        let meta = std::fs::metadata(path)
+            .map_err(|e| format!("룰 파일 확인 실패({}): {e}", path.display()))?;
+        if meta.len() > MAX_RULE_PACK_FILE_BYTES {
+            return Err(format!(
+                "룰 파일 크기가 허용 한도(4 MiB)를 초과했습니다: {}",
+                path.display()
+            ));
+        }
         let text = std::fs::read_to_string(path)
             .map_err(|e| format!("룰 파일 읽기 실패({}): {e}", path.display()))?;
         Self::from_toml_str(&text)

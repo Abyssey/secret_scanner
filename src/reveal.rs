@@ -252,11 +252,11 @@ mod win_shell {
         is_dir: bool,
     }
 
-    static REVEAL_TX: OnceLock<mpsc::Sender<RevealJob>> = OnceLock::new();
+    static REVEAL_TX: OnceLock<mpsc::SyncSender<RevealJob>> = OnceLock::new();
 
     pub fn dispatch_reveal(path: PathBuf, is_dir: bool) -> Result<(), String> {
         let tx = REVEAL_TX.get_or_init(|| {
-            let (tx, rx) = mpsc::channel::<RevealJob>();
+            let (tx, rx) = mpsc::sync_channel::<RevealJob>(16);
             std::thread::Builder::new()
                 .name("lsa-win-shell".to_string())
                 .spawn(move || {
@@ -276,8 +276,14 @@ mod win_shell {
                 .expect("spawn win shell thread");
             tx
         });
-        tx.send(RevealJob { path, is_dir })
-            .map_err(|_| "Windows 탐색기 워커 스레드에 요청을 전달하지 못했습니다.".to_string())
+        tx.try_send(RevealJob { path, is_dir }).map_err(|e| match e {
+            mpsc::TrySendError::Full(_) => {
+                "탐색기 요청 대기열이 가득 찼습니다. 잠시 후 다시 시도해 주세요.".to_string()
+            }
+            mpsc::TrySendError::Disconnected(_) => {
+                "Windows 탐색기 워커 스레드에 요청을 전달하지 못했습니다.".to_string()
+            }
+        })
     }
 
     fn encode_wide_nul(s: &str) -> Vec<u16> {

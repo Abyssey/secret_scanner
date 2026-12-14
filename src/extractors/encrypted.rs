@@ -1,6 +1,8 @@
 use std::io::{Cursor, Read, Seek, SeekFrom};
 use std::path::Path;
 
+use memchr::memmem;
+
 use crate::model::Severity;
 
 const MAX_ZIP_ENTRIES: usize = 512;
@@ -384,20 +386,22 @@ pub fn detect_encrypted_zip_archive<R: Read + Seek>(
 
 fn is_pdf_encrypted(bytes: &[u8]) -> bool {
     let needle = b"/Encrypt";
-    for (idx, w) in bytes.windows(needle.len()).enumerate() {
-        if w == needle {
-            let next = bytes.get(idx + needle.len()).copied();
-            if !matches!(next, Some(b) if b.is_ascii_alphabetic()) {
-                return true;
-            }
+    let finder = memmem::Finder::new(needle);
+    let mut pos = 0usize;
+    while let Some(rel) = finder.find(&bytes[pos..]) {
+        let idx = pos + rel;
+        let next = bytes.get(idx + needle.len()).copied();
+        if !matches!(next, Some(b) if b.is_ascii_alphabetic()) {
+            return true;
         }
+        pos = idx + needle.len();
     }
     false
 }
 
 fn is_7z_encrypted(bytes: &[u8]) -> bool {
     // AES-256 codec ID in 7z (06 F1 07 01)
-    bytes.windows(4).any(|w| w == [0x06, 0xF1, 0x07, 0x01])
+    memmem::find(bytes, &[0x06, 0xF1, 0x07, 0x01]).is_some()
 }
 
 fn read_rar5_vint(bytes: &[u8]) -> Option<(u64, usize)> {

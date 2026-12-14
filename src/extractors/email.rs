@@ -2,6 +2,7 @@
 //! - `.eml` (RFC 2047 subject/header decoding, MIME multipart, Base64, Quoted-Printable, CP949/EUC-KR)
 //! - Outlook `.msg` (OLE2 Compound File streams via `cfb` crate)
 
+use std::borrow::Cow;
 use std::io::{Cursor, Read};
 
 use cfb::CompoundFile;
@@ -166,7 +167,7 @@ fn read_msg_binary_text_stream(comp: &mut CompoundFile<Cursor<&[u8]>>, path: &st
         let (cow, _, _) = encoding_rs::UTF_16BE.decode(&trimmed[2..]);
         return Some(cow.into_owned());
     }
-    Some(decode_bytes_for_headers(trimmed))
+    Some(decode_bytes_for_headers(trimmed).into_owned())
 }
 
 fn extract_multipart(body: &str, boundary: &str, depth: usize, out: &mut String) {
@@ -322,16 +323,16 @@ fn decode_rfc2047(input: &str) -> String {
     out
 }
 
-fn decode_bytes_for_headers(bytes: &[u8]) -> String {
+fn decode_bytes_for_headers(bytes: &[u8]) -> Cow<'_, str> {
     if let Ok(s) = std::str::from_utf8(bytes) {
-        return s.to_string();
+        return Cow::Borrowed(s);
     }
     let (cow, _) = UTF_8.decode_with_bom_removal(bytes);
     if !cow.contains('\u{FFFD}') {
-        return cow.into_owned();
+        return cow;
     }
     let (ko, _, _) = EUC_KR.decode(bytes);
-    ko.into_owned()
+    ko
 }
 
 fn decode_with_charset(bytes: &[u8], charset: &str) -> String {
@@ -409,23 +410,53 @@ fn hex_nibble(b: u8) -> Option<u8> {
 
 fn strip_html_tags(html: &str) -> String {
     let mut out = String::with_capacity(html.len());
+    let bytes = html.as_bytes();
+    let mut i = 0usize;
     let mut in_tag = false;
-    for ch in html.chars() {
-        match ch {
-            '<' => in_tag = true,
-            '>' => {
+    while i < bytes.len() {
+        match bytes[i] {
+            b'<' => {
+                in_tag = true;
+                i += 1;
+            }
+            b'>' => {
                 in_tag = false;
                 out.push(' ');
+                i += 1;
             }
-            _ if !in_tag => out.push(ch),
-            _ => {}
+            b'&' if !in_tag => {
+                let tail = &html[i..];
+                if let Some((ch, len)) = [
+                    ("&nbsp;", ' '),
+                    ("&amp;", '&'),
+                    ("&lt;", '<'),
+                    ("&gt;", '>'),
+                    ("&quot;", '"'),
+                ]
+                .iter()
+                .find_map(|&(ent, c)| tail.starts_with(ent).then_some((c, ent.len())))
+                {
+                    out.push(ch);
+                    i += len;
+                } else {
+                    out.push('&');
+                    i += 1;
+                }
+            }
+            _ if !in_tag => {
+                if let Some(ch) = html[i..].chars().next() {
+                    out.push(ch);
+                    i += ch.len_utf8();
+                } else {
+                    break;
+                }
+            }
+            _ => {
+                i += 1;
+            }
         }
     }
-    out.replace("&nbsp;", " ")
-        .replace("&amp;", "&")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
+    out
 }
 
 #[cfg(test)]

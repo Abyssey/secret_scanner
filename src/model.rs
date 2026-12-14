@@ -165,6 +165,17 @@ pub struct ScanRequest {
     pub include_wide_memo: bool,
 }
 
+impl Drop for ScanRequest {
+    fn drop(&mut self) {
+        for kw in &mut self.custom_keywords {
+            kw.zeroize();
+        }
+        for p in &mut self.custom_paths {
+            p.zeroize();
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ScanStatus {

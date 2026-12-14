@@ -2656,13 +2656,15 @@ impl RuleEngine {
         matched_lines: &mut [bool],
         out: &mut Vec<RawFinding>,
     ) {
-        let mut pw_candidates: Vec<Vec<(&str, usize, usize)>> = vec![Vec::new(); lines.len()];
-        let mut has_any_pw = false;
+        let mut pw_candidates: std::collections::HashMap<usize, Vec<(&str, usize, usize)>> =
+            std::collections::HashMap::new();
+        let mut pw_line_indices: Vec<usize> = Vec::new();
 
         for (idx, line) in lines.iter().enumerate() {
             if matched_lines[idx] || line.trim().is_empty() || line.len() > 512 {
                 continue;
             }
+            let mut row_cands: Vec<(&str, usize, usize)> = Vec::new();
             for cap in self.explicit_pw_assign.captures_iter(line) {
                 if let Some(m) = cap.get(1) {
                     let was_quoted = line
@@ -2677,47 +2679,52 @@ impl RuleEngine {
                     if !is_unquoted_call_target(val, &line[m.end()..], was_quoted)
                         && is_valid_paired_pw_val(val)
                     {
-                        pw_candidates[idx].push((val, s, e));
-                        has_any_pw = true;
+                        row_cands.push((val, s, e));
                     }
                 }
             }
-            if pw_candidates[idx].is_empty()
+            if row_cands.is_empty()
                 && let Some((key, val, s, e)) = extract_two_token_kv_line(line)
                 && is_explicit_two_token_pw_key(&key)
                 && !is_unquoted_call_target(val, &line[e..], false)
                 && is_valid_paired_pw_val(val)
             {
-                pw_candidates[idx].push((val, s, e));
-                has_any_pw = true;
+                row_cands.push((val, s, e));
+            }
+            if !row_cands.is_empty() {
+                pw_line_indices.push(idx);
+                pw_candidates.insert(idx, row_cands);
             }
         }
 
-        if !has_any_pw {
+        if pw_line_indices.is_empty() {
             return;
         }
 
-        type CachedIdSpans<'a> = Option<Vec<(&'a str, usize, usize)>>;
-        let mut id_cache: Vec<CachedIdSpans<'_>> = vec![None; lines.len()];
+        let mut id_cache: std::collections::HashMap<usize, Vec<(&str, usize, usize)>> =
+            std::collections::HashMap::new();
 
-        for pw_idx in 0..lines.len() {
+        for pw_idx in pw_line_indices {
             if out.len() >= 64 {
                 break;
             }
-            if matched_lines[pw_idx] || pw_candidates[pw_idx].is_empty() {
+            if matched_lines[pw_idx] {
                 continue;
             }
+            let Some(row_pws) = pw_candidates.get(&pw_idx) else {
+                continue;
+            };
             let all_pw_spans: Vec<(usize, usize)> =
-                pw_candidates[pw_idx].iter().map(|&(_, s, e)| (s, e)).collect();
+                row_pws.iter().map(|&(_, s, e)| (s, e)).collect();
 
-            if id_cache[pw_idx].is_none() {
-                id_cache[pw_idx] = Some(self.extract_id_candidates_in_line(lines[pw_idx]));
-            }
+            id_cache
+                .entry(pw_idx)
+                .or_insert_with(|| self.extract_id_candidates_in_line(lines[pw_idx]));
 
-            for idx_cand in 0..pw_candidates[pw_idx].len() {
-                let (pw_val, pw_start, pw_end) = pw_candidates[pw_idx][idx_cand];
-                let same_line_id = id_cache[pw_idx]
-                    .as_deref()
+            for &(pw_val, pw_start, pw_end) in row_pws {
+                let same_line_id = id_cache
+                    .get(&pw_idx)
+                    .map(Vec::as_slice)
                     .unwrap_or(&[])
                     .iter()
                     .find(|&&(id_val, id_s, id_e)| {
@@ -2740,13 +2747,10 @@ impl RuleEngine {
                             if !has_clean_pair_gap(lines, &pw_candidates, cand_idx, pw_idx) {
                                 continue;
                             }
-                            if id_cache[cand_idx].is_none() {
-                                id_cache[cand_idx] =
-                                    Some(self.extract_id_candidates_in_line(lines[cand_idx]));
-                            }
-                            if let Some(&(id_val, _, _)) = id_cache[cand_idx]
-                                .as_deref()
-                                .unwrap_or(&[])
+                            let cands = id_cache
+                                .entry(cand_idx)
+                                .or_insert_with(|| self.extract_id_candidates_in_line(lines[cand_idx]));
+                            if let Some(&(id_val, _, _)) = cands
                                 .iter()
                                 .find(|&&(id_val, _, _)| !is_dummy_id_pw_pair(id_val, pw_val))
                             {
@@ -4120,11 +4124,30 @@ fn is_explicit_pair_document_ext(ext: &str, section_label: Option<&str>) -> bool
 
 fn has_clean_pair_gap(
     lines: &[&str],
-    pw_candidates: &[Vec<(&str, usize, usize)>],
+    pw_candidates: &std::collections::HashMap<usize, Vec<(&str, usize, usize)>>,
     a: usize,
     b: usize,
 ) -> bool {
-    has_clean_pair_gap_slices(lines, pw_candidates, a, b)
+    let lo = a.min(b);
+    let hi = a.max(b);
+    let mut non_empty = 0usize;
+    for (i, line) in lines.iter().enumerate().take(hi).skip(lo + 1) {
+        let t = line.trim();
+        if t.is_empty() {
+            continue;
+        }
+        if t.starts_with("---") || t.starts_with("===") || t.starts_with('#') || t.len() > 120 {
+            return false;
+        }
+        if pw_candidates.contains_key(&i) {
+            return false;
+        }
+        non_empty += 1;
+        if non_empty > 1 {
+            return false;
+        }
+    }
+    true
 }
 
 fn has_clean_pair_gap_slices(
@@ -4136,8 +4159,8 @@ fn has_clean_pair_gap_slices(
     let lo = a.min(b);
     let hi = a.max(b);
     let mut non_empty = 0usize;
-    for i in (lo + 1)..hi {
-        let t = lines[i].trim();
+    for (i, line) in lines.iter().enumerate().take(hi).skip(lo + 1) {
+        let t = line.trim();
         if t.is_empty() {
             continue;
         }

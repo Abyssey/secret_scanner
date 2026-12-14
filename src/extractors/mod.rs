@@ -15,7 +15,9 @@ use std::collections::HashSet;
 use std::fs::File;
 use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
+use aho_corasick::AhoCorasick;
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::ast_filter::AstContextMap;
@@ -42,17 +44,17 @@ thread_local! {
     static SCRATCH_BUF: RefCell<Zeroizing<Vec<u8>>> = RefCell::new(Zeroizing::new(Vec::with_capacity(64 * 1024)));
 }
 
-/// Reads up to `max_bytes` into `buf` strictly through a zeroized stack buffer so
-/// `buf`'s unused spare capacity never contains file bytes.
-pub(crate) fn read_bounded_into_scratch(
-    file: &mut File,
+/// Reads up to `max_bytes` from any `Read` into `buf` strictly through a zeroized stack buffer,
+/// zeroizing old backing allocations before every growth reallocation.
+pub(crate) fn read_bounded_into_zeroizing<R: Read>(
+    reader: &mut R,
     buf: &mut Vec<u8>,
     max_bytes: usize,
 ) -> std::io::Result<()> {
     let mut chunk = Zeroizing::new([0u8; 32 * 1024]);
     while buf.len() < max_bytes {
         let want = (max_bytes - buf.len()).min(chunk.len());
-        match file.read(&mut chunk[..want]) {
+        match reader.read(&mut chunk[..want]) {
             Ok(0) => break,
             Ok(n) => {
                 if buf.len() + n > buf.capacity() {
@@ -72,6 +74,16 @@ pub(crate) fn read_bounded_into_scratch(
         }
     }
     Ok(())
+}
+
+/// Reads up to `max_bytes` into `buf` strictly through a zeroized stack buffer so
+/// `buf`'s unused spare capacity never contains file bytes.
+pub(crate) fn read_bounded_into_scratch(
+    file: &mut File,
+    buf: &mut Vec<u8>,
+    max_bytes: usize,
+) -> std::io::Result<()> {
+    read_bounded_into_zeroizing(file, buf, max_bytes)
 }
 
 fn with_scratch_read<R>(f: impl FnOnce(&mut Vec<u8>) -> R) -> R {
@@ -132,18 +144,26 @@ pub fn is_target_note_sqlite(path: &Path) -> bool {
     if exact_note_db {
         return true;
     }
-    if !(path_bytes_contains_ci(path, b"microsoftstickynotes_")
-        || path_bytes_contains_ci(path, b"microsoft.office.onenote_")
-        || path_bytes_contains_ci(path, b"onenote")
-        || path_bytes_contains_ci(path, b"stickynotes")
-        || path_bytes_contains_ci(path, b"sticky notes")
-        || path_bytes_contains_ci(path, b"microsoft/notes")
-        || path_bytes_contains_ci(path, b"microsoft\\notes")
-        || path_bytes_contains_ci(path, b"joplin")
-        || path_bytes_contains_ci(path, b"smemo")
-        || path_bytes_contains_ci(path, b"memoit")
-        || path_bytes_contains_ci(path, b"group.com.apple.notes"))
-    {
+    static NOTE_SQLITE_PATH_AC: OnceLock<AhoCorasick> = OnceLock::new();
+    let path_ac = NOTE_SQLITE_PATH_AC.get_or_init(|| {
+        AhoCorasick::builder()
+            .ascii_case_insensitive(true)
+            .build([
+                "microsoftstickynotes_",
+                "microsoft.office.onenote_",
+                "onenote",
+                "stickynotes",
+                "sticky notes",
+                "microsoft/notes",
+                "microsoft\\notes",
+                "joplin",
+                "smemo",
+                "memoit",
+                "group.com.apple.notes",
+            ])
+            .expect("valid note sqlite path AhoCorasick")
+    });
+    if !path_ac.is_match(path.as_os_str().as_encoded_bytes()) {
         return false;
     }
     let lower = path.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
@@ -460,6 +480,9 @@ fn scan_opened_file(
                         include_test_files,
                     );
                     results.append(&mut hits);
+                    if results.len() >= 64 {
+                        break;
+                    }
                 }
             }
         });
@@ -594,6 +617,9 @@ fn scan_opened_file(
             });
         } else if ext == "one" {
             for (label, section_text) in ole_strings::extract_onenote_sections(bytes) {
+                if results.len() >= 64 {
+                    break;
+                }
                 let sec_zero = Zeroizing::new(section_text);
                 let mut hits = rules.scan_text_with_options(
                     logical_path,
@@ -608,6 +634,9 @@ fn scan_opened_file(
             }
         } else if ext == "snt" {
             for (label, section_text) in ole_strings::extract_legacy_sticky_notes_snt(bytes) {
+                if results.len() >= 64 {
+                    break;
+                }
                 let sec_len = (section_text.len() as u64).max(1);
                 let sec_zero = Zeroizing::new(section_text);
                 let mut hits = rules.scan_text_with_options(
@@ -623,6 +652,9 @@ fn scan_opened_file(
             }
         } else if ext == "eml" {
             for (label, section_text) in email::extract_eml_sections(bytes) {
+                if results.len() >= 64 {
+                    break;
+                }
                 let sec_zero = Zeroizing::new(section_text);
                 let mut hits = rules.scan_text_with_options(
                     logical_path,
@@ -637,6 +669,9 @@ fn scan_opened_file(
             }
         } else if ext == "msg" {
             for (label, section_text) in email::extract_msg_sections(bytes) {
+                if results.len() >= 64 {
+                    break;
+                }
                 let sec_zero = Zeroizing::new(section_text);
                 let mut hits = rules.scan_text_with_options(
                     logical_path,
@@ -651,6 +686,9 @@ fn scan_opened_file(
             }
         } else if ext == "pdf" {
             for (label, section_text) in pdf::extract_pdf_sections(bytes) {
+                if results.len() >= 64 {
+                    break;
+                }
                 let sec_zero = Zeroizing::new(section_text);
                 let mut hits = rules.scan_text_with_options(
                     logical_path,
@@ -954,15 +992,24 @@ pub fn is_skip_binary_ext(ext: &str) -> bool {
     )
 }
 
+fn fnv1a_hash_parts(parts: &[&str]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for part in parts {
+        for &b in part.as_bytes() {
+            h ^= b as u64;
+            h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+        h ^= 0xff;
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    h
+}
+
 fn deduplicate_findings(items: Vec<RawFinding>) -> Vec<RawFinding> {
-    let mut seen: HashSet<(String, String, String)> = HashSet::new();
+    let mut seen: HashSet<u64> = HashSet::with_capacity(items.len());
     let mut deduped = Vec::with_capacity(items.len());
     for item in items {
-        let key = (
-            item.rule_id.clone(),
-            item.location.clone(),
-            item.masked_match.clone(),
-        );
+        let key = fnv1a_hash_parts(&[&item.rule_id, &item.location, &item.masked_match]);
         if seen.insert(key) {
             deduped.push(item);
         }

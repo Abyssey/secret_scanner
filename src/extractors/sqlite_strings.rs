@@ -6,11 +6,24 @@
 use std::collections::{BTreeMap, HashSet};
 use std::io::Read;
 use std::path::Path;
+use std::sync::OnceLock;
 
+use aho_corasick::AhoCorasick;
 use encoding_rs::{UTF_16BE, UTF_16LE};
 use flate2::read::{GzDecoder, ZlibDecoder};
 use serde_json::Value;
-use zeroize::Zeroizing;
+use zeroize::{Zeroize as _, Zeroizing};
+
+use super::read_bounded_into_zeroizing;
+
+fn fnv1a_64(s: &str) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in s.as_bytes() {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    h
+}
 
 const SQLITE_HEADER_MAGIC: &[u8; 16] = b"SQLite format 3\0";
 const WAL_MAGIC_LE: u32 = 0x377F_0682;
@@ -217,7 +230,7 @@ pub fn extract_sqlite_bytes_with_companion(
     bytes: &[u8],
     companion_bytes: Option<&[u8]>,
 ) -> Vec<String> {
-    let mut seen = HashSet::new();
+    let mut seen: HashSet<u64> = HashSet::new();
     let mut out = Vec::new();
     let mut total_bytes = 0usize;
 
@@ -360,7 +373,7 @@ fn parse_btree_payload_page<'a>(
     hdr_off: usize,
     usable_size: usize,
     enc: SqliteTextEncoding,
-    seen: &mut HashSet<String>,
+    seen: &mut HashSet<u64>,
     out: &mut Vec<String>,
     total_bytes: &mut usize,
 ) {
@@ -413,7 +426,7 @@ fn extract_cell_text<'a>(
     cell: &[u8],
     usable_size: usize,
     enc: SqliteTextEncoding,
-    seen: &mut HashSet<String>,
+    seen: &mut HashSet<u64>,
     out: &mut Vec<String>,
     total_bytes: &mut usize,
 ) {
@@ -457,7 +470,7 @@ fn extract_cell_text<'a>(
         let k = m + ((payload_len_u64.saturating_sub(m)) % u_sub_4);
         let local_len = if k <= x_max_local { k as usize } else { m as usize };
         if rec_start + local_len + 4 <= cell.len() {
-            let mut full = Zeroizing::new(Vec::with_capacity(target_len));
+            let mut full = Zeroizing::new(Vec::with_capacity(local_len.max(4096).min(target_len)));
             full.extend_from_slice(&cell[rec_start..rec_start + local_len]);
             let mut next_pg = u32::from_be_bytes([
                 cell[rec_start + local_len],
@@ -597,7 +610,7 @@ fn extract_cell_text<'a>(
             if *total_bytes >= MAX_EXTRACTED_BYTES {
                 break;
             }
-            if seen.insert(block.clone()) {
+            if seen.insert(fnv1a_64(&block)) {
                 *total_bytes += block.len() + 1;
                 out.push(block);
             }
@@ -1169,19 +1182,36 @@ fn collect_json_note_lines(
         Value::Object(map) => {
             // Process richer structured content fields before fallback preview fields so
             // deduplication keeps complete multi-line bodies over truncated previews.
-            let mut entries: Vec<(&String, &Value)> = map.iter().collect();
-            entries.sort_by_key(|(k, _)| {
-                let kl = k.to_ascii_lowercase();
-                if matches!(kl.as_str(), "title" | "document" | "blocks" | "paragraphs" | "bodyhtml" | "body_html" | "contenthtml" | "content_html" | "html" | "body" | "content" | "ops") {
-                    0u8
-                } else if matches!(kl.as_str(), "previewtext" | "preview_text" | "snippet") {
-                    2u8
-                } else {
-                    1u8
-                }
-            });
-            for (k, v) in entries {
-                let kl = k.to_ascii_lowercase();
+            let mut entries: Vec<(u8, String, &Value)> = map
+                .iter()
+                .map(|(k, v)| {
+                    let kl = k.to_ascii_lowercase();
+                    let prio = if matches!(
+                        kl.as_str(),
+                        "title"
+                            | "document"
+                            | "blocks"
+                            | "paragraphs"
+                            | "bodyhtml"
+                            | "body_html"
+                            | "contenthtml"
+                            | "content_html"
+                            | "html"
+                            | "body"
+                            | "content"
+                            | "ops"
+                    ) {
+                        0u8
+                    } else if matches!(kl.as_str(), "previewtext" | "preview_text" | "snippet") {
+                        2u8
+                    } else {
+                        1u8
+                    };
+                    (prio, kl, v)
+                })
+                .collect();
+            entries.sort_by_key(|(prio, _, _)| *prio);
+            for (_, kl, v) in entries {
                 if is_json_metadata_key(&kl) {
                     continue;
                 }
@@ -1215,17 +1245,22 @@ fn collect_json_note_lines(
 }
 
 fn looks_like_html(s: &str) -> bool {
-    if !s.contains('<') || !s.contains('>') {
+    let probe = &s[..s.floor_char_boundary(4096.min(s.len()))];
+    if !probe.contains('<') || !probe.contains('>') {
         return false;
     }
-    let lower = s.to_ascii_lowercase();
-    [
-        "<p>", "<p ", "</p>", "<div>", "<div ", "</div>", "<br>", "<br/>", "<br />", "<span",
-        "</span>", "<li>", "<li ", "</li>", "<tr>", "</tr>", "<td", "</td>", "<html", "<body",
-        "<!doctype", "<strong>", "<b>", "<em>", "<h1", "<h2", "<h3",
-    ]
-    .iter()
-    .any(|tag| lower.contains(tag))
+    static HTML_TAG_AC: OnceLock<AhoCorasick> = OnceLock::new();
+    let ac = HTML_TAG_AC.get_or_init(|| {
+        AhoCorasick::builder()
+            .ascii_case_insensitive(true)
+            .build([
+                "<p>", "<p ", "</p>", "<div>", "<div ", "</div>", "<br>", "<br/>", "<br />",
+                "<span", "</span>", "<li>", "<li ", "</li>", "<tr>", "</tr>", "<td", "</td>",
+                "<html", "<body", "<!doctype", "<strong>", "<b>", "<em>", "<h1", "<h2", "<h3",
+            ])
+            .expect("valid html tag AhoCorasick")
+    });
+    ac.is_match(probe.as_bytes())
 }
 
 fn strip_html_to_lines(raw: &str) -> String {
@@ -1333,13 +1368,17 @@ fn decode_sqlite_blob_col(slice: &[u8]) -> Option<String> {
     if slice.starts_with(&[0x1F, 0x8B]) {
         let mut out = Zeroizing::new(Vec::new());
         let mut dec = GzDecoder::new(slice).take(MAX_OVERFLOW_PAYLOAD_BYTES as u64);
-        if dec.read_to_end(&mut out).is_ok() && !out.is_empty() {
+        if read_bounded_into_zeroizing(&mut dec, &mut out, MAX_OVERFLOW_PAYLOAD_BYTES).is_ok()
+            && !out.is_empty()
+        {
             decompressed = Some(out);
         }
     } else if slice[0] == 0x78 && matches!(slice[1], 0x01 | 0x5E | 0x9C | 0xDA) {
         let mut out = Zeroizing::new(Vec::new());
         let mut dec = ZlibDecoder::new(slice).take(MAX_OVERFLOW_PAYLOAD_BYTES as u64);
-        if dec.read_to_end(&mut out).is_ok() && !out.is_empty() {
+        if read_bounded_into_zeroizing(&mut dec, &mut out, MAX_OVERFLOW_PAYLOAD_BYTES).is_ok()
+            && !out.is_empty()
+        {
             decompressed = Some(out);
         }
     }
@@ -1381,12 +1420,15 @@ fn is_plausible_note_blob_text(s: &str) -> bool {
 
 fn carve_utf8_note_runs_from_blob(payload: &[u8]) -> Option<String> {
     let mut lines: Vec<String> = Vec::new();
-    let mut seen: HashSet<String> = HashSet::new();
-    let mut cur = String::new();
+    let mut seen: HashSet<u64> = HashSet::new();
+    let mut cur = Zeroizing::new(String::new());
     let mut i = 0usize;
 
-    let flush_run = |cur: &mut String, seen: &mut HashSet<String>, lines: &mut Vec<String>| {
+    let flush_run = |cur: &mut Zeroizing<String>, seen: &mut HashSet<u64>, lines: &mut Vec<String>| {
         for raw_line in cur.lines() {
+            if lines.len() >= 256 {
+                break;
+            }
             let t = raw_line.trim();
             if t.chars().count() >= 4
                 && !is_sqlite_note_noise_token(t)
@@ -1398,12 +1440,12 @@ fn carve_utf8_note_runs_from_blob(payload: &[u8]) -> Option<String> {
                     || t.contains('{')
                     || t.contains('<')
                     || t.chars().any(|c| ('\u{AC00}'..='\u{D7A3}').contains(&c)))
-                && seen.insert(t.to_string())
+                && seen.insert(fnv1a_64(t))
             {
                 lines.push(t.to_string());
             }
         }
-        cur.clear();
+        cur.zeroize();
     };
 
     while i < payload.len() && lines.len() < 256 {
@@ -1411,7 +1453,10 @@ fn carve_utf8_note_runs_from_blob(payload: &[u8]) -> Option<String> {
         match std::str::from_utf8(slice) {
             Ok(valid) => {
                 for ch in valid.chars() {
-                    if !ch.is_control() || matches!(ch, '\n' | '\r' | '\t') {
+                    if lines.len() >= 256 {
+                        break;
+                    }
+                    if (!ch.is_control() || matches!(ch, '\n' | '\r' | '\t')) && cur.len() < 4096 {
                         cur.push(ch);
                     } else {
                         flush_run(&mut cur, &mut seen, &mut lines);
@@ -1425,7 +1470,10 @@ fn carve_utf8_note_runs_from_blob(payload: &[u8]) -> Option<String> {
                     && let Ok(valid) = std::str::from_utf8(&slice[..good])
                 {
                     for ch in valid.chars() {
-                        if !ch.is_control() || matches!(ch, '\n' | '\r' | '\t') {
+                        if lines.len() >= 256 {
+                            break;
+                        }
+                        if (!ch.is_control() || matches!(ch, '\n' | '\r' | '\t')) && cur.len() < 4096 {
                             cur.push(ch);
                         } else {
                             flush_run(&mut cur, &mut seen, &mut lines);
@@ -1440,6 +1488,9 @@ fn carve_utf8_note_runs_from_blob(payload: &[u8]) -> Option<String> {
     flush_run(&mut cur, &mut seen, &mut lines);
 
     let joined = lines.join("\n");
+    for line in &mut lines {
+        line.zeroize();
+    }
     if is_plausible_note_blob_text(&joined) {
         Some(joined)
     } else {
@@ -1552,7 +1603,7 @@ fn is_iso_timestamp_like(s: &str) -> bool {
 
 fn push_note_block(
     lines: Vec<String>,
-    seen: &mut HashSet<String>,
+    seen: &mut HashSet<u64>,
     out: &mut Vec<String>,
     total_bytes: &mut usize,
 ) {
@@ -1560,7 +1611,7 @@ fn push_note_block(
         return;
     }
     let block = lines.join("\n");
-    if seen.insert(block.clone()) {
+    if seen.insert(fnv1a_64(&block)) {
         *total_bytes += block.len() + 1;
         out.push(block);
     }
@@ -1606,7 +1657,7 @@ fn decode_sqlite_text_col(slice: &[u8], enc: SqliteTextEncoding) -> Option<Strin
 #[cfg(test)]
 fn push_cleaned_sqlite_text(
     raw: &str,
-    seen: &mut HashSet<String>,
+    seen: &mut HashSet<u64>,
     out: &mut Vec<String>,
     total_bytes: &mut usize,
 ) {
@@ -1761,7 +1812,7 @@ mod tests {
 
     #[test]
     fn filters_all_seven_sticky_colors_supports_utf16_and_stops_cyclic_overflow() {
-        let mut seen = HashSet::new();
+        let mut seen: HashSet<u64> = HashSet::new();
         let mut out = Vec::new();
         let mut total = 0usize;
         for color in ["Yellow", "Green", "Pink", "Purple", "Blue", "Gray", "Charcoal", "Note"] {

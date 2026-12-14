@@ -1,6 +1,16 @@
+use std::collections::HashSet;
 use std::ops::Deref;
 
-use zeroize::Zeroizing;
+use zeroize::{Zeroize as _, Zeroizing};
+
+fn fnv1a_64(s: &str) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in s.as_bytes() {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    h
+}
 
 pub enum DecodedText<'a> {
     Borrowed(&'a str),
@@ -77,6 +87,7 @@ pub fn decode_notepad_tabstate_bytes(bytes: &[u8]) -> Option<Zeroizing<String>> 
         return None;
     }
     let mut out = Zeroizing::new(String::new());
+    let mut seen: HashSet<u64> = HashSet::new();
     for parity in [0usize, 1usize] {
         let mut run = Zeroizing::new(String::new());
         let mut i = parity;
@@ -84,16 +95,17 @@ pub fn decode_notepad_tabstate_bytes(bytes: &[u8]) -> Option<Zeroizing<String>> 
             let cu = u16::from_le_bytes([bytes[i], bytes[i + 1]]);
             if let Some(ch) = char::from_u32(u32::from(cu))
                 && is_notepad_char(ch)
+                && run.len() < 4096
             {
                 run.push(ch);
                 i += 2;
                 continue;
             }
-            push_notepad_run(&run, &mut out);
-            run.clear();
+            push_notepad_run(&run, &mut seen, &mut out);
+            run.zeroize();
             i += 2;
         }
-        push_notepad_run(&run, &mut out);
+        push_notepad_run(&run, &mut seen, &mut out);
     }
     if out.trim().is_empty() {
         None
@@ -102,15 +114,15 @@ pub fn decode_notepad_tabstate_bytes(bytes: &[u8]) -> Option<Zeroizing<String>> 
     }
 }
 
-fn push_notepad_run(run: &str, out: &mut String) {
+fn push_notepad_run(run: &str, seen: &mut HashSet<u64>, out: &mut String) {
     let trimmed = run.trim();
     let useful = trimmed
         .chars()
         .filter(|c| !c.is_whitespace())
         .count();
     if useful >= 4 {
-        let normalized = trimmed.replace('\r', "\n");
-        if !out.contains(&normalized) {
+        let normalized = Zeroizing::new(trimmed.replace('\r', "\n"));
+        if seen.insert(fnv1a_64(&normalized)) {
             out.push_str(&normalized);
             out.push('\n');
         }

@@ -4,18 +4,20 @@ use std::sync::OnceLock;
 use aho_corasick::AhoCorasick;
 use flate2::read::ZlibDecoder;
 use memchr::memmem;
+use zeroize::Zeroizing;
 
 const MAX_PDF_STREAM_BYTES: u64 = 512 * 1024;
 const MAX_PDF_COMPRESSED_STREAM_BYTES: usize = 256 * 1024;
 const MAX_TOTAL_PDF_TEXT: usize = 512 * 1024;
 const MAX_PDF_FALLBACK_BYTES: usize = 65_536;
+const MAX_PDF_LITERAL_BYTES: usize = 64 * 1024;
 
 pub fn extract_pdf_sections(bytes: &[u8]) -> Vec<(String, String)> {
     let mut collected = String::new();
     let stream_finder = memmem::Finder::new(b"stream");
     let endstream_finder = memmem::Finder::new(b"endstream");
     let flate_finder = memmem::Finder::new(b"/FlateDecode");
-    let mut decompressed = Vec::new();
+    let mut decompressed = Zeroizing::new(Vec::new());
 
     // Extract text from uncompressed / FlateDecode PDF streams while skipping images/fonts/xref
     let mut pos = 0usize;
@@ -130,10 +132,10 @@ fn extract_pdf_text_literals(stream: &[u8], out: &mut String) {
     while i < stream.len() && out.len() < MAX_TOTAL_PDF_TEXT {
         let b = stream[i];
         if b == b'(' {
-            let mut raw = Vec::new();
+            let mut raw = Zeroizing::new(Vec::new());
             i += 1;
             let mut depth = 1usize;
-            while i < stream.len() && depth > 0 {
+            while i < stream.len() && depth > 0 && raw.len() < MAX_PDF_LITERAL_BYTES {
                 let ch = stream[i];
                 if ch == b'\\' && i + 1 < stream.len() {
                     let next = stream[i + 1];

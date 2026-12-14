@@ -1660,7 +1660,7 @@ fn lex_python(bytes: &[u8], spans: &mut Vec<LexSpan>, test_ranges: &mut Vec<(u32
         if let Some((q_pos, is_fstring, is_raw)) = try_python_string_prefix(bytes, i) {
             let quote = bytes[q_pos];
             let is_triple = q_pos + 2 < len && bytes[q_pos + 1] == quote && bytes[q_pos + 2] == quote;
-            i = scan_python_string(bytes, q_pos, quote, is_triple, is_fstring, is_raw, spans);
+            i = scan_python_string(bytes, q_pos, quote, is_triple, is_fstring, is_raw, 0, spans);
             last_non_blank_line_end = i;
             continue;
         }
@@ -1759,6 +1759,9 @@ fn try_python_string_prefix(bytes: &[u8], pos: usize) -> Option<(usize, bool, bo
     }
 }
 
+const MAX_PYTHON_FSTRING_DEPTH: usize = 64;
+
+#[allow(clippy::too_many_arguments)]
 fn scan_python_string(
     bytes: &[u8],
     quote_pos: usize,
@@ -1766,8 +1769,12 @@ fn scan_python_string(
     is_triple: bool,
     is_fstring: bool,
     is_raw: bool,
+    depth: usize,
     spans: &mut Vec<LexSpan>,
 ) -> usize {
+    if depth >= MAX_PYTHON_FSTRING_DEPTH {
+        return bytes.len();
+    }
     let delim_len = if is_triple { 3 } else { 1 };
     let mut seg_start = quote_pos + delim_len;
     let mut i = seg_start;
@@ -1813,7 +1820,7 @@ fn scan_python_string(
                 continue;
             }
             push_span(spans, seg_start, i, LexKind::StringLiteral);
-            i = scan_python_fstring_expr(bytes, i + 1, is_triple, spans);
+            i = scan_python_fstring_expr(bytes, i + 1, is_triple, depth + 1, spans);
             seg_start = i;
             continue;
         }
@@ -1827,8 +1834,12 @@ fn scan_python_fstring_expr(
     bytes: &[u8],
     start_after_brace: usize,
     multiline: bool,
+    depth: usize,
     spans: &mut Vec<LexSpan>,
 ) -> usize {
+    if depth >= MAX_PYTHON_FSTRING_DEPTH {
+        return bytes.len();
+    }
     let mut i = start_after_brace;
     let mut brace_depth = 1usize;
     let mut paren_bracket_depth = 0usize;
@@ -1842,7 +1853,7 @@ fn scan_python_fstring_expr(
         if in_format_spec {
             if b == b'{' {
                 // Nested replacement field inside format spec, e.g. `f"{x:{w}}"`
-                i = scan_python_fstring_expr(bytes, i + 1, multiline, spans);
+                i = scan_python_fstring_expr(bytes, i + 1, multiline, depth + 1, spans);
                 continue;
             }
             if b == b'}' {
@@ -1868,6 +1879,7 @@ fn scan_python_fstring_expr(
                 inner_triple,
                 is_inner_f,
                 is_inner_raw,
+                depth + 1,
                 spans,
             );
             continue;
@@ -3148,5 +3160,16 @@ pub fn prod_after_macro() { let k2 = "RsProdAfterMacro!2026"; }
                 "Wave2 Python secret `{needle}` was dropped!"
             );
         }
+
+        // 4. Deeply nested Python f-string format specs (500 levels) must never overflow stack
+        let mut deep_fstring = String::from("s = f\"");
+        for _ in 0..500 {
+            deep_fstring.push_str("{x:");
+        }
+        for _ in 0..500 {
+            deep_fstring.push('}');
+        }
+        deep_fstring.push_str("\"\n");
+        let _ = AstContextMap::parse_if_supported("py", &deep_fstring);
     }
 }

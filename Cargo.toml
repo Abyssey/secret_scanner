@@ -1,6 +1,6 @@
 [package]
 name = "local-secret-audit"
-version = "2.4.5"
+version = "2.4.6"
 edition = "2024"
 description = "Offline, strictly read-only local credential, password memo, and encrypted-file scanner"
 license = "MIT"

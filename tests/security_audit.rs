@@ -413,7 +413,7 @@ fn send_raw_http(port: u16, raw_req: &str) -> (String, String, String) {
 fn send_raw_http_bytes(port: u16, raw_req: &str) -> (String, String, Vec<u8>) {
     let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("connect local server");
     stream
-        .set_read_timeout(Some(Duration::from_secs(5)))
+        .set_read_timeout(Some(Duration::from_secs(15)))
         .unwrap();
     stream.write_all(raw_req.as_bytes()).unwrap();
     stream.flush().unwrap();

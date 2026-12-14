@@ -1,0 +1,710 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=1080, initial-scale=1.0" />
+  <title>PC 비밀번호 파일 1차 점검</title>
+  <style>
+    @font-face {
+      font-family: "Pretendard";
+      src: url("../frontend/src/themes/scanner/fonts/Pretendard-Regular.subset.woff2") format("woff2");
+      font-weight: 400;
+      font-style: normal;
+      font-display: swap;
+    }
+    @font-face {
+      font-family: "Pretendard";
+      src: url("../frontend/src/themes/scanner/fonts/Pretendard-Medium.subset.woff2") format("woff2");
+      font-weight: 500;
+      font-style: normal;
+      font-display: swap;
+    }
+    @font-face {
+      font-family: "Pretendard";
+      src: url("../frontend/src/themes/scanner/fonts/Pretendard-SemiBold.subset.woff2") format("woff2");
+      font-weight: 600;
+      font-style: normal;
+      font-display: swap;
+    }
+
+    :root {
+      --bg-outer: #070c16;
+      --bg-poster: #0b1220;
+      --bg-card: #111b2e;
+      --bg-elevated: #162339;
+      --bg-mockup: #0d1524;
+      --border: #1e2e47;
+      --border-soft: #263956;
+      --text-primary: #eef3fa;
+      --text-secondary: #98a8be;
+      --text-muted: #7688a1;
+      --accent: #60a5fa;
+      --accent-soft: rgba(96, 165, 250, 0.12);
+      --accent-border: rgba(96, 165, 250, 0.28);
+      --urgent: #f87171;
+      --urgent-soft: rgba(248, 113, 113, 0.14);
+      --urgent-border: rgba(248, 113, 113, 0.34);
+      --warn: #fbbf24;
+      --warn-soft: rgba(245, 158, 11, 0.09);
+      --warn-border: rgba(245, 158, 11, 0.32);
+      --dup: #fb923c;
+      --dup-soft: rgba(251, 146, 60, 0.14);
+      --dup-border: rgba(251, 146, 60, 0.32);
+      --sans: "Pretendard", -apple-system, BlinkMacSystemFont, "Malgun Gothic", "Apple SD Gothic Neo", system-ui, sans-serif;
+      --mono: "JetBrains Mono", ui-monospace, "Cascadia Mono", Menlo, Consolas, monospace;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    html,
+    body {
+      background: var(--bg-outer);
+      color: var(--text-primary);
+      font-family: var(--sans);
+      -webkit-font-smoothing: antialiased;
+      word-break: keep-all;
+      line-height: 1.5;
+    }
+
+    .page-wrap {
+      min-height: 100vh;
+      display: flex;
+      justify-content: center;
+      align-items: flex-start;
+      padding: 24px;
+    }
+
+    @media (max-width: 1140px) {
+      .page-wrap {
+        padding: 0;
+      }
+    }
+
+    .poster {
+      width: 1080px;
+      height: 1350px;
+      flex-shrink: 0;
+      background:
+        radial-gradient(880px 380px at 88% -6%, rgba(59, 130, 246, 0.09), transparent 65%),
+        radial-gradient(620px 340px at 10% 100%, rgba(30, 58, 138, 0.09), transparent 70%),
+        var(--bg-poster);
+      padding: 52px 54px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 20px;
+      overflow: hidden;
+    }
+
+    /* Header */
+    .hero-header {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .hero-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 16px;
+    }
+
+    h1 {
+      font-size: 40px;
+      font-weight: 600;
+      letter-spacing: -0.025em;
+      line-height: 1.18;
+      color: var(--text-primary);
+    }
+
+    .tool-pill {
+      font-family: var(--mono);
+      font-size: 13.5px;
+      color: var(--accent);
+      background: var(--accent-soft);
+      border: 1px solid var(--accent-border);
+      padding: 6px 13px;
+      border-radius: 999px;
+      flex-shrink: 0;
+    }
+
+    .hero-lead {
+      font-size: 17.5px;
+      color: var(--text-secondary);
+      line-height: 1.48;
+    }
+
+    .card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+    }
+
+    /* 1. Realistic UI Mockup */
+    .mockup-card {
+      padding: 20px;
+    }
+
+    .mockup-window {
+      background: var(--bg-mockup);
+      border: 1px solid var(--border-soft);
+      border-radius: 12px;
+      overflow: hidden;
+    }
+
+    .mockup-bar {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 12px 18px;
+      border-bottom: 1px solid var(--border);
+      background: #10192b;
+      font-size: 13.5px;
+    }
+
+    .mockup-bar-left {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 600;
+      color: var(--text-primary);
+    }
+
+    .pill-urgent {
+      font-size: 11.5px;
+      font-weight: 500;
+      color: #fca5a5;
+      background: var(--urgent-soft);
+      border: 1px solid var(--urgent-border);
+      padding: 2px 8px;
+      border-radius: 999px;
+    }
+
+    .mockup-bar-actions {
+      display: flex;
+      gap: 8px;
+      font-size: 12px;
+      color: var(--text-secondary);
+    }
+
+    .mini-btn {
+      padding: 5px 11px;
+      border-radius: 7px;
+      border: 1px solid var(--border-soft);
+      background: var(--bg-elevated);
+    }
+
+    .mini-btn-exit {
+      color: #fca5a5;
+      background: var(--urgent-soft);
+      border-color: var(--urgent-border);
+    }
+
+    .mockup-body {
+      display: grid;
+      grid-template-columns: 332px 1fr;
+    }
+
+    .mockup-list {
+      border-right: 1px solid var(--border);
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .sec-title {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--text-secondary);
+      padding: 2px 2px 0;
+    }
+
+    .dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      flex-shrink: 0;
+    }
+
+    .dot-urgent {
+      background: var(--urgent);
+    }
+
+    .dot-warn {
+      background: var(--warn);
+    }
+
+    .list-row {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 11px 13px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .list-row-active {
+      background: #17263f;
+      border-color: rgba(96, 165, 250, 0.45);
+    }
+
+    .row-main {
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+
+    .row-file {
+      font-size: 14px;
+      font-weight: 600;
+      color: var(--text-primary);
+    }
+
+    .row-sub {
+      font-size: 12px;
+      color: var(--text-secondary);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .tag-idpw {
+      font-size: 11px;
+      font-weight: 600;
+      color: #fca5a5;
+      background: var(--urgent-soft);
+      border: 1px solid var(--urgent-border);
+      padding: 3px 8px;
+      border-radius: 6px;
+      flex-shrink: 0;
+    }
+
+    .tag-dup {
+      font-size: 11px;
+      font-weight: 600;
+      color: #fdba74;
+      background: var(--dup-soft);
+      border: 1px solid var(--dup-border);
+      padding: 3px 8px;
+      border-radius: 6px;
+      flex-shrink: 0;
+    }
+
+    .tag-enc {
+      font-size: 11px;
+      font-weight: 500;
+      color: var(--text-secondary);
+      background: rgba(148, 163, 184, 0.14);
+      border: 1px solid rgba(148, 163, 184, 0.24);
+      padding: 3px 8px;
+      border-radius: 6px;
+      flex-shrink: 0;
+    }
+
+    .mockup-detail {
+      padding: 20px 24px;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      gap: 14px;
+    }
+
+    .detail-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .detail-file {
+      font-size: 20px;
+      font-weight: 600;
+      color: var(--text-primary);
+    }
+
+    .detail-meta {
+      font-size: 12.5px;
+      color: var(--text-secondary);
+      margin-top: 3px;
+    }
+
+    .detail-actions {
+      display: flex;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+
+    .action-btn {
+      font-size: 13px;
+      font-weight: 500;
+      padding: 7px 13px;
+      border-radius: 8px;
+      border: 1px solid var(--border-soft);
+      background: var(--bg-elevated);
+      color: var(--text-primary);
+    }
+
+    .action-btn-primary {
+      background: #e2e8f0;
+      color: #0f172a;
+      border-color: #e2e8f0;
+      font-weight: 600;
+    }
+
+    .detail-alert {
+      background: rgba(248, 113, 113, 0.11);
+      border: 1px solid rgba(248, 113, 113, 0.28);
+      border-radius: 9px;
+      padding: 10px 14px;
+      font-size: 13px;
+      color: #fecaca;
+    }
+
+    .detail-dup {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      padding: 10px 14px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 13px;
+      color: var(--text-secondary);
+    }
+
+    .detail-dup strong {
+      color: var(--text-primary);
+      font-weight: 600;
+    }
+
+    .code-line {
+      font-family: var(--mono);
+      font-size: 13px;
+      background: #0a101d;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px 14px;
+      color: #cbd5e1;
+      display: flex;
+      gap: 14px;
+    }
+
+    .code-ln {
+      color: var(--text-muted);
+      user-select: none;
+    }
+
+    /* 2. Core Points 3 Columns */
+    .points-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 18px;
+    }
+
+    .point-card {
+      padding: 24px 24px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .point-card h2 {
+      font-size: 17px;
+      font-weight: 600;
+      color: var(--text-primary);
+      letter-spacing: -0.01em;
+    }
+
+    .point-card p {
+      font-size: 14.5px;
+      color: var(--text-secondary);
+      line-height: 1.55;
+    }
+
+    /* 3. Quick-Start 3 Steps */
+    .steps-card {
+      padding: 24px 26px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+
+    .steps-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      gap: 12px;
+    }
+
+    .steps-header h2 {
+      font-size: 17.5px;
+      font-weight: 600;
+      color: var(--text-primary);
+    }
+
+    .steps-note {
+      font-size: 13px;
+      color: var(--text-secondary);
+    }
+
+    .steps-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 16px;
+    }
+
+    .step-item {
+      background: var(--bg-elevated);
+      border: 1px solid var(--border-soft);
+      border-radius: 12px;
+      padding: 16px 18px;
+      display: flex;
+      gap: 12px;
+      align-items: flex-start;
+    }
+
+    .step-num {
+      width: 24px;
+      height: 24px;
+      border-radius: 7px;
+      background: var(--accent-soft);
+      border: 1px solid var(--accent-border);
+      color: var(--accent);
+      font-family: var(--mono);
+      font-size: 13px;
+      font-weight: 600;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      margin-top: 1px;
+    }
+
+    .step-body h3 {
+      font-size: 15px;
+      font-weight: 600;
+      color: var(--text-primary);
+      margin-bottom: 4px;
+    }
+
+    .step-body p {
+      font-size: 13.5px;
+      color: var(--text-secondary);
+      line-height: 1.48;
+    }
+
+    .mono-inline {
+      font-family: var(--mono);
+      font-size: 12px;
+      color: var(--text-primary);
+      background: rgba(148, 163, 184, 0.14);
+      padding: 2px 6px;
+      border-radius: 5px;
+      white-space: nowrap;
+    }
+
+    /* 4. Limitation Card */
+    .limit-card {
+      background: var(--warn-soft);
+      border: 1px solid var(--warn-border);
+      border-radius: 16px;
+      padding: 22px 26px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .limit-title {
+      font-size: 15.5px;
+      font-weight: 600;
+      color: #fcd34d;
+    }
+
+    .limit-list {
+      list-style: none;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      font-size: 14px;
+      color: #cbd5e1;
+      line-height: 1.5;
+    }
+
+    .limit-highlight {
+      font-weight: 600;
+      color: var(--text-primary);
+    }
+  </style>
+</head>
+<body>
+  <div class="page-wrap">
+    <main class="poster" id="poster">
+      <header class="hero-header">
+        <div class="hero-top">
+          <h1>PC 비밀번호 파일 1차 점검</h1>
+          <span class="tool-pill">local-secret-audit</span>
+        </div>
+        <p class="hero-lead">
+          내 PC에 남은 비밀번호 메모와 설정 파일을 오프라인으로 찾아 정리 위치를 열어줍니다.
+        </p>
+      </header>
+
+      <section class="card mockup-card" aria-label="실행 화면 예시">
+        <div class="mockup-window">
+          <div class="mockup-bar">
+            <div class="mockup-bar-left">
+              <span>확인할 파일 3개</span>
+              <span class="pill-urgent">ID/PW 1건</span>
+            </div>
+            <div class="mockup-bar-actions">
+              <span class="mini-btn">재검사</span>
+              <span class="mini-btn mini-btn-exit">종료</span>
+            </div>
+          </div>
+
+          <div class="mockup-body">
+            <div class="mockup-list">
+              <div class="sec-title">
+                <span class="dot dot-urgent"></span>
+                <span>긴급</span>
+              </div>
+              <div class="list-row list-row-active">
+                <div class="row-main">
+                  <span class="row-file">memo.txt</span>
+                  <span class="row-sub">바탕화면</span>
+                </div>
+                <span class="tag-idpw">ID/PW</span>
+              </div>
+
+              <div class="sec-title">
+                <span class="dot dot-warn"></span>
+                <span>주의</span>
+              </div>
+              <div class="list-row">
+                <div class="row-main">
+                  <span class="row-file">.env</span>
+                  <span class="row-sub">C:\work\api</span>
+                </div>
+                <span class="tag-dup">중복 2</span>
+              </div>
+              <div class="list-row">
+                <div class="row-main">
+                  <span class="row-file">계정백업.zip</span>
+                  <span class="row-sub">문서 폴더</span>
+                </div>
+                <span class="tag-enc">암호화</span>
+              </div>
+            </div>
+
+            <div class="mockup-detail">
+              <div class="detail-head">
+                <div>
+                  <div class="detail-file">memo.txt</div>
+                  <div class="detail-meta">C:\Users\Desktop\memo.txt</div>
+                </div>
+                <div class="detail-actions">
+                  <span class="action-btn action-btn-primary">파일 열기</span>
+                  <span class="action-btn">폴더 열기</span>
+                </div>
+              </div>
+
+              <div class="detail-alert">
+                아이디와 비밀번호가 함께 적혀 있습니다. 비밀번호 변경 후 삭제하세요.
+              </div>
+
+              <div class="detail-dup">
+                <span><strong>같은 비밀번호 중복 위치</strong> · .env</span>
+                <span class="tag-dup">다른 파일 1개</span>
+              </div>
+
+              <div class="code-line">
+                <span class="code-ln">2</span>
+                <span>pw : a9f2****k8</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="points-grid" aria-label="핵심 특징">
+        <article class="card point-card">
+          <h2>외부 전송 · 자동 삭제 없음</h2>
+          <p>
+            비행기 모드에서도 동작합니다. 내용을 직접 확인한 뒤 지웁니다.
+          </p>
+        </article>
+        <article class="card point-card">
+          <h2>문서 · 메모 · 스티커 메모</h2>
+          <p>
+            메모장, 오피스, 한글, PDF, ZIP, 스티커 메모, .env를 함께 살핍니다.
+          </p>
+        </article>
+        <article class="card point-card">
+          <h2>중요 항목 우선 표시</h2>
+          <p>
+            ID/PW 동시 노출과 중복 파일을 먼저 보여주고, 정리 뒤 자동 반영합니다.
+          </p>
+        </article>
+      </section>
+
+      <section class="card steps-card" aria-label="실행 방법">
+        <div class="steps-header">
+          <h2>실행 방법</h2>
+          <span class="steps-note">Windows 설치 없음 · macOS/Linux 지원</span>
+        </div>
+
+        <div class="steps-grid">
+          <div class="step-item">
+            <span class="step-num">1</span>
+            <div class="step-body">
+              <h3>파일 받기</h3>
+              <p><span class="mono-inline">local-secret-audit.exe</span> 받기</p>
+            </div>
+          </div>
+          <div class="step-item">
+            <span class="step-num">2</span>
+            <div class="step-body">
+              <h3>더블클릭 실행</h3>
+              <p>PC 보호 창이 뜨면 추가 정보 후 실행</p>
+            </div>
+          </div>
+          <div class="step-item">
+            <span class="step-num">3</span>
+            <div class="step-body">
+              <h3>확인 후 정리</h3>
+              <p>전체 검사 시작으로 확인·삭제 후 종료</p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="limit-card" aria-label="한계 및 주의 사항">
+        <div class="limit-title">꼭 확인해 주세요</div>
+        <ul class="limit-list">
+          <li class="limit-highlight">
+            모든 암호화 자료가 검출되지는 않습니다 (사내 DRM, 특수 암호화, 지원 외 형식은 직접 확인 필요)
+          </li>
+          <li>
+            오탐이 나올 수 있으므로 삭제 전 반드시 파일 내용을 직접 열어 확인하세요
+          </li>
+          <li>
+            사진·스크린샷, 브라우저 저장 비밀번호, 클라우드 문서는 검사하지 않습니다
+          </li>
+        </ul>
+      </section>
+    </main>
+  </div>
+</body>
+</html>

@@ -73,10 +73,13 @@
   - `Secret Scanner v2.6.0` 헤더·`VerifyBinaryDialog` 실시간 SHA-256(`4df94e63...`) 일치 확인, 라이트/다크 전환 정상, 콘솔 오류·JS 예외·네트워크 실패·외부 URL 요청 **0건**, UI `종료` 정상 종료(`exit 0`)
   - 5회 반복 스캔/탭 전환/파일 선택 및 GC 후 DOM `Nodes=556→556 (+0)`, `JSEventListeners=605→605 (+0)`, `JSHeap +626.2 KiB`
 - **ELF / PE32+ 기계어 심볼 감사 (`v2.6.0`)**: Linux ELF(`4,495,392 B`, `nm -D`) 및 Windows PE32+(`4,139,520 B`, `objdump -p`) 모두 아웃바운드 `connect`·`WSAConnect`·`sendto`·DNS(`getaddrinfo`)·파일삭제(`DeleteFileW`/`RemoveDirectoryW`/`unlink`)·DPAPI(`CryptUnprotectData`) 심볼 **0건**
-- **GitHub Releases `v2.6.0` 공식 바이너리 SHA-256 ([`SHA256SUMS.txt`](https://github.com/Abyssey/secret_scanner/releases/download/v2.6.0/SHA256SUMS.txt))**:
-  *(릴리스 태그 푸시 및 GitHub Actions 빌드 완료 후 공식 5종 해시로 자동 동기화 예정 — 현재 로컬 검증 빌드 `dist/` 해시 기록 완료)*
+- **공식 GitHub Releases `v2.6.0` 바이너리 크기 · SHA-256 ([`SHA256SUMS.txt`](https://github.com/Abyssey/secret_scanner/releases/download/v2.6.0/SHA256SUMS.txt))**:
+  - Windows (`secret-scanner.exe` / `secret-scanner-windows-x86_64.exe`): `3,938,304 B` (`3.76 MiB`) · Linux (`secret-scanner-linux-x86_64`): `4,470,040 B` (`4.26 MiB`) · macOS Apple Silicon (`arm64`): `3,845,568 B` (`3.67 MiB`) · macOS Intel (`x86_64`): `4,030,880 B` (`3.84 MiB`)
 
 ```text
-4df94e63c2c0c4943683074b3b802dbfe8452feda285eea9fb3e3bc2fe2132a9  secret-scanner
-f4e84a85fa2c1a3ecbdc8d70cf290fae71f9be90e3cd039fe52176bf8703a027  secret-scanner.exe
+148f0b304d7d61e8aba456237adcbd0e08a5236c953de2d68e9edc0d1318c122  secret-scanner.exe
+148f0b304d7d61e8aba456237adcbd0e08a5236c953de2d68e9edc0d1318c122  secret-scanner-windows-x86_64.exe
+6afa2aa379cae73efead5cd408086192dfae7cf03821c896b66df46b25ee734e  secret-scanner-macos-arm64
+3cb7c6d35a356e36c2736f21c017d2b5c39a53c0031c2db1cef60a0d91359255  secret-scanner-macos-x86_64
+66423ad9d42c52c7f95823244c1d121bf031e62ced7cd4c85079d935e72c3411  secret-scanner-linux-x86_64
 ```

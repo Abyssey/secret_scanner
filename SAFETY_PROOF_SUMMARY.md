@@ -68,5 +68,14 @@
 - **UI/UX · Chromium CDP 고속 핑퐁 검증 (`1440×900`, `v2.6.1`)**:
   - `scanner-ping-pong` `0.28s` (`prefers-reduced-motion` `0.78s`) 트랙 `[460.0px, 980.0px]` 내 `57.20px–295.70px` 탄성 모션 확인, 콘솔 오류·JS 예외·네트워크 실패·외부 URL 요청 **0건**, UI `종료` 정상 종료(`exit 0`)
 - **ELF / PE32+ 기계어 심볼 감사 (`v2.6.1`)**: Linux ELF(`nm -D`) 및 Windows PE32+(`objdump -p`) 모두 아웃바운드 `connect`·`WSAConnect`·`sendto`·DNS(`getaddrinfo`)·파일삭제(`DeleteFileW`/`RemoveDirectoryW`/`unlink`)·DPAPI(`CryptUnprotectData`) 심볼 **0건**
-- **공식 GitHub Releases `v2.6.1` 바이너리 SHA-256 & SLSA 출처 증명**:
-  *(릴리스 태그 푸시 및 GitHub Actions 빌드 완료 후 공식 5종 해시로 자동 동기화 예정 — `gh attestation verify ./secret-scanner.exe --repo Abyssey/secret_scanner`로 빌드 출처 검증 지원)*
+- **공식 GitHub Releases `v2.6.1` 바이너리 크기 · SHA-256 ([`SHA256SUMS.txt`](https://github.com/Abyssey/secret_scanner/releases/download/v2.6.1/SHA256SUMS.txt)) · SLSA 출처 증명**:
+  - Windows (`secret-scanner.exe` / `secret-scanner-windows-x86_64.exe`): `3,958,272 B` (`3.77 MiB`) · Linux (`secret-scanner-linux-x86_64`): `4,492,696 B` (`4.28 MiB`) · macOS Apple Silicon (`arm64`): `3,862,160 B` (`3.68 MiB`) · macOS Intel (`x86_64`): `4,047,360 B` (`3.86 MiB`)
+  - `gh attestation verify ./secret-scanner.exe --repo Abyssey/secret_scanner`로 GitHub Actions 공식 빌드 출처 검증 가능 (`actions/attest-build-provenance` v4.2.2 적용)
+
+```text
+f39749d6e44ef7f0c11d45617fe28839385aeaf4497bd3438907b7b0069d658d  secret-scanner.exe
+f39749d6e44ef7f0c11d45617fe28839385aeaf4497bd3438907b7b0069d658d  secret-scanner-windows-x86_64.exe
+cb63aafb1d2d9631002175cb2cfa88816ffd93b432740d5ecd4228611f9e18b6  secret-scanner-macos-arm64
+e36fcdc2f10c0a61efa38204153fbde1e616761cabd776f3c27b79234b9eac7f  secret-scanner-macos-x86_64
+d914a5ac5c97dabc17fd7e8b12b36a3b5160782edef535ffba8cc3d56cecf85f  secret-scanner-linux-x86_64
+```

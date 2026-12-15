@@ -36,7 +36,7 @@ const IDLE_SNAPSHOT: ScanSnapshot = {
   offline_only: true,
 };
 
-const MIN_SWEEP_VISUAL_MS = 900;
+const MIN_SWEEP_VISUAL_MS = 1200;
 const POLL_INTERVAL_MS = 160;
 const RECHECK_COOLDOWN_MS = 1000;
 

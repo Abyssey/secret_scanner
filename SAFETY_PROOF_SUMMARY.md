@@ -54,25 +54,23 @@
 
 ---
 
-## 5. 최신 검증 및 바이너리 요약 (`v2.5.2`)
+## 5. 최신 검증 및 바이너리 요약 (`v2.5.3`)
 
-- **바이너리 경량화 & 100% Pure Rust (`v2.3.0 → v2.5.2`)**:
-  - **로컬 WSL2 크로스 빌드 (`dist/`)**: Linux ELF `12,787,392 B → 4,489,488 B` (`4.28 MiB`, **-64.9%**), Windows MinGW `.exe` `12,464,128 B → 4,158,464 B` (`3.97 MiB`, **-66.6%**, `opt-level = "s"`, Fat LTO, `regex` Unicode 지원, 빌드타임 gzip UI + `Pretendard` 바이너리 임베딩)
-- **자동화 테스트 (`cargo test --all-targets`)**: 총 **104개 테스트 통과** (`단위 60 + 통합 40 + 보안감사 4`, 실패 0건, 스캔 종료 후 워커 회수·힙 반환·`clear_secrets` 메모리 비우기·`notes.sdk_*.db` 이중따옴표 JSON·`WITHOUT ROWID`·freelist·`recheck_removed` TOCTOU 방지 포함) + **`npx astryx doctor --built .`** (`28 pass, 0 warn, 0 fail`) + **`impeccable detect --json --changed`** (`[]`)
+- **바이너리 경량화 & 100% Pure Rust (`v2.3.0 → v2.5.3`)**:
+  - **로컬 WSL2 크로스 빌드 (`dist/`)**: Linux ELF `12,787,392 B → 4,488,448 B` (`4.28 MiB`, **-64.9%**), Windows MinGW `.exe` `12,464,128 B → 4,156,928 B` (`3.96 MiB`, **-66.6%**, `opt-level = "s"`, Fat LTO, `regex` Unicode 지원, 빌드타임 gzip UI + `Pretendard` 바이너리 임베딩)
+- **자동화 테스트 (`cargo test --all-targets`)**: 총 **104개 테스트 통과** (`단위 60 + 통합 40 + 보안감사 4`, 실패 0건, 루프백 브라우저 URL 검증·워커 회수·힙 반환·`clear_secrets` 메모리 비우기·`notes.sdk_*.db` 이중따옴표 JSON·`WITHOUT ROWID`·freelist·`recheck_removed` TOCTOU 방지 포함) + **`npx astryx doctor --built .`** (`28 pass, 0 warn, 0 fail`) + **`impeccable detect --json --changed`** (`[]`)
 - **정적 린트 (`cargo clippy --all-targets -- -D warnings`)**: 경고 **0건**
-- **UI/UX · Chromium CDP 실측 · 5-사이클 메모리 누수 감사 (`v2.5.2`)**:
-  - `1440×900` 초기 화면 라디오 버튼 3개 행 세로 중앙 정렬(`deltaY: 0px`), `Pretendard` 3웨이트(`400/500/600 700`) HTTP `200` 로드, 3단 결과 화면 `전체` 탭 `긴급`·`주의` 섹션 분리, 하단 스크롤 클리핑 `0px`(`scrollerBottom: 900`, `lastRowBottom: 876`), JSX 순수성 `ZERO_TSX_VIOLATIONS`, 콘솔 오류 `0건`, HTTP 오류 `0건`, 외부 요청 `0건`
-  - 5-사이클 상호작용(`전체`/`긴급`/`주의`/`문서·메모`/`환경·설정 파일`/`암호화 파일` 전환, `검사 설정`↔`결과로 돌아가기`, `오프라인 검증` 창 열기/닫기, `focus` 재검사) 후 강제 GC 실측: `JSEventListeners` 증가 **0건**(`639 → 639`), DOM 노드 증가 **0건**(`816 → 816`), JS 힙 증가 `+0.153 MB` (`8.251 MB → 8.404 MB`)
-- **ELF / PE32+ 기계어 심볼 감사 (`v2.5.2`)**: 로컬 빌드 Linux ELF(`4,489,488 B`, `nm -D`) 및 Windows PE32+(`4,158,464 B`, `objdump -p`) 모두 아웃바운드 `connect`·`WSAConnect`·`sendto`·DNS(`getaddrinfo`)·파일삭제(`DeleteFileW`/`RemoveDirectoryW`/`unlink`)·DPAPI(`CryptUnprotectData`) 심볼 **0건**
+- **UI/UX · Chromium CDP 실측 (`v2.5.3`)**:
+  - 기본 브라우저 일반 창 실행(루프백 검증 후 `ShellExecuteW`·`open`·`xdg-open`), `1440×900` 진입 화면 라디오 선택지 간격 정돈(`gap: 4px`, `rowHeight: 54px`, `pitch: 58px`, 세로 중앙 정렬 `deltaY: 0px`), `Pretendard` 3웨이트 HTTP `200` 로드
+  - 우측 상세 패널 상단 헤더(`h2`·`파일 열기`/`폴더 열기`·경로·배너·`탐지 근거`) 스크롤 고정(`driftPx: 0px`) 및 탐지 근거 목록 단독 스크롤(`lastCardBottom: 867 <= 900`, 파일 전환 시 `scrollTop: 0` 리셋), 콘솔 오류 `0건`, JSX 순수성 `ZERO_TSX_VIOLATIONS`
+  - 스캔 진행 핑퐁 프로그레스바(`38%` 왕복): 일반 모드(`0.58s`, `0 ↔ 322px`, 최소 표시 `1200ms`) 및 Windows `prefers-reduced-motion: reduce` 설정(`1.1s`, `0 ↔ 241px`) 모두 정상 왕복 확인
+- **ELF / PE32+ 기계어 심볼 감사 (`v2.5.3`)**: 로컬 빌드 Linux ELF(`4,488,448 B`, `nm -D`) 및 Windows PE32+(`4,156,928 B`, `objdump -p`) 모두 아웃바운드 `connect`·`WSAConnect`·`sendto`·DNS(`getaddrinfo`)·파일삭제(`DeleteFileW`/`RemoveDirectoryW`/`unlink`)·DPAPI(`CryptUnprotectData`) 심볼 **0건**
 - **실측 PC 스캔 검증 (`v2.5.0`)**:
   - **Windows `.exe` `전체 검사` (Native NTFS `C:\`+`D:\`)**: `9,974개` 대상 파일(스킵 `231개`) **`3,669 ms`**(`3.67초`) 완료. 총 `21개` 파일(`49건`), `Windows 스티커 메모`(`plum.sqlite-wal`) **5건**, `google-ads.yaml` 및 `.zip` 백업 내 OAuth 시크릿 오탐 없이 정상 식별
-- **공식 GitHub Releases `v2.5.2` 바이너리 크기 · SHA-256 ([`SHA256SUMS.txt`](https://github.com/Abyssey/secret_scanner/releases/download/v2.5.2/SHA256SUMS.txt))**:
-  - Windows (`local-secret-audit.exe` / `local-secret-audit-windows-x86_64.exe`): `3,957,248 B` (`3.77 MiB`) · Linux (`local-secret-audit-linux-x86_64`): `4,464,136 B` (`4.26 MiB`) · macOS Apple Silicon (`arm64`): `3,878,384 B` (`3.70 MiB`) · macOS Intel (`x86_64`): `4,047,096 B` (`3.86 MiB`)
+- **공식 GitHub Releases `v2.5.3` 바이너리 크기 · SHA-256 ([`SHA256SUMS.txt`](https://github.com/Abyssey/secret_scanner/releases/download/v2.5.3/SHA256SUMS.txt))**:
+  - 아래 해시는 릴리스 태그 푸시 직전 로컬 WSL2 크로스 빌드 기준이며, GitHub Actions 릴리스 완료 즉시 공식 배포 해시로 동기화됩니다.
 
 ```text
-6cd8a126f617727811c17262e63e01f281dd7c6a76907bf5a4173710f75f692b  local-secret-audit.exe
-6cd8a126f617727811c17262e63e01f281dd7c6a76907bf5a4173710f75f692b  local-secret-audit-windows-x86_64.exe
-9162d77d037ab99568d5057035ef6f10fb017b9e8d35134ef941fc39d1b902e6  local-secret-audit-macos-arm64
-245190c72ac4bc12e15629cf25b58ee1b6ffa7d4c4c6a99845dd398bcea7eaba  local-secret-audit-macos-x86_64
-9177364c5f334317fd90827ac70b4cac40f1eb942717c5db8bd477d7d736a3b  local-secret-audit-linux-x86_64
+6192acab0d142c476b84fe08ba9834c9da12a0703bf305f8d4bf51458ec73fd8  local-secret-audit
+94eb479625bd92857f93d2d1faffac92aa019d6db745f8d19e30ba33d3098ae5  local-secret-audit.exe
 ```

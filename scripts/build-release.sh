@@ -15,6 +15,10 @@ echo "[1/7] Building Astryx frontend & running astryx doctor..."
     echo "error: Pretendard @font-face missing from dist/assets/app.css (check scanner.fonts.css)" >&2
     exit 1
   }
+  grep -q 'scanner-ping-pong' dist/assets/app.css || {
+    echo "error: @keyframes scanner-ping-pong missing from dist/assets/app.css (check scanner.fonts.css)" >&2
+    exit 1
+  }
   npx astryx doctor --built .
 )
 

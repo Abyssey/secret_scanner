@@ -1,4 +1,4 @@
-import { useDeferredValue, useEffect, useMemo, useRef } from "react";
+import { useDeferredValue, useMemo, useRef } from "react";
 import {
   ClipboardDocumentCheckIcon,
   ShieldCheckIcon,
@@ -78,7 +78,6 @@ export function ResultsSection({
   onRescan,
 }: ResultsSectionProps) {
   const searchRef = useRef<HTMLInputElement>(null);
-  const contentRef = useRef<HTMLDivElement>(null);
 
   const leftPane = useResizable({
     defaultSize: 368,
@@ -122,9 +121,6 @@ export function ResultsSection({
       null,
     [orderedGroups, selectedPath],
   );
-  useEffect(() => {
-    contentRef.current?.scrollTo({ top: 0 });
-  }, [activeGroup?.path]);
 
   useHotkeys([
     {
@@ -369,9 +365,9 @@ export function ResultsSection({
         ) : undefined
       }
       content={
-        <LayoutContent ref={contentRef} isScrollable padding={6} label="선택된 파일 상세">
-          {groups.length === 0 ? (
-            isAllClear ? (
+        groups.length === 0 ? (
+          <LayoutContent isScrollable padding={6} label="선택된 파일 상세">
+            {isAllClear ? (
               <Center axis="both" height="100%" minHeight={340} padding={4}>
                 <VStack gap={3} width={520} maxWidth="100%">
                   <EmptyState
@@ -425,16 +421,18 @@ export function ResultsSection({
                   }
                 />
               </Center>
-            )
-          ) : (
+            )}
+          </LayoutContent>
+        ) : (
+          <LayoutContent isScrollable={false} padding={0} label="선택된 파일 상세">
             <FileDetailInspector
               group={activeGroup}
               onOpenFile={onOpenFile}
               onReveal={onReveal}
               onCopyPath={onCopyPath}
             />
-          )}
-        </LayoutContent>
+          </LayoutContent>
+        )
       }
     />
   );

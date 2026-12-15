@@ -83,7 +83,7 @@ export const scannerTheme = defineTheme({
                 willChange: 'clip-path',
                 animationName: 'scanner-edge-start, scanner-edge-end',
                 animationDirection: 'normal, normal',
-                animationDuration: '3.2s, 3.2s',
+                animationDuration: '1.2s, 1.2s',
                 animationTimingFunction: 'linear, linear',
                 animationIterationCount: 'infinite, infinite',
               },

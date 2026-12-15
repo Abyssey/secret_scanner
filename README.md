@@ -1,4 +1,4 @@
-# Secret Scanner (`secret-scanner` `v2.6.2`)
+# Secret Scanner (`secret-scanner` `v2.6.3`)
 
 PC에 남아 있는 비밀번호 메모, `.env` 설정, 암호화 파일을 빠르게 찾아내는 오프라인·읽기 전용 로컬 비밀번호 점검 도구입니다. 긴급 보안 공지(계정 비밀번호·인증키 재발급 및 패스워드 파일 삭제) 대응용으로 Rust로 작성했습니다.
 
@@ -61,7 +61,7 @@ chmod +x ./secret-scanner-linux-x86_64
 
 ---
 
-## 3. 무엇을 어떻게 찾나요? (`v2.6.2`)
+## 3. 무엇을 어떻게 찾나요? (`v2.6.3`)
 
 - **문서 · 메모 · 앱 DB · 이메일 · 휴지통**
   - 일반 텍스트·표(`.txt`, `.md`, `.csv`, `.tsv`: UTF-8·UTF-16·한국 Windows CP949/EUC-KR 자동 해독), Office(`.xlsx`, `.docx`, `.pptx` 및 구형 `.xls`, `.doc`, `.ppt`), 한글(`.hwp`, `.hwpx`), PDF, `.zip` 내부 파일, 이메일(`.eml`, `.msg`)을 디스크에 쓰지 않고 메모리에서만 읽습니다.

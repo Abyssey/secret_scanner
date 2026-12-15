@@ -1,4 +1,4 @@
-# `Secret Scanner` (`secret-scanner v2.6.2`) 보안 안전성 요약 증명서 (임직원·보안팀 배포용)
+# `Secret Scanner` (`secret-scanner v2.6.3`) 보안 안전성 요약 증명서 (임직원·보안팀 배포용)
 
 > **"이 프로그램 실행해도 안전한가요? 비밀번호 찾다가 오히려 외부로 유출되는 건 아닌가요?"**  
 > 결론부터 말씀드리면, 본 도구는 **인터넷 전송 기능과 파일 삭제 기능 자체가 기계어(바이너리) 수준에서 제거**되어 있어 **물리적으로 외부 유출이나 오삭제가 불가능**합니다. **랜선을 뽑거나 비행기 모드**에서 실행하셔도 100% 동일하게 동작합니다.
@@ -8,7 +8,7 @@
 ## 1. 사내 공지·메신저 공유용 3줄 안심 안내문 (복사해서 바로 사용)
 
 ```text
-[보안 안내] 배포된 로컬 비밀번호 점검 도구(Secret Scanner / secret-scanner v2.6.2)는 외부 인터넷 통신 코드(connect/HTTP/TLS)와 파일 삭제 코드가 컴파일 단계에서 완전히 제거된 '100% 오프라인·읽기 전용' 단일 실행 파일입니다.
+[보안 안내] 배포된 로컬 비밀번호 점검 도구(Secret Scanner / secret-scanner v2.6.3)는 외부 인터넷 통신 코드(connect/HTTP/TLS)와 파일 삭제 코드가 컴파일 단계에서 완전히 제거된 '100% 오프라인·읽기 전용' 단일 실행 파일입니다.
 • 외부 유출 0%: 랜선을 뽑거나 Wi-Fi를 끈(비행기 모드) 상태에서도 100% 동일하게 작동합니다.
 • 자동 삭제 0%: 프로그램이 임의로 파일을 지우거나 수정하지 않으며, 탐색기 위치만 열어줍니다.
 • 평문 미보관: 발견된 시크릿은 화면에 마스킹(AKIA****2345) 일부만 표시되고 메모리에서 즉시 파기(Zeroize)됩니다.
@@ -54,11 +54,11 @@
 
 ---
 
-## 5. 최신 검증 및 실측 최적화 요약 (`v2.6.2`)
+## 5. 최신 검증 및 실측 최적화 요약 (`v2.6.3`)
 
 - **로컬 크로스 빌드 & 100% Pure Rust (`dist/`, `opt-level = "s"` + Fat LTO + gzip UI + `Pretendard`)**:
-  - Linux ELF (`dist/secret-scanner`): **`4,518,112 B` (`4.31 MiB`)** · SHA-256 `e966e3a538982f3250220b6a820e5b29751c5d944fcbc4b60c8ae6cbaf183f81`
-  - Windows MinGW PE32+ (`dist/secret-scanner.exe`): **`4,160,512 B` (`3.97 MiB`)** · SHA-256 `825ebf31367b5961fb02f3339043930502e1538d69438030bb7cf450411d667f`
+  - Linux ELF (`dist/secret-scanner`): **`4,518,112 B` (`4.31 MiB`)** · SHA-256 `4dad8a260c6763211c9b4af52049ac07b36de90382823cdc4ad6aa24aa734112`
+  - Windows MinGW PE32+ (`dist/secret-scanner.exe`): **`4,160,512 B` (`3.97 MiB`)** · SHA-256 `1f7ece1cf34ecceedce0b939e5b7d7ebac8a496a3af38a03445115c1787f51b3`
 - **자동화 테스트 & 아키텍처·보안 감사 (`cargo test --all-targets`)**: 총 **115개 테스트 통과** (`단위 64 + 아키텍처 경계 4 + 통합 43 + 보안감사 4`, 실패 0건), `cargo clippy --all-targets -- -D warnings -W clippy::perf` 경고 **0건**, **`npx astryx doctor --built .`** (`28 pass, 0 warn, 0 fail`)
 - **20회 연속 스캔 메모리·HTTP 응답 지연 실증 기준 (`v2.6.0` 측정 이후 회귀 없음)**:
   - glibc `mallopt`(`M_ARENA_MAX=4`, 128 KiB trim/mmap) + `Arc` 공유 룰 팩 + 스냅샷 사전 드롭 후 `trim_process_heap()` + 4 KiB 바이너리 헤더 선검사로 `RssAnon` `7,048 kB (C20)` 평탄 수렴 (`-58.6%`), OS 네이티브 `poll`/`select` 소켓 대기 전환으로 `/api/scan/status` `p50 0.375 ms`
@@ -66,9 +66,9 @@
   - Linux `wsl-env`: **`1,379개` 파일 / `109 ms` / `15건`** (이전 기준선 대비 오탐 증가 **`+0`**)
   - Linux `/home/abyss/projects`: **`949개` 파일 / `89 ms` / `10건`** (`+0`)
   - Windows `.exe` `full`: **`10,598개` 파일 / `10,763 ms` / `49건`** (`+0`)
-- **UI/UX · Chromium CDP 이중 엣지 S-커브 핑퐁 검증 (`1440×900`, `v2.6.2`)**:
-  - `@property` `--scanner-start` / `--scanner-end` + `clip-path: inset(...) round 9999px` 기반 `1.2s` 양방향 S-커브(`prefers-reduced-motion` `3.2s`) 적용으로 캡 왜곡·끝단 꺾임 제거 확인, 콘솔 오류·JS 예외·네트워크 실패·외부 URL 요청 **0건**, UI `종료` 정상 종료(`exit 0`)
-- **ELF / PE32+ 기계어 심볼 감사 (`v2.6.2`)**: Linux ELF(`nm -D`) 및 Windows PE32+(`objdump -p`) 모두 아웃바운드 `connect`·`WSAConnect`·`sendto`·DNS(`getaddrinfo`)·파일삭제(`DeleteFileW`/`RemoveDirectoryW`/`unlink`)·DPAPI(`CryptUnprotectData`) 심볼 **0건**
+- **UI/UX · Chromium CDP 이중 엣지 S-커브 핑퐁 검증 (`1440×900`, `v2.6.3`)**:
+  - `@property` `--scanner-start` / `--scanner-end` + `clip-path: inset(...) round 9999px` 기반 `1.2s` 양방향 S-커브(VDI `prefers-reduced-motion: reduce` 환경에서도 `1.2s` 동일 속도 유지) 적용으로 캡 왜곡·끝단 꺾임 제거 확인, 콘솔 오류·JS 예외·네트워크 실패·외부 URL 요청 **0건**, UI `종료` 정상 종료(`exit 0`)
+- **ELF / PE32+ 기계어 심볼 감사 (`v2.6.3`)**: Linux ELF(`nm -D`) 및 Windows PE32+(`objdump -p`) 모두 아웃바운드 `connect`·`WSAConnect`·`sendto`·DNS(`getaddrinfo`)·파일삭제(`DeleteFileW`/`RemoveDirectoryW`/`unlink`)·DPAPI(`CryptUnprotectData`) 심볼 **0건**
 - **공식 GitHub Releases `v2.6.2` 바이너리 크기 · SHA-256 ([`SHA256SUMS.txt`](https://github.com/Abyssey/secret_scanner/releases/download/v2.6.2/SHA256SUMS.txt)) · SLSA 출처 증명**:
   - Windows (`secret-scanner.exe` / `secret-scanner-windows-x86_64.exe`): `3,958,272 B` (`3.77 MiB`) · Linux (`secret-scanner-linux-x86_64`): `4,492,824 B` (`4.28 MiB`) · macOS Apple Silicon (`arm64`): `3,862,160 B` (`3.68 MiB`) · macOS Intel (`x86_64`): `4,047,360 B` (`3.86 MiB`)
   - `gh attestation verify ./secret-scanner.exe --repo Abyssey/secret_scanner`로 GitHub Actions 공식 빌드 출처 검증 가능 (`actions/attest-build-provenance` v4.2.2 적용)

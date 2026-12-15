@@ -832,7 +832,7 @@
     will-change: clip-path;
     animation-name: scanner-edge-start, scanner-edge-end;
     animation-direction: normal, normal;
-    animation-duration: 3.2s, 3.2s;
+    animation-duration: 1.2s, 1.2s;
     animation-timing-function: linear, linear;
     animation-iteration-count: infinite, infinite;
   }

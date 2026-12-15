@@ -24,34 +24,28 @@
   src: url("./fonts/Pretendard-SemiBold.subset.woff2") format("woff2");
 }
 
-/* Elastic stretch-and-compress ping-pong sweep for the 32%-wide indeterminate scan bar (14% at walls -> 52% peak mid-span). */
+/* Ultra-fast elastic whip-stretch ping-pong sweep for 32%-wide indeterminate bar (11% coil at walls -> 58% streak mid-span). */
 @keyframes scanner-ping-pong {
   0% {
-    transform: translateX(0%) scaleX(0.4375);
+    transform: translateX(0%) scaleX(0.34375);
   }
-  12.5% {
-    transform: translateX(9.57%) scaleX(0.6114);
+  10% {
+    transform: translateX(10.94%) scaleX(0.75);
   }
   25% {
-    transform: translateX(30.66%) scaleX(1.0313);
-  }
-  37.5% {
-    transform: translateX(51.66%) scaleX(1.4511);
+    transform: translateX(31.25%) scaleX(1.4375);
   }
   50% {
-    transform: translateX(75%) scaleX(1.625);
-  }
-  62.5% {
-    transform: translateX(115.73%) scaleX(1.4511);
+    transform: translateX(65.625%) scaleX(1.8125);
   }
   75% {
-    transform: translateX(178.71%) scaleX(1.0313);
+    transform: translateX(137.5%) scaleX(1.4375);
   }
-  87.5% {
-    transform: translateX(241.79%) scaleX(0.6114);
+  90% {
+    transform: translateX(226.56%) scaleX(0.75);
   }
   100% {
-    transform: translateX(268.75%) scaleX(0.4375);
+    transform: translateX(278.125%) scaleX(0.34375);
   }
 }
 

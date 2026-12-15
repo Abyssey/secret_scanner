@@ -1,3 +1,4 @@
+mod auth_headers;
 mod explicit_pairs;
 mod filename;
 mod generic_assign;
@@ -55,23 +56,24 @@ pub(crate) const AI_CLI_SESSION_RULE_NAME: &str =
     "AI CLI 로컬 로그인 세션 토큰 (실제 평문 자격증명)";
 pub(crate) const AI_CLI_SESSION_REMEDIATION: &str = "실제 로그인된 AI CLI 세션 토큰(JWT/OAuth)이 평문으로 저장된 파일입니다. 해당 도구 사용 중이라면 정상 생성 파일이나, 유출 우려 시 로그아웃·재로그인(토큰 갱신) 후 불필요한 PC에서는 삭제하세요.";
 
-pub(crate) const B_VENDOR_ANY: u64 = (1u64 << 24) - 1;
-pub(crate) const B_AWS_ACCESS: u64 = 1 << 24;
-pub(crate) const B_AWS_SECRET: u64 = 1 << 25;
-pub(crate) const B_GITHUB_CLASSIC: u64 = 1 << 26;
-pub(crate) const B_DISCORD: u64 = 1 << 27;
-pub(crate) const B_NPM_AUTH: u64 = 1 << 28;
-pub(crate) const B_PRIVATE_KEY: u64 = 1 << 29;
-pub(crate) const B_WIREGUARD: u64 = 1 << 30;
-pub(crate) const B_AZURE_KEY: u64 = 1 << 31;
-pub(crate) const B_URI: u64 = 1 << 32;
-pub(crate) const B_FILEZILLA: u64 = 1 << 33;
-pub(crate) const B_REMOTE_PASS: u64 = 1 << 34;
-pub(crate) const B_JWT: u64 = 1 << 35;
-pub(crate) const B_GCP_SA: u64 = 1 << 36;
-pub(crate) const B_EN: u64 = 1 << 37;
-pub(crate) const B_KO: u64 = 1 << 38;
-pub(crate) const B_PACK: u64 = 1 << 39;
+pub(crate) const B_VENDOR_ANY: u64 = (1u64 << 40) - 1;
+pub(crate) const B_AWS_ACCESS: u64 = 1 << 40;
+pub(crate) const B_AWS_SECRET: u64 = 1 << 41;
+pub(crate) const B_GITHUB_CLASSIC: u64 = 1 << 42;
+pub(crate) const B_DISCORD: u64 = 1 << 43;
+pub(crate) const B_NPM_AUTH: u64 = 1 << 44;
+pub(crate) const B_PRIVATE_KEY: u64 = 1 << 45;
+pub(crate) const B_WIREGUARD: u64 = 1 << 46;
+pub(crate) const B_AZURE_KEY: u64 = 1 << 47;
+pub(crate) const B_URI: u64 = 1 << 48;
+pub(crate) const B_FILEZILLA: u64 = 1 << 49;
+pub(crate) const B_REMOTE_PASS: u64 = 1 << 50;
+pub(crate) const B_JWT: u64 = 1 << 51;
+pub(crate) const B_GCP_SA: u64 = 1 << 52;
+pub(crate) const B_AUTH_HEADER: u64 = 1 << 53;
+pub(crate) const B_EN: u64 = 1 << 54;
+pub(crate) const B_KO: u64 = 1 << 55;
+pub(crate) const B_PACK: u64 = 1 << 56;
 
 pub(crate) const B_STRUCT_ANY: u64 = B_DISCORD
     | B_NPM_AUTH
@@ -81,7 +83,8 @@ pub(crate) const B_STRUCT_ANY: u64 = B_DISCORD
     | B_URI
     | B_FILEZILLA
     | B_REMOTE_PASS
-    | B_JWT;
+    | B_JWT
+    | B_AUTH_HEADER;
 
 #[derive(Clone, Copy)]
 pub(crate) struct ScanLineFlags {
@@ -182,6 +185,10 @@ pub struct RuleEngine {
     pub(crate) memo_service_ko: AhoCorasick,
     pub(crate) uuid_re: Regex,
     pub(crate) semver_re: Regex,
+    pub(crate) auth_bearer: Regex,
+    pub(crate) auth_basic: Regex,
+    pub(crate) cli_curl_user: Regex,
+    pub(crate) cli_pass_flag: Regex,
 }
 
 struct ScanDriver<'a, 't> {
@@ -248,6 +255,10 @@ impl RuleEngine {
             memo_service_ko: self.memo_service_ko.clone(),
             uuid_re: self.uuid_re.clone(),
             semver_re: self.semver_re.clone(),
+            auth_bearer: self.auth_bearer.clone(),
+            auth_basic: self.auth_basic.clone(),
+            cli_curl_user: self.cli_curl_user.clone(),
+            cli_pass_flag: self.cli_pass_flag.clone(),
         }
     }
 
@@ -295,6 +306,10 @@ impl RuleEngine {
             memo_service_ko: re.memo_service_ko,
             uuid_re: re.uuid_re,
             semver_re: re.semver_re,
+            auth_bearer: re.auth_bearer,
+            auth_basic: re.auth_basic,
+            cli_curl_user: re.cli_curl_user,
+            cli_pass_flag: re.cli_pass_flag,
         }
     }
 
@@ -411,8 +426,15 @@ impl RuleEngine {
             false
         };
 
+        let is_always_structured = prep.ext == "tfstate"
+            || prep.file_name_lower == "config.json"
+            || prep.file_name_lower == "auth.json"
+            || prep.file_name_lower.contains("mcp");
         let structured_active = prep.is_structured
-            && (self.pack.has_keywordless_rules() || text_has_prefilter || prep.is_ai_cli);
+            && (self.pack.has_keywordless_rules()
+                || text_has_prefilter
+                || prep.is_ai_cli
+                || is_always_structured);
         if structured_active && findings.len() < 64 {
             let sctx = StructuredScanCtx {
                 path,
@@ -759,7 +781,13 @@ fn prepare_text_context(
         .unwrap_or_default();
     let is_shell_history = matches!(
         file_name_lower.as_str(),
-        ".bash_history" | ".zsh_history" | "consolehost_history.txt"
+        ".bash_history"
+            | ".zsh_history"
+            | "consolehost_history.txt"
+            | "fish_history"
+            | ".mysql_history"
+            | ".psql_history"
+            | ".rediscli_history"
     );
     let is_remote_tool = matches!(ext.as_str(), "xsh" | "xfp" | "rdg")
         || matches!(

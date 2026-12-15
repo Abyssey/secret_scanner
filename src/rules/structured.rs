@@ -16,14 +16,15 @@ use crate::structured_config::{
 };
 use crate::text_util::path_bytes_contains_ci;
 
+use super::auth_headers::decode_basic_auth_pair;
 use super::filename::is_source_code_ext;
 use super::jwt::{JwtValidity, classify_jwt};
 use super::line_match::classify_ast_context;
 use super::log_uri_filter::{find_real_pem_private_key, is_ephemeral_log_key};
 use super::validators::{
     format_location, has_ignored_filename_or_domain_suffix, has_mixed_secret_classes,
-    is_non_secret_en_key, is_non_secret_value, is_placeholder, shannon_entropy, split_line_strs,
-    trim_trailing_punct,
+    is_non_secret_en_key, is_non_secret_value, is_placeholder, sanitize_paired_id, shannon_entropy,
+    split_line_strs, starts_with_ascii_ci, trim_trailing_punct,
 };
 use super::{
     AI_CLI_SESSION_REMEDIATION, AI_CLI_SESSION_RULE_ID, AI_CLI_SESSION_RULE_NAME, RuleEngine,
@@ -80,6 +81,18 @@ const STRUCTURED_SECRET_EXACT: &[&str] = &[
     "connectionstring",
     "connection_string",
     "connstr",
+    "authorization",
+    "x-api-key",
+    "api-key",
+    "x-auth-token",
+    "auth-token",
+    "access-token",
+    "refresh-token",
+    "client-secret",
+    "secret-key",
+    "private-key",
+    "bearer-token",
+    "x-access-token",
     "비밀번호",
     "패스워드",
     "비번",
@@ -118,6 +131,18 @@ const STRUCTURED_SECRET_SUFFIXES: &[&str] = &[
     "_token",
     "_client_secret",
     "clientsecret",
+    "-password",
+    "-passwd",
+    "-pwd",
+    "-secret",
+    "-api-key",
+    "-access-key",
+    "-private-key",
+    "-auth-token",
+    "-access-token",
+    "-refresh-token",
+    "-token",
+    "-client-secret",
     "비밀번호",
     "패스워드",
     "비번",
@@ -206,6 +231,9 @@ pub(crate) fn is_structured_secret_key(leaf_key: &str, key_path: &str) -> bool {
         || path_lower.ends_with(".placeholder")
     {
         return false;
+    }
+    if leaf_lower == "auth" && path_lower.contains("auths.") {
+        return true;
     }
     STRUCTURED_SECRET_EXACT.contains(&leaf_lower.as_str())
         || leaf_key.ends_with("Pass")
@@ -330,14 +358,25 @@ pub(crate) fn emit_structured_findings<'t>(
             continue;
         }
         let leaf_lower = entry.leaf_key.to_ascii_lowercase();
-        if !structured_candidate_passes(&entry, val, &leaf_lower, surface, ctx.flags) {
-            continue;
-        }
-        state.matched_line_set.insert(line_idx);
         let dedup_key = format!("{}:{}", entry.line_no, entry.key_path);
         if seen_structured.contains(&dedup_key) {
             continue;
         }
+        if try_emit_special_structured_entry(
+            engine,
+            ctx,
+            &entry,
+            (val, &leaf_lower, surface),
+            state,
+            findings,
+        ) {
+            seen_structured.push(dedup_key);
+            continue;
+        }
+        if !structured_candidate_passes(&entry, val, &leaf_lower, surface, ctx.flags) {
+            continue;
+        }
+        state.matched_line_set.insert(line_idx);
         seen_structured.push(dedup_key);
         let matched = MatchedStructuredEntry {
             entry: &entry,
@@ -346,6 +385,95 @@ pub(crate) fn emit_structured_findings<'t>(
         };
         push_structured_finding(engine, ctx, text, &matched, state, findings);
     }
+}
+
+fn try_emit_special_structured_entry<'t>(
+    engine: &RuleEngine,
+    ctx: &StructuredScanCtx<'_>,
+    entry: &StructuredEntry,
+    (val, leaf_lower, surface): (&str, &str, SurfaceKind),
+    state: &mut TextScanState<'t>,
+    findings: &mut Vec<RawFinding>,
+) -> bool {
+    let line_idx = entry.line_no.saturating_sub(1);
+    if leaf_lower == "auth" && entry.key_path.to_ascii_lowercase().contains("auths.") {
+        if let Some((user, _pass)) = decode_basic_auth_pair(val) {
+            state.matched_line_set.insert(line_idx);
+            findings.push(RawFinding {
+                severity: Severity::Critical,
+                category: FindingCategory::CredentialFile,
+                rule_id: "secret.container_registry_auth".to_string(),
+                rule_name: "컨테이너 레지스트리 평문 인증 (Base64)".to_string(),
+                location: format_location(ctx.section_label, Some(entry.line_no), &entry.key_path),
+                masked_match: format!("{} = ****", entry.key_path),
+                paired_id: sanitize_paired_id(&user),
+                remediation_hint:
+                    "컨테이너 레지스트리 설정(config.json/auth.json)에 Base64로 저장된 평문 인증 정보입니다. 레지스트리 토큰·비밀번호를 폐기하고 credential helper(credsStore)로 전환하세요."
+                        .to_string(),
+                secret_fp: engine.secret_fingerprint(val),
+            });
+        }
+        return true;
+    }
+    let is_auth_hdr = leaf_lower == "authorization"
+        || leaf_lower.ends_with("_authorization")
+        || leaf_lower.ends_with("-authorization");
+    if !is_auth_hdr {
+        return false;
+    }
+    if starts_with_ascii_ci(val.as_bytes(), b"basic ") {
+        let payload = trim_trailing_punct(val[6..].trim());
+        if !state
+            .stage2_matched_map
+            .get(&line_idx)
+            .is_some_and(|vals| vals.contains(&payload))
+            && let Some((user, _pass)) = decode_basic_auth_pair(payload)
+        {
+            state.matched_line_set.insert(line_idx);
+            findings.push(RawFinding {
+                severity: Severity::Critical,
+                category: FindingCategory::CredentialFile,
+                rule_id: "secret.http_basic_auth_header".to_string(),
+                rule_name: "HTTP Basic 인증 헤더 (Base64 계정·비밀번호)".to_string(),
+                location: format_location(ctx.section_label, Some(entry.line_no), &entry.key_path),
+                masked_match: format!("{} = Basic ****", entry.key_path),
+                paired_id: sanitize_paired_id(&user),
+                remediation_hint:
+                    "MCP·HTTP 설정 헤더에 Base64 인코딩된 계정/비밀번호가 포함되어 있습니다. 비밀번호를 변경하고 환경변수로 분리하세요."
+                        .to_string(),
+                secret_fp: engine.secret_fingerprint(payload),
+            });
+        }
+        return true;
+    }
+    if starts_with_ascii_ci(val.as_bytes(), b"bearer ") {
+        let tok = trim_trailing_punct(val[7..].trim());
+        if !state
+            .stage2_matched_map
+            .get(&line_idx)
+            .is_some_and(|vals| vals.contains(&tok))
+            && tok.chars().count() >= 16
+            && shannon_entropy(tok) >= 3.2
+            && structured_candidate_passes(entry, tok, leaf_lower, surface, ctx.flags)
+        {
+            state.matched_line_set.insert(line_idx);
+            findings.push(RawFinding {
+                severity: Severity::High,
+                category: FindingCategory::CredentialFile,
+                rule_id: "secret.structured_config".to_string(),
+                rule_name: "구조화 설정 HTTP Bearer 헤더".to_string(),
+                location: format_location(ctx.section_label, Some(entry.line_no), &entry.key_path),
+                masked_match: format!("{} = Bearer {}", entry.key_path, mask_secret(tok)),
+                paired_id: None,
+                remediation_hint:
+                    "MCP·HTTP 설정 헤더에 평문 Bearer 토큰이 포함되어 있습니다. 토큰을 폐기/재발급하고 헤더에서 제거하세요."
+                        .to_string(),
+                secret_fp: engine.secret_fingerprint(tok),
+            });
+        }
+        return true;
+    }
+    false
 }
 
 fn structured_candidate_passes(

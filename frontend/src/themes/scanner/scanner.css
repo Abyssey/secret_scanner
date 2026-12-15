@@ -545,7 +545,7 @@
     will-change: transform;
     animation-name: scanner-ping-pong;
     animation-direction: alternate;
-    animation-duration: 0.44s;
+    animation-duration: 0.28s;
     animation-timing-function: linear;
     animation-iteration-count: infinite;
   }
@@ -830,7 +830,7 @@
     will-change: transform;
     animation-name: scanner-ping-pong;
     animation-direction: alternate;
-    animation-duration: 1.05s;
+    animation-duration: 0.78s;
     animation-timing-function: linear;
     animation-iteration-count: infinite;
   }

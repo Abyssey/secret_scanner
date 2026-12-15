@@ -7,7 +7,7 @@ use crate::rule_pack::RulePack;
 
 use super::vendor::CompiledVendorRule;
 use super::{
-    B_AWS_ACCESS, B_AWS_SECRET, B_AZURE_KEY, B_DISCORD, B_EN, B_FILEZILLA, B_GCP_SA,
+    B_AUTH_HEADER, B_AWS_ACCESS, B_AWS_SECRET, B_AZURE_KEY, B_DISCORD, B_EN, B_FILEZILLA, B_GCP_SA,
     B_GITHUB_CLASSIC, B_JWT, B_KO, B_NPM_AUTH, B_PACK, B_PRIVATE_KEY, B_REMOTE_PASS, B_URI,
     B_WIREGUARD,
 };
@@ -38,6 +38,12 @@ const CORE_KEYWORD_SPECS: &[(&str, u64)] = &[
     ("://", B_URI),
     ("<pass", B_FILEZILLA),
     ("eyj", B_JWT),
+    ("authorization", B_AUTH_HEADER),
+    ("bearer ", B_AUTH_HEADER),
+    ("curl ", B_AUTH_HEADER),
+    ("sshpass", B_AUTH_HEADER),
+    ("docker login", B_AUTH_HEADER),
+    ("mysql ", B_AUTH_HEADER),
     ("password", B_EN | B_REMOTE_PASS),
     ("passwd", B_EN),
     ("pwd", B_EN),
@@ -148,104 +154,82 @@ pub(crate) struct CoreRegexes {
     pub(crate) memo_service_ko: AhoCorasick,
     pub(crate) uuid_re: Regex,
     pub(crate) semver_re: Regex,
+    pub(crate) auth_bearer: Regex,
+    pub(crate) auth_basic: Regex,
+    pub(crate) cli_curl_user: Regex,
+    pub(crate) cli_pass_flag: Regex,
 }
+
+fn re(pattern: &str) -> Regex {
+    Regex::new(pattern).expect("valid static core regex")
+}
+
+const PAT_AWS_ACCESS_KEY: &str = r"\b((?:AKIA|ASIA|AGPA|AIDA|AROA|AIPA|ANPA|ANVA)[0-9A-Z]{16})\b";
+const PAT_AWS_SECRET_KEY: &str = r#"(?i)(?:aws[_-]?secret[_-]?(?:access[_-]?)?key)["']?\s*[:=]\s*["']?([A-Za-z0-9/+=]{40})(?:["'\s,;]|$)"#;
+const PAT_DISCORD_WEBHOOK: &str =
+    r"(?i)discord(?:app)?\.com/api/webhooks/\d+/([A-Za-z0-9_\-]{50,})";
+const PAT_PRIVATE_KEY_HEADER: &str =
+    r"(-----BEGIN (?:RSA |EC |OPENSSH |DSA |PGP |ENCRYPTED )?PRIVATE KEY-----)";
+const PAT_WIREGUARD_PRIVATE_KEY: &str = r"(?i)^\s*PrivateKey\s*=\s*([A-Za-z0-9+/]{42,43}=)\s*$";
+const PAT_DB_URI: &str = r#"(?i)\b(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|redis|rediss|amqps?|mssql|oracle|jdbc:[a-z0-9]+)://([^\s:/@'"]*):([^\s/@'"]{3,})@([^\s/'"]+)"#;
+const PAT_HTTP_BASIC_AUTH_URL: &str =
+    r#"(?i)\bhttps?://([^\s:/@'"]+):([^\s/@'"]{6,})@(\[[0-9a-fA-F:]+\]|[A-Za-z0-9.\-]+)"#;
+const PAT_JWT_TOKEN: &str =
+    r"\b(eyJ[A-Za-z0-9_\-]{10,}\.eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,})\b";
+const PAT_GENERIC_EN_ASSIGN: &str = r#"(?i)(?:^|[\s"'(\[{,;])((?:(?:[A-Za-z0-9.\-]*[_.\-])?(?:password|passwd|pwd|passphrase)|[A-Za-z0-9.\-]+[_.\-](?:pass|pw)|(?:[A-Za-z0-9.\-]*[_.\-])?(?:secret|secret_?key|client_?secret|app_?secret|jwt_?secret|session_?secret|auth_?secret|webhook_?secret|signing_?secret|cookie_?secret|api_?key|access_?key|private_?key|master_?key|encryption_?key|signing_?key|service_?role_?key|service_?key|auth_?key|(?:auth|oauth|access|refresh|api|bot|bearer|private|session|webhook|signing|vault|pat|npm|github|gitlab|slack|vercel|cloudflare|supabase|sentry)_?token|token)|pw|pass|(?-i:[a-z][A-Za-z0-9]{0,32}(?:Password|Passwd|Pwd|Pw|Passphrase|SecretKey|ClientSecret|ApiKey|AccessKey|PrivateKey|EncryptionKey|MasterKey|SigningKey|AuthKey|AuthToken|AccessToken|RefreshToken|ApiToken|PrivateToken|BotToken|BearerToken|Secret))))(?:\\?["'])?\s*[:=]\s*(?:\\?(["']))?([^\s"'#,;}\]]{6,})["']?"#;
+const PAT_GENERIC_KO_ASSIGN: &str = r#"(?:(?:비밀번호|패스워드|초기비번|관리자비번|접속암호|접속비번|비번)(?:\([^)\r\n]{1,16}\))?(?:\s*[:=]\s*|(?:은|는)?\s+)|(?:^|[\s,/|(\[-])(?:암호|인증키|접속키|시크릿키?)(?:\([^)\r\n]{1,16}\))?\s*[:=]\s*|(?:^|[\s"'(\[{,;|/])[Pp]/?[Ww](?:\([^)\r\n]{1,16}\))?\s*[:=]\s*)["'(\[]?([^\s"',;|`·()\[\]{}]{4,})["')\]]?"#;
+const PAT_EXPLICIT_ID_ASSIGN: &str = r#"(?i)(?:^|[\s"'(\[{,;|/·\-•*])(?:아이디|계정명?|로그인\s*id|사용자\s*id|사용자명|사번|i/?d|(?:[A-Za-z0-9_]+_)?user(?:_?id|_?name|name)?|(?:[A-Za-z0-9_]+_)?login(?:_?id)?|(?:[A-Za-z0-9_]+_)?account(?:_?(?:id|name))?)(?:\([^)\r\n]{1,16}\))?["']?\s*[:=]\s*["']?([^\s"',;|`()\[\]{}]{2,64})["']?"#;
+const PAT_EXPLICIT_PW_ASSIGN: &str = r#"(?i)(?:^|[\s"'(\[{,;|/·\-•*])(?:비밀번호|패스워드|초기비번|관리자비번|접속비번|접속암호|비번|암호|p/?w|pwd|passwd|password|passphrase|pass|user_?pw)(?:\([^)\r\n]{1,16}\))?\s*[:=]\s*["']?([^\s"',;|`()\[\]{}]{3,64})["']?"#;
+const PAT_TABLE_ACCOUNT_HDR: &str = r"(?i)^(?:아이디|계정|계정명|사용자|사용자명|사용자id|로그인id|사번|id|user|userid|user_id|username|user_name|account|login|login_id)$";
+const PAT_TABLE_PASSWORD_HDR: &str = r"(?i)^(?:비밀번호|패스워드|비번|초기비번|접속암호|접속비번|현재비번|변경비번|암호|p/w|pw|password|passwd|pwd|pass|user_pw)$";
+const PAT_MEMO_IPV4: &str =
+    r"\b(?:25[0-5]|2[0-4]\d|1?\d?\d)(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}\b";
+const PAT_MEMO_ACCOUNT: &str = r"(?i)(?:^|[\s,/|])(?:root|admin|administrator|sa|sys|oracle|postgres|mysql|ubuntu|ec2-user|관리자|계정|어드민)(?:$|[\s:/|,=])";
+const PAT_MEMO_SERVICE_EN: &str = r"(?i)\b(?:erp|vpn|gw|jira|confluence|notion|slack|gitlab|github|jenkins|wiki|nas|rdp|ssh|ftp|sftp|wifi|wi-fi|was|aws|gcp|azure|portal|intranet|webmail|login)\b";
+const PAT_AUTH_BEARER: &str =
+    r#"(?i)\bauthorization["']?\s*[:=]\s*["']?bearer\s+([A-Za-z0-9._\-+/=]{16,})"#;
+const PAT_AUTH_BASIC: &str =
+    r#"(?i)\bauthorization["']?\s*[:=]\s*["']?basic\s+([A-Za-z0-9+/=]{12,})"#;
+const PAT_CLI_CURL_USER: &str = r#"(?i)\bcurl\b[^\r\n]{0,200}?(?:\s-u\s*|\s--user(?:=|\s+))["']?([^\s:'"$\{]{2,64}):([^\s'"$\{]{4,128})["']?"#;
+const PAT_CLI_PASS_FLAG: &str = r#"(?i)(?:\bsshpass\s+-p\s*|\bdocker\s+login\b[^\r\n]{0,160}?(?:\s-p\s*|\s--password(?:=|\s+))|\bmysql\b[^\r\n]{0,160}?(?:\s--password=|\s-p))["']?([^\s'"$\{-][^\s'"$\{]{3,127})["']?"#;
 
 pub(crate) fn compile_core_regexes() -> CoreRegexes {
     CoreRegexes {
-        aws_access_key: Regex::new(
-            r"\b((?:AKIA|ASIA|AGPA|AIDA|AROA|AIPA|ANPA|ANVA)[0-9A-Z]{16})\b",
-        )
-        .unwrap(),
-        aws_secret_key: Regex::new(
-            r#"(?i)(?:aws[_-]?secret[_-]?(?:access[_-]?)?key)["']?\s*[:=]\s*["']?([A-Za-z0-9/+=]{40})(?:["'\s,;]|$)"#,
-        )
-        .unwrap(),
-        github_classic: Regex::new(r"\b(gh[pousr]_[A-Za-z0-9]{36})\b").unwrap(),
-        discord_webhook: Regex::new(
-            r"(?i)discord(?:app)?\.com/api/webhooks/\d+/([A-Za-z0-9_\-]{50,})",
-        )
-        .unwrap(),
-        npm_auth_token: Regex::new(r"//[^\s]+/:_authToken=([A-Za-z0-9._\-]{16,})").unwrap(),
-        private_key_header: Regex::new(
-            r"(-----BEGIN (?:RSA |EC |OPENSSH |DSA |PGP |ENCRYPTED )?PRIVATE KEY-----)",
-        )
-        .unwrap(),
-        putty_header: Regex::new(r"(PuTTY-User-Key-File-[23]:)").unwrap(),
-        wireguard_private_key: Regex::new(
-            r"(?i)^\s*PrivateKey\s*=\s*([A-Za-z0-9+/]{42,43}=)\s*$",
-        )
-        .unwrap(),
-        azure_account_key: Regex::new(r"(?i)AccountKey=([A-Za-z0-9+/=]{40,})").unwrap(),
-        db_uri: Regex::new(
-            r#"(?i)\b(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|redis|rediss|amqps?|mssql|oracle|jdbc:[a-z0-9]+)://([^\s:/@'"]*):([^\s/@'"]{3,})@([^\s/'"]+)"#,
-        )
-        .unwrap(),
-        http_basic_auth_url: Regex::new(
-            r#"(?i)\bhttps?://([^\s:/@'"]+):([^\s/@'"]{6,})@(\[[0-9a-fA-F:]+\]|[A-Za-z0-9.\-]+)"#,
-        )
-        .unwrap(),
-        jwt_token: Regex::new(
-            r"\b(eyJ[A-Za-z0-9_\-]{10,}\.eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,})\b",
-        )
-        .unwrap(),
-        generic_en_assign: Regex::new(
-            r#"(?i)(?:^|[\s"'(\[{,;])((?:(?:[A-Za-z0-9.\-]*[_.\-])?(?:password|passwd|pwd|passphrase)|[A-Za-z0-9.\-]+[_.\-](?:pass|pw)|(?:[A-Za-z0-9.\-]*[_.\-])?(?:secret|secret_?key|client_?secret|app_?secret|jwt_?secret|session_?secret|auth_?secret|webhook_?secret|signing_?secret|cookie_?secret|api_?key|access_?key|private_?key|master_?key|encryption_?key|signing_?key|service_?role_?key|service_?key|auth_?key|(?:auth|oauth|access|refresh|api|bot|bearer|private|session|webhook|signing|vault|pat|npm|github|gitlab|slack|vercel|cloudflare|supabase|sentry)_?token|token)|pw|pass|(?-i:[a-z][A-Za-z0-9]{0,32}(?:Password|Passwd|Pwd|Pw|Passphrase|SecretKey|ClientSecret|ApiKey|AccessKey|PrivateKey|EncryptionKey|MasterKey|SigningKey|AuthKey|AuthToken|AccessToken|RefreshToken|ApiToken|PrivateToken|BotToken|BearerToken|Secret))))(?:\\?["'])?\s*[:=]\s*(?:\\?(["']))?([^\s"'#,;}\]]{6,})["']?"#,
-        )
-        .unwrap(),
-        generic_ko_assign: Regex::new(
-            r#"(?:(?:비밀번호|패스워드|초기비번|관리자비번|접속암호|접속비번|비번)(?:\([^)\r\n]{1,16}\))?(?:\s*[:=]\s*|(?:은|는)?\s+)|(?:^|[\s,/|(\[-])(?:암호|인증키|접속키|시크릿키?)(?:\([^)\r\n]{1,16}\))?\s*[:=]\s*|(?:^|[\s"'(\[{,;|/])[Pp]/?[Ww](?:\([^)\r\n]{1,16}\))?\s*[:=]\s*)["'(\[]?([^\s"',;|`·()\[\]{}]{4,})["')\]]?"#,
-        )
-        .unwrap(),
-        explicit_id_assign: Regex::new(
-            r#"(?i)(?:^|[\s"'(\[{,;|/·\-•*])(?:아이디|계정명?|로그인\s*id|사용자\s*id|사용자명|사번|i/?d|(?:[A-Za-z0-9_]+_)?user(?:_?id|_?name|name)?|(?:[A-Za-z0-9_]+_)?login(?:_?id)?|(?:[A-Za-z0-9_]+_)?account(?:_?(?:id|name))?)(?:\([^)\r\n]{1,16}\))?["']?\s*[:=]\s*["']?([^\s"',;|`()\[\]{}]{2,64})["']?"#,
-        )
-        .unwrap(),
-        explicit_pw_assign: Regex::new(
-            r#"(?i)(?:^|[\s"'(\[{,;|/·\-•*])(?:비밀번호|패스워드|초기비번|관리자비번|접속비번|접속암호|비번|암호|p/?w|pwd|passwd|password|passphrase|pass|user_?pw)(?:\([^)\r\n]{1,16}\))?\s*[:=]\s*["']?([^\s"',;|`()\[\]{}]{3,64})["']?"#,
-        )
-        .unwrap(),
-        xshell_pass: Regex::new(r"(?i)^Password=([^\r\n]{4,})").unwrap(),
-        filezilla_pass: Regex::new(
-            r#"(?i)<Pass(?:\s+encoding="[^"]*")?>([^<]{4,})</Pass>"#,
-        )
-        .unwrap(),
-        winscp_pass: Regex::new(r"(?i)^Password=([0-9A-Fa-f]{12,})").unwrap(),
-        table_account_hdr: Regex::new(
-            r"(?i)^(?:아이디|계정|계정명|사용자|사용자명|사용자id|로그인id|사번|id|user|userid|user_id|username|user_name|account|login|login_id)$",
-        )
-        .unwrap(),
-        table_password_hdr: Regex::new(
-            r"(?i)^(?:비밀번호|패스워드|비번|초기비번|접속암호|접속비번|현재비번|변경비번|암호|p/w|pw|password|passwd|pwd|pass|user_pw)$",
-        )
-        .unwrap(),
-        memo_ipv4: Regex::new(
-            r"\b(?:25[0-5]|2[0-4]\d|1?\d?\d)(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}\b",
-        )
-        .unwrap(),
-        memo_email: Regex::new(
-            r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}",
-        )
-        .unwrap(),
-        memo_account: Regex::new(
-            r"(?i)(?:^|[\s,/|])(?:root|admin|administrator|sa|sys|oracle|postgres|mysql|ubuntu|ec2-user|관리자|계정|어드민)(?:$|[\s:/|,=])",
-        )
-        .unwrap(),
-        memo_id_assign: Regex::new(r"(?i)\b(?:id|user(?:name)?|login)\s*[:=]").unwrap(),
-        memo_service_en: Regex::new(
-            r"(?i)\b(?:erp|vpn|gw|jira|confluence|notion|slack|gitlab|github|jenkins|wiki|nas|rdp|ssh|ftp|sftp|wifi|wi-fi|was|aws|gcp|azure|portal|intranet|webmail|login)\b",
-        )
-        .unwrap(),
+        aws_access_key: re(PAT_AWS_ACCESS_KEY),
+        aws_secret_key: re(PAT_AWS_SECRET_KEY),
+        github_classic: re(r"\b(gh[pousr]_[A-Za-z0-9]{36})\b"),
+        discord_webhook: re(PAT_DISCORD_WEBHOOK),
+        npm_auth_token: re(r"//[^\s]+/:_authToken=([A-Za-z0-9._\-]{16,})"),
+        private_key_header: re(PAT_PRIVATE_KEY_HEADER),
+        putty_header: re(r"(PuTTY-User-Key-File-[23]:)"),
+        wireguard_private_key: re(PAT_WIREGUARD_PRIVATE_KEY),
+        azure_account_key: re(r"(?i)AccountKey=([A-Za-z0-9+/=]{40,})"),
+        db_uri: re(PAT_DB_URI),
+        http_basic_auth_url: re(PAT_HTTP_BASIC_AUTH_URL),
+        jwt_token: re(PAT_JWT_TOKEN),
+        generic_en_assign: re(PAT_GENERIC_EN_ASSIGN),
+        generic_ko_assign: re(PAT_GENERIC_KO_ASSIGN),
+        explicit_id_assign: re(PAT_EXPLICIT_ID_ASSIGN),
+        explicit_pw_assign: re(PAT_EXPLICIT_PW_ASSIGN),
+        xshell_pass: re(r"(?i)^Password=([^\r\n]{4,})"),
+        filezilla_pass: re(r#"(?i)<Pass(?:\s+encoding="[^"]*")?>([^<]{4,})</Pass>"#),
+        winscp_pass: re(r"(?i)^Password=([0-9A-Fa-f]{12,})"),
+        table_account_hdr: re(PAT_TABLE_ACCOUNT_HDR),
+        table_password_hdr: re(PAT_TABLE_PASSWORD_HDR),
+        memo_ipv4: re(PAT_MEMO_IPV4),
+        memo_email: re(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}"),
+        memo_account: re(PAT_MEMO_ACCOUNT),
+        memo_id_assign: re(r"(?i)\b(?:id|user(?:name)?|login)\s*[:=]"),
+        memo_service_en: re(PAT_MEMO_SERVICE_EN),
         memo_service_ko: AhoCorasick::builder()
             .build(MEMO_KO_KEYWORDS)
             .expect("valid Korean workplace service keywords"),
-        uuid_re: Regex::new(
-            r"(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
-        )
-        .unwrap(),
-        semver_re: Regex::new(
-            r"(?i)^v?\d+\.\d+(?:\.\d+)?(?:-[0-9a-z.\-]+)?(?:\+[0-9a-z.\-]+)?$",
-        )
-        .unwrap(),
+        uuid_re: re(r"(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"),
+        semver_re: re(r"(?i)^v?\d+\.\d+(?:\.\d+)?(?:-[0-9a-z.\-]+)?(?:\+[0-9a-z.\-]+)?$"),
+        auth_bearer: re(PAT_AUTH_BEARER),
+        auth_basic: re(PAT_AUTH_BASIC),
+        cli_curl_user: re(PAT_CLI_CURL_USER),
+        cli_pass_flag: re(PAT_CLI_PASS_FLAG),
     }
 }
 

@@ -17,6 +17,7 @@ pub(crate) enum VendorGuard {
     SkipFirebaseWebConfig,
     RequireThreeAlnum,
     DemoteAnthropicOauth,
+    PrivateKey,
 }
 
 pub(crate) struct VendorRuleSpec {
@@ -39,10 +40,10 @@ pub(crate) const VENDOR_RULE_SPECS: &[VendorRuleSpec] = &[
     },
     VendorRuleSpec {
         rule_id: "secret.gitlab_pat",
-        rule_name: "GitLab Personal Access Token",
-        pattern: r"\b(glpat-[A-Za-z0-9_\-]{20,})\b",
+        rule_name: "GitLab Access / Runner / Deploy Token",
+        pattern: r"\b(gl(?:pat|oas|rt|dt|ptt)-[A-Za-z0-9_\-]{20,})\b",
         min_entropy: 2.8,
-        keywords: &["glpat-"],
+        keywords: &["glpat-", "gloas-", "glrt-", "gldt-", "glptt-"],
         guard: VendorGuard::None,
     },
     VendorRuleSpec {
@@ -143,10 +144,10 @@ pub(crate) const VENDOR_RULE_SPECS: &[VendorRuleSpec] = &[
     },
     VendorRuleSpec {
         rule_id: "secret.supabase_token",
-        rule_name: "Supabase Access Token",
-        pattern: r"\b(sbp_[a-f0-9]{40})\b",
+        rule_name: "Supabase Access / Secret Key",
+        pattern: r"\b(sbp_[a-f0-9]{40}|sb_secret_[A-Za-z0-9_\-]{24,})\b",
         min_entropy: 2.8,
-        keywords: &["sbp_"],
+        keywords: &["sbp_", "sb_secret_"],
         guard: VendorGuard::None,
     },
     VendorRuleSpec {
@@ -168,9 +169,9 @@ pub(crate) const VENDOR_RULE_SPECS: &[VendorRuleSpec] = &[
     VendorRuleSpec {
         rule_id: "secret.vault_token",
         rule_name: "HashiCorp Vault Token",
-        pattern: r"\b(hvs\.[A-Za-z0-9_\-]{24,})\b",
+        pattern: r"\b(hv[sbr]\.[A-Za-z0-9_\-]{24,})\b",
         min_entropy: 2.8,
-        keywords: &["hvs."],
+        keywords: &["hvs.", "hvb.", "hvr."],
         guard: VendorGuard::None,
     },
     VendorRuleSpec {
@@ -221,9 +222,105 @@ pub(crate) const VENDOR_RULE_SPECS: &[VendorRuleSpec] = &[
         keywords: &["xai-"],
         guard: VendorGuard::None,
     },
+    VendorRuleSpec {
+        rule_id: "secret.openrouter_key",
+        rule_name: "OpenRouter API Key",
+        pattern: r"\b(sk-or-v1-[a-f0-9]{64})\b",
+        min_entropy: 3.0,
+        keywords: &["sk-or-v1-"],
+        guard: VendorGuard::None,
+    },
+    VendorRuleSpec {
+        rule_id: "secret.terraform_cloud_token",
+        rule_name: "Terraform Cloud / HCP Token",
+        pattern: r"\b([A-Za-z0-9]{14}\.atlasv1\.[A-Za-z0-9\-_]{60,75})\b",
+        min_entropy: 3.5,
+        keywords: &[".atlasv1."],
+        guard: VendorGuard::None,
+    },
+    VendorRuleSpec {
+        rule_id: "secret.tailscale_key",
+        rule_name: "Tailscale Auth / API Key",
+        pattern: r"\b(tskey-(?:auth|api|client)-[A-Za-z0-9]+-[A-Za-z0-9]{20,})\b",
+        min_entropy: 3.0,
+        keywords: &["tskey-"],
+        guard: VendorGuard::None,
+    },
+    VendorRuleSpec {
+        rule_id: "secret.onepassword_sa",
+        rule_name: "1Password Service Account Token",
+        pattern: r"\b(ops_eyJ[A-Za-z0-9_\-+/.]{80,}={0,2})",
+        min_entropy: 3.5,
+        keywords: &["ops_eyj"],
+        guard: VendorGuard::None,
+    },
+    VendorRuleSpec {
+        rule_id: "secret.atlassian_token",
+        rule_name: "Atlassian / Jira / Confluence API Token",
+        pattern: r"\b(ATATT3xFfGF0[A-Za-z0-9_\-]{40,}={0,2})",
+        min_entropy: 3.5,
+        keywords: &["atatt3xffgf0"],
+        guard: VendorGuard::None,
+    },
+    VendorRuleSpec {
+        rule_id: "secret.digitalocean_token",
+        rule_name: "DigitalOcean Personal / OAuth Token",
+        pattern: r"\b(do[po]_v1_[a-f0-9]{64})\b",
+        min_entropy: 3.0,
+        keywords: &["dop_v1_", "doo_v1_"],
+        guard: VendorGuard::None,
+    },
+    VendorRuleSpec {
+        rule_id: "secret.sentry_org_token",
+        rule_name: "Sentry Organization Auth Token",
+        pattern: r"\b(sntrys_eyJ[A-Za-z0-9_\-+/.]{40,}={0,2})",
+        min_entropy: 3.5,
+        keywords: &["sntrys_eyj"],
+        guard: VendorGuard::None,
+    },
+    VendorRuleSpec {
+        rule_id: "secret.shopify_token",
+        rule_name: "Shopify Admin / Access Token",
+        pattern: r"\b(shp(?:at|ca|pa|ss)_[a-fA-F0-9]{32})\b",
+        min_entropy: 2.8,
+        keywords: &["shpat_", "shpca_", "shppa_", "shpss_"],
+        guard: VendorGuard::None,
+    },
+    VendorRuleSpec {
+        rule_id: "secret.figma_pat",
+        rule_name: "Figma Personal Access Token",
+        pattern: r"\b(figd_[A-Za-z0-9_\-]{40,})\b",
+        min_entropy: 3.2,
+        keywords: &["figd_"],
+        guard: VendorGuard::None,
+    },
+    VendorRuleSpec {
+        rule_id: "secret.langsmith_key",
+        rule_name: "LangSmith API Key",
+        pattern: r"\b(lsv2_(?:pt|sk)_[a-f0-9]{32}_[a-f0-9]{10})\b",
+        min_entropy: 2.8,
+        keywords: &["lsv2_"],
+        guard: VendorGuard::None,
+    },
+    VendorRuleSpec {
+        rule_id: "secret.tavily_key",
+        rule_name: "Tavily API Key",
+        pattern: r"\b(tvly-(?:dev-|prod-)?[A-Za-z0-9_\-]{28,})\b",
+        min_entropy: 3.0,
+        keywords: &["tvly-"],
+        guard: VendorGuard::None,
+    },
+    VendorRuleSpec {
+        rule_id: "secret.age_secret_key",
+        rule_name: "age 암호화 개인키 (AGE-SECRET-KEY)",
+        pattern: r"\b(AGE-SECRET-KEY-1[QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L]{58})\b",
+        min_entropy: 3.0,
+        keywords: &["age-secret-key-1"],
+        guard: VendorGuard::PrivateKey,
+    },
 ];
 
-const _: () = assert!(VENDOR_RULE_SPECS.len() <= 24);
+const _: () = assert!(VENDOR_RULE_SPECS.len() <= 40);
 
 #[derive(Clone)]
 pub(crate) struct CompiledVendorRule {
@@ -326,9 +423,14 @@ fn build_vendor_hit(
             paired_id: None,
         };
     }
+    let category = if spec.guard == VendorGuard::PrivateKey {
+        FindingCategory::PrivateKeyCert
+    } else {
+        base_cat
+    };
     LineHit {
         severity: Severity::Critical,
-        category: base_cat,
+        category,
         rule_id: spec.rule_id.to_string(),
         rule_name: spec.rule_name.to_string(),
         location_kind: "텍스트",

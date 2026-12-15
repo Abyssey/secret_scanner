@@ -495,10 +495,12 @@ pub fn should_skip_dir(path: &Path) -> bool {
     });
 
     if is_cache_dir {
-        let is_note_cache = path_bytes_contains_ci(path, b"onenote")
+        let is_note_or_cloud_cache = path_bytes_contains_ci(path, b"onenote")
             || path_bytes_contains_ci(path, b"stickynotes")
-            || path_bytes_contains_ci(path, b"sticky notes");
-        return !is_note_cache;
+            || path_bytes_contains_ci(path, b"sticky notes")
+            || (path_bytes_contains_ci(path, b".aws")
+                && (path_bytes_contains_ci(path, b"sso") || path_bytes_contains_ci(path, b"cli")));
+        return !is_note_or_cloud_cache;
     }
     if name_has_skip || is_home_junction {
         return true;

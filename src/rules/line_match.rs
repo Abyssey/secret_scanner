@@ -8,6 +8,7 @@ use crate::filters::{
 use crate::model::{FindingCategory, RawFinding, Severity};
 use crate::security::mask_context_line_with_spans;
 
+use super::auth_headers::match_auth_headers_and_cli;
 use super::filename::is_source_code_ext;
 use super::generic_assign::{match_generic_en, match_generic_ko};
 use super::jwt::{JwtValidity, classify_jwt};
@@ -18,9 +19,9 @@ use super::validators::{
 };
 use super::vendor::{VendorMatchCtx, is_valid_github_token_crc32, match_vendor_rules};
 use super::{
-    AI_CLI_SESSION_REMEDIATION, AI_CLI_SESSION_RULE_ID, AI_CLI_SESSION_RULE_NAME, B_AWS_ACCESS,
-    B_AWS_SECRET, B_AZURE_KEY, B_DISCORD, B_EN, B_FILEZILLA, B_GITHUB_CLASSIC, B_JWT, B_KO,
-    B_NPM_AUTH, B_PACK, B_PRIVATE_KEY, B_REMOTE_PASS, B_STRUCT_ANY, B_URI, B_VENDOR_ANY,
+    AI_CLI_SESSION_REMEDIATION, AI_CLI_SESSION_RULE_ID, AI_CLI_SESSION_RULE_NAME, B_AUTH_HEADER,
+    B_AWS_ACCESS, B_AWS_SECRET, B_AZURE_KEY, B_DISCORD, B_EN, B_FILEZILLA, B_GITHUB_CLASSIC, B_JWT,
+    B_KO, B_NPM_AUTH, B_PACK, B_PRIVATE_KEY, B_REMOTE_PASS, B_STRUCT_ANY, B_URI, B_VENDOR_ANY,
     B_WIREGUARD, LineHit, RuleEngine, ScanLineFlags,
 };
 
@@ -104,7 +105,7 @@ pub(crate) fn match_high_confidence_line<'t>(
         match_vendor_rules(&engine.vendor_rules, &vctx, &mut hits);
     }
     if (ctx.mask & B_STRUCT_ANY) != 0 {
-        match_structural_rules(engine, ctx, base_cat, &mut hits);
+        match_structural_rules(engine, ctx, ast_cache, base_cat, &mut hits);
     }
     if (ctx.mask & B_PACK) != 0 && !engine.pack.rules.is_empty() {
         match_pack_rules(engine, ctx, ast_cache, &mut hits);
@@ -234,6 +235,7 @@ fn match_github_and_npm(
 fn match_structural_rules(
     engine: &RuleEngine,
     ctx: &LineMatchCtx<'_, '_>,
+    ast_cache: &mut Option<Option<AstContextMap>>,
     base_cat: FindingCategory,
     hits: &mut Vec<LineHit>,
 ) {
@@ -244,6 +246,9 @@ fn match_structural_rules(
     }
     if (ctx.mask & B_JWT) != 0 {
         match_jwt_hits(engine, ctx, base_cat, hits);
+    }
+    if (ctx.mask & B_AUTH_HEADER) != 0 {
+        match_auth_headers_and_cli(engine, ctx, ast_cache, base_cat, hits);
     }
 }
 

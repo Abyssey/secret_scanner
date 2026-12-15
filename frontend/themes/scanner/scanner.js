@@ -441,7 +441,7 @@ export const scannerTheme = {
         "willChange": "transform",
         "animationName": "scanner-ping-pong",
         "animationDirection": "alternate",
-        "animationDuration": "0.44s",
+        "animationDuration": "0.28s",
         "animationTimingFunction": "linear",
         "animationIterationCount": "infinite"
       }
@@ -649,7 +649,7 @@ export const scannerTheme = {
                 "willChange": "transform",
                 "animationName": "scanner-ping-pong",
                 "animationDirection": "alternate",
-                "animationDuration": "1.05s",
+                "animationDuration": "0.78s",
                 "animationTimingFunction": "linear",
                 "animationIterationCount": "infinite"
               }

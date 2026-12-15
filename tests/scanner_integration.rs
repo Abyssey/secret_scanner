@@ -4008,8 +4008,7 @@ fn local_web_server_responds_without_accept_polling_stall() {
     // Wait briefly so the accept thread has entered wait_for_accept_ready()
     std::thread::sleep(Duration::from_millis(60));
 
-    let started = std::time::Instant::now();
-    for _ in 0..5 {
+    let send_status = || {
         let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("connect loopback");
         let req = format!(
             "GET /api/scan/status HTTP/1.1\r\n\
@@ -4021,12 +4020,353 @@ fn local_web_server_responds_without_accept_polling_stall() {
         let mut resp = String::new();
         stream.read_to_string(&mut resp).unwrap();
         assert!(resp.starts_with("HTTP/1.1 200 OK"));
+    };
+
+    // Warm up socket accept path, wait for accept thread re-entry, then time 8 sequential calls.
+    send_status();
+    std::thread::sleep(Duration::from_millis(60));
+
+    let started = std::time::Instant::now();
+    for _ in 0..8 {
+        send_status();
     }
     let elapsed = started.elapsed();
-    // Previously 5 sequential requests guaranteed >= 125ms due to 25ms accept polling sleeps.
+    // Previously 8 sequential requests guaranteed >= 200ms due to 25ms accept polling sleeps.
     assert!(
-        elapsed < Duration::from_millis(90),
-        "5 loopback status requests took {elapsed:?} (accept polling stall detected)"
+        elapsed < Duration::from_millis(140),
+        "8 loopback status requests took {elapsed:?} (accept polling stall detected)"
     );
     server.stop();
+}
+
+#[test]
+fn detects_late_2026_attacker_targets_mcp_sso_docker_cli_and_vendor_tokens() {
+    use secret_scanner::targets::should_skip_dir;
+
+    let dir = TempDir::new("late2026");
+
+    // 1) All 12 new + 3 expanded late-2026 vendor rules + negative placeholders.
+    // Split prefix and payload at runtime so static push-protection scanners do not reject test fixtures.
+    let tok = |k: &str, p1: &str, p2: &str, body: &str| format!("{k}={p1}{p2}{body}");
+    let vendor_txt = [
+        tok(
+            "openrouter",
+            "sk-or-",
+            "v1-",
+            "a8f3c91d2e7b405a6c8e910f3b2d5e7a9c1f408b2d6e7a3c9f10b4e8d2a7c5f1",
+        ),
+        tok(
+            "tfc",
+            "mK9pQ2xV7nR4wL.",
+            "atlasv1.",
+            "zX8cV7bN6mK5jH4gF3dS2aQ9wE8rT7yU6iO5pA4sD3fG2hJ1kL9zX8cV7bN6mQ",
+        ),
+        tok("vault_batch", "hv", "b.", "AAAAAQJ9xK4mN7pQ2rT8vW5zB3cF6hJ"),
+        tok("vault_rec", "hv", "r.", "K9mP4xQ7wL2nR8vT5yB3cF6hJ1dG9sA4"),
+        tok("gitlab_oauth", "gl", "oas-", "x9K4mQ7pW2nR8vT5yB3cF6hJ"),
+        tok("gitlab_runner", "gl", "rt-", "m8N3pV6wL9kQ2xT5yC4fH7jB"),
+        tok(
+            "tailscale",
+            "tskey-",
+            "auth-",
+            "k9M4pQ7xW2nR-v8T5yB3cF6hJ1dG9sA4qL2mP",
+        ),
+        tok(
+            "op_sa",
+            "ops_",
+            "eyJ0eXAiOiJKV1QiLCJhbGciOiJFZERTQSJ9",
+            "eyJpc3MiOiIxcGFzc3dvcmQuY29tIiwic3ViIjoiOWs0bXA3cXcybnI4dlQ1eUIzY2Y2aEoxZEc5c0E0cUwybVAifQ==",
+        ),
+        tok(
+            "jira",
+            "ATATT",
+            "3xFfGF0",
+            "k9mP4xQ7wL2nR8vT5yB3cF6hJ1dG9sA4qL2mP7wN5vR9xC3bH8jK=",
+        ),
+        tok(
+            "postman",
+            "PM",
+            "AK-",
+            "675f8a9c1b2e3d4f50617283-9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e",
+        ),
+        tok("doppler", "dp.", "st.prd.", "k9mP4xQ7wL2nR8vT5yB3cF6hJ1dG9sA4qL2m"),
+        tok("supa", "sb_", "secret_", "k9mP4xQ7wL2nR8vT5yB3cF6hJ1dG"),
+        tok("shopify", "shp", "at_", "9f8e7d6c5b4a39281726354a5b6c7d8e"),
+        tok("figma", "fig", "d_", "k9mP4xQ7wL2nR8vT5yB3cF6hJ1dG9sA4qL2mP7wN5"),
+        tok(
+            "langsmith",
+            "lsv2_",
+            "pt_",
+            "9f8e7d6c5b4a39281726354a5b6c7d8e_9f8e7d6c5b",
+        ),
+        tok("tavily", "tv", "ly-", "k9mP4xQ7wL2nR8vT5yB3cF6hJ1dG9sA4q"),
+        tok(
+            "do",
+            "dop_",
+            "v1_",
+            "a8f3c91d2e7b405a6c8e910f3b2d5e7a9c1f408b2d6e7a3c9f10b4e8d2a7c5f1",
+        ),
+        tok(
+            "sentry",
+            "snt",
+            "rys_",
+            "eyJpYXQiOjE3MzQyMDAwMDB9eyJpc3MiOiJzZW50cnkuaW8iLCJvcmciOiJjb3JwIn0_k9mP4xQ7wL2nR8vT5yB3cF6hJ1dG9sA4",
+        ),
+        tok(
+            "age_key",
+            "AGE-SECRET-",
+            "KEY-1",
+            "QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7LQPZRY9X8GF2TVDW0S3JN54KHCE",
+        ),
+    ]
+    .join("\n");
+    fs::write(dir.path.join("vendor_tokens.txt"), vendor_txt).unwrap();
+    let vendor_safe = format!(
+        "{}\n{}\n",
+        tok(
+            "openrouter",
+            "sk-or-",
+            "v1-",
+            "0000000000000000000000000000000000000000000000000000000000000000",
+        ),
+        tok(
+            "tailscale",
+            "tskey-",
+            "auth-",
+            "example1234-placeholderabcdef000000000",
+        ),
+    );
+    fs::write(dir.path.join("vendor_safe.txt"), vendor_safe).unwrap();
+
+    // 2) MCP configs (Bearer, Basic, kebab-case headers + non-secret negative check)
+    let mcp_json = r#"{
+  "mcpServers": {
+    "internal-api": {
+      "url": "https://mcp.corp.internal/sse",
+      "headers": {
+        "Authorization": "Bearer mQp8#kV2xZ9rW4nL7cT5bY3fH",
+        "X-API-Key": "Kx9mP4qW7vN2rT8yB5cF6hJ3dG1s",
+        "x-auth-token": "Zm8wK3qL9nR5vT2yB7cF4hJ1dG6s"
+      }
+    },
+    "basic-svc": {
+      "headers": {
+        "Authorization": "Basic YWRtaW46UzNydiFjZSMyMDI2"
+      }
+    }
+  }
+}"#;
+    fs::write(dir.path.join("mcp.json"), mcp_json).unwrap();
+    fs::write(
+        dir.path.join("mcp_safe.json"),
+        r#"{"mcpServers":{"docs":{"headers":{"Authorization":"Requires admin role","X-API-Key":"${MY_API_KEY}"}}}}"#,
+    )
+    .unwrap();
+
+    // 3) Docker config.json (real base64 auth vs credsStore-only negative)
+    let docker_dir = dir.path.join(".docker");
+    fs::create_dir_all(&docker_dir).unwrap();
+    fs::write(
+        docker_dir.join("config.json"),
+        r#"{"auths":{"https://registry.corp.internal/v2/":{"auth":"ZGVwbG95OkRja3IjOTE4MiFacDR3"}}}"#,
+    )
+    .unwrap();
+    let docker_safe_dir = dir.path.join("docker_safe").join(".docker");
+    fs::create_dir_all(&docker_safe_dir).unwrap();
+    fs::write(
+        docker_safe_dir.join("config.json"),
+        r#"{"credsStore":"desktop","auths":{"https://index.docker.io/v1/":{}}}"#,
+    )
+    .unwrap();
+
+    // 4) AWS SSO cache must NOT be pruned by should_skip_dir
+    let aws_sso_cache = dir.path.join(".aws").join("sso").join("cache");
+    fs::create_dir_all(&aws_sso_cache).unwrap();
+    assert!(!should_skip_dir(&dir.path.join(".aws").join("sso")));
+    assert!(!should_skip_dir(&aws_sso_cache));
+    fs::write(
+        aws_sso_cache.join("token.json"),
+        r#"{"startUrl":"https://sso.corp.internal/start","accessToken":"mQp8kV2xZ9rW4nL7cT5bY3fH1dG9sA4qL6wN8vR","expiresAt":"2026-12-31T00:00:00Z"}"#,
+    )
+    .unwrap();
+
+    // 5) Terraform state plaintext password
+    fs::write(
+        dir.path.join("terraform.tfstate"),
+        r#"{"version":4,"resources":[{"instances":[{"attributes":{"master_password":"TfDbPass#9182!Zp4w","engine":"postgres"}}]}]}"#,
+    )
+    .unwrap();
+
+    // 6) Shell histories (bash + fish positive vs zsh safe commands)
+    let bash_hist = "\
+curl -H \"Authorization: Bearer qL9mP4xQ7wN2rT8vB5yC3fH6jK\" https://api.corp.internal/v1/users\n\
+curl -u deploy_ops:Crl#9182!Zp4w https://api.corp.internal/v1/deploy\n\
+sshpass -p SshP#8492!Kx7m ssh ops@10.0.0.12\n\
+docker login -u robot -p DckLg#7291!Vm8n registry.corp.internal\n\
+mysql -h db.corp.internal -u app -pSqlP#6374!Rn9w prod_db\n";
+    fs::write(dir.path.join(".bash_history"), bash_hist).unwrap();
+    fs::write(
+        dir.path.join("fish_history"),
+        "- cmd: sshpass -p FshP#8492!Kx7m ssh ops@10.0.0.12\n  when: 1734200000\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.path.join(".zsh_history"),
+        "mysql -h localhost -u root -p prod_db\n\
+         mysql --protocol=tcp -u root\n\
+         curl -u user:pass http://localhost:8080/health\n\
+         docker login registry.corp.internal\n",
+    )
+    .unwrap();
+
+    let engine = ScannerEngine::new();
+    let snap = engine.run_blocking_scan(ScanRequest {
+        preset: ScanPreset::CustomPaths,
+        custom_paths: vec![dir.path.to_string_lossy().to_string()],
+        include_encrypted: true,
+        custom_keywords: vec![],
+        include_test_files: false,
+        include_wide_memo: false,
+    });
+
+    let for_file = |name: &str| -> Vec<_> {
+        snap.findings
+            .iter()
+            .filter(|f| f.file_name == name)
+            .collect()
+    };
+
+    let vendor_hits = for_file("vendor_tokens.txt");
+    for expected_rule in [
+        "secret.openrouter_key",
+        "secret.terraform_cloud_token",
+        "secret.vault_token",
+        "secret.gitlab_pat",
+        "secret.tailscale_key",
+        "secret.onepassword_sa",
+        "secret.atlassian_token",
+        "pack.postman_api_key",
+        "pack.doppler_token",
+        "secret.digitalocean_token",
+        "secret.sentry_org_token",
+        "secret.supabase_token",
+        "secret.shopify_token",
+        "secret.figma_pat",
+        "secret.langsmith_key",
+        "secret.tavily_key",
+        "secret.age_secret_key",
+    ] {
+        assert!(
+            vendor_hits.iter().any(|f| f.rule_id == expected_rule),
+            "missing vendor rule {expected_rule} in {vendor_hits:#?}"
+        );
+    }
+    assert!(
+        vendor_hits
+            .iter()
+            .any(|f| f.rule_id == "secret.age_secret_key"
+                && f.category == FindingCategory::PrivateKeyCert)
+    );
+    assert!(
+        for_file("vendor_safe.txt").is_empty(),
+        "placeholder vendor tokens must not trigger: {:?}",
+        for_file("vendor_safe.txt")
+    );
+
+    let mcp_hits = for_file("mcp.json");
+    assert!(
+        mcp_hits.iter().any(|f| {
+            f.rule_id == "secret.http_bearer_token"
+                || (f.rule_id == "secret.structured_config"
+                    && f.masked_match.contains("Authorization = Bearer"))
+        }),
+        "expected bearer in mcp.json: {mcp_hits:#?}"
+    );
+    assert!(
+        mcp_hits
+            .iter()
+            .any(|f| f.rule_id == "secret.http_basic_auth_header"
+                && f.paired_id.as_deref() == Some("admin")),
+        "expected basic auth in mcp.json: {mcp_hits:#?}"
+    );
+    assert_eq!(
+        mcp_hits
+            .iter()
+            .filter(|f| {
+                matches!(
+                    f.rule_id.as_str(),
+                    "secret.structured_config" | "secret.generic_en_password"
+                ) && (f.masked_match.contains("X-API-Key")
+                    || f.masked_match.contains("x-auth-token"))
+            })
+            .count(),
+        2,
+        "expected kebab-case X-API-Key & x-auth-token in mcp.json: {mcp_hits:#?}"
+    );
+    assert!(
+        for_file("mcp_safe.json").is_empty(),
+        "safe mcp_safe.json should have 0 findings: {:?}",
+        for_file("mcp_safe.json")
+    );
+
+    let docker_hits: Vec<_> = snap
+        .findings
+        .iter()
+        .filter(|f| f.file_name == "config.json" && !f.path.contains("docker_safe"))
+        .collect();
+    assert!(
+        docker_hits
+            .iter()
+            .any(|f| f.rule_id == "secret.container_registry_auth"
+                && f.paired_id.as_deref() == Some("deploy")),
+        "expected docker base64 auth with paired_id=deploy: {docker_hits:#?}"
+    );
+    assert!(
+        !snap.findings.iter().any(|f| f.path.contains("docker_safe")),
+        "credsStore-only docker config must have 0 findings"
+    );
+
+    assert!(
+        !for_file("token.json").is_empty(),
+        "expected AWS SSO cache token.json finding (must not be pruned)"
+    );
+    assert!(
+        for_file("terraform.tfstate").iter().any(|f| {
+            matches!(
+                f.rule_id.as_str(),
+                "secret.structured_config" | "secret.generic_en_password"
+            ) && f.masked_match.contains("TfDb****Zp4w")
+        }),
+        "expected terraform.tfstate master_password finding: {:?}",
+        for_file("terraform.tfstate")
+    );
+
+    let bash_hits = for_file(".bash_history");
+    assert!(
+        bash_hits
+            .iter()
+            .any(|f| f.rule_id == "secret.http_bearer_token")
+            && bash_hits
+                .iter()
+                .any(|f| f.rule_id == "secret.cli_credential_flag"
+                    && f.paired_id.as_deref() == Some("deploy_ops"))
+            && bash_hits
+                .iter()
+                .filter(|f| f.rule_id == "secret.cli_credential_flag")
+                .count()
+                >= 4,
+        "expected curl Bearer, curl -u, sshpass -p, docker login -p, mysql -p in .bash_history: {bash_hits:#?}"
+    );
+    assert!(
+        for_file("fish_history")
+            .iter()
+            .any(|f| f.category == FindingCategory::ShellHistory
+                && f.rule_id == "secret.cli_credential_flag"),
+        "expected fish_history ShellHistory finding"
+    );
+    assert!(
+        for_file(".zsh_history").is_empty(),
+        "safe .zsh_history commands must have 0 findings: {:?}",
+        for_file(".zsh_history")
+    );
 }

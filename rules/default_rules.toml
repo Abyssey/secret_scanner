@@ -6,8 +6,8 @@ id = "pack.doppler_token"
 name = "Doppler Service / Personal Token"
 category = "secret_pattern"
 severity = "critical"
-keywords = ["dp.st.", "dp.pt.", "dp.sa."]
-regex = '\b(dp\.(?:st|pt|sa)\.[A-Za-z0-9_.\-]{30,})\b'
+keywords = ["dp.st.", "dp.pt.", "dp.ct.", "dp.sa."]
+regex = '\b(dp\.(?:st|pt|ct|sa)\.[A-Za-z0-9_.\-]{30,})\b'
 group = 1
 remediation = "Doppler 대시보드에서 해당 서비스/개인 토큰을 즉시 폐기(Revoke)하고 재발급하세요."
 

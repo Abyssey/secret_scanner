@@ -308,4 +308,5 @@ pub(crate) fn is_ai_cli_auth_file(path: &Path) -> bool {
         || norm.ends_with("/.claude/credentials.json")
         || norm.ends_with("/.claude.json")
         || norm.ends_with("/.claude/settings.json")
+        || norm.ends_with("/opencode/auth.json")
 }

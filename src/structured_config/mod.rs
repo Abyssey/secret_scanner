@@ -44,6 +44,7 @@ pub fn is_structured_config_ext(ext: &str) -> bool {
     matches!(
         ext,
         "json"
+            | "tfstate"
             | "xml"
             | "config"
             | "resx"
@@ -85,10 +86,18 @@ fn has_structured_secret_stem(ext: &str, text: &str) -> bool {
                 "secret",
                 "apikey",
                 "api_key",
+                "api-key",
                 "accesskey",
                 "access_key",
+                "access-key",
                 "privatekey",
                 "private_key",
+                "private-key",
+                "secret-key",
+                "auth-key",
+                "client-secret",
+                "authorization",
+                "auths",
                 "masterkey",
                 "master_key",
                 "encryptionkey",
@@ -118,7 +127,7 @@ fn has_structured_secret_stem(ext: &str, text: &str) -> bool {
         return true;
     }
     match ext {
-        "json" | "toml" | "yml" | "yaml" => memmem::find(bytes, b"\\u").is_some(),
+        "json" | "tfstate" | "toml" | "yml" | "yaml" => memmem::find(bytes, b"\\u").is_some(),
         "xml" | "config" | "resx" | "csproj" => memmem::find(bytes, b"&#").is_some(),
         _ => false,
     }
@@ -142,7 +151,7 @@ where
 
     let mut line_index: Option<LineIndex<'_>> = None;
     let mut entries = match ext {
-        "json" => parse_json(text, &keep_key, &mut line_index),
+        "json" | "tfstate" => parse_json(text, &keep_key, &mut line_index),
         "toml" => parse_toml(text, &keep_key, &mut line_index),
         "xml" | "config" | "resx" | "csproj" => parse_xml(text, &keep_key, &mut line_index),
         "yml" | "yaml" => parse_yaml(text, &keep_key),

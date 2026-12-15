@@ -30,14 +30,22 @@ const EXACT_CRED_FILES: &[&str] = &[
     "secrets.yaml",
     "secrets.json",
     "kubeconfig",
+    ".terraformrc",
+    "terraform.tfstate",
+    "terraform.tfstate.backup",
+    "msal_token_cache.json",
+    "accesstokens.json",
 ];
 
 const PATH_CRED_CANDIDATES: &[&str] = &[
     "credentials",
     "credentials.toml",
     "config",
+    "config.yml",
+    "config.json",
     "hosts.yml",
     "auth.json",
+    "auth.toml",
     ".credentials.json",
     "credentials.json",
 ];
@@ -47,6 +55,11 @@ const PATH_CRED_SUFFIXES: &[&str] = &[
     "/.kube/config",
     "/gh/hosts.yml",
     "/github cli/hosts.yml",
+    "/glab-cli/config.yml",
+    "/pypoetry/auth.toml",
+    "/containers/auth.json",
+    "/helm/registry/config.json",
+    "/opencode/auth.json",
     "/.cargo/credentials",
     "/.cargo/credentials.toml",
     "/.composer/auth.json",
@@ -174,6 +187,7 @@ fn check_credential_config_filename(path: &Path, name: &str, lower: &str) -> Opt
     }
     if norm_path.ends_with("/.claude/.credentials.json")
         || norm_path.ends_with("/.claude/credentials.json")
+        || norm_path.ends_with("/opencode/auth.json")
     {
         return Some(RawFinding {
             severity: Severity::High,

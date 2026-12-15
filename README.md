@@ -1,5 +1,7 @@
 # Secret Scanner (`secret-scanner` `v2.6.0`)
 
+<img width="2160" height="2700" alt="image" src="https://github.com/user-attachments/assets/44a1c069-4c2a-4dbb-a358-36be251b6cc6" />
+
 PC에 남아 있는 비밀번호 메모, `.env` 설정, 암호화 파일을 빠르게 찾아내는 오프라인·읽기 전용 로컬 비밀번호 점검 도구입니다. 긴급 보안 공지(계정 비밀번호·인증키 재발급 및 패스워드 파일 삭제) 대응용으로 Rust로 작성했습니다.
 
 - **외부 통신 0%**: `connect` / `HTTP` / `TLS` / `DNS` 코드 자체를 포함하지 않아 비행기 모드나 랜선을 뽑은 상태에서도 똑같이 작동합니다.

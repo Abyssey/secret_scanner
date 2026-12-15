@@ -22,7 +22,7 @@
 | :--- | :--- | :--- | :--- |
 | **네트워크 엔진** | 발견된 비밀번호·`.env`를 외부 서버로 몰래 전송하지 않나? | HTTP 클라이언트(`reqwest` 등)·TLS(`openssl`/`rustls`) 미사용. 표준 라이브러리 `127.0.0.1` 루프백 리스너만 사용 | Windows `.exe`(`WS2_32.dll`) 및 Linux ELF 심볼 검사 결과 **`connect` / `sendto` / `getaddrinfo`(DNS 조회) 심볼 0건** |
 | **파일 시스템** | 내 업무 파일이나 시스템 파일을 멋대로 지우거나 변조하지 않나? | 파일 쓰기·삭제 API를 소스코드 전체에서 배제하고 **`파일 열기`**(`.env`·스크립트는 실행 없이 `notepad.exe`/텍스트 편집기, 문서는 기본 뷰어) 및 **`폴더 열기`**(Windows Win32 Shell COM `SHOpenFolderAndSelectItems` / WSL `explorer /select`)만 호출 | 바이너리 내 **`DeleteFile` / `RemoveDirectory` / `unlink` 심볼 0건** + `src/` 정적 감사 테스트 강제 |
-| **메모리·리포트** | 스캔 결과 자체가 해커의 '비밀번호 보물지도' 파일로 남지 않나? | 디스크에 로그·리포트 파일 생성 0건. 파일 원문·TLS·HTTP 요청 본문·세션 토큰·중복 탐지용 256-bit 임시 솔트 버퍼를 `zeroize::Zeroizing`으로 즉시 소거하고 화면·API에는 마스킹만 전달(`reuse_group`은 불투명 `dup-N` 라벨만 유지, 솔트 해시·원문 미보관, `점검 요약 복사`도 파일 경로·파일명·계정 정보 0건) | DOM 전수 검사 **원문 시크릿 노출 0글자**, `ephemeral_salt` 스캔 직후 0 소거 단위/통합 검증, `Cache-Control: no-store`, 스캔당 `10,000`건 상한 |
+| **메모리·리포트** | 스캔 결과 자체가 해커의 '비밀번호 보물지도' 파일로 남지 않나? | 디스크에 로그·리포트 파일 생성 0건. 파일 원문·TLS·HTTP 요청 본문·세션 토큰·빈도 계산용 256-bit 임시 솔트 버퍼를 `zeroize::Zeroizing`으로 즉시 소거하고 화면·API에는 마스킹만 전달(`reuse_group`은 CLI/JSON용 불투명 `dup-N` 라벨만 유지, 솔트 해시·원문 미보관) | DOM 전수 검사 **원문 시크릿 노출 0글자**, `ephemeral_salt` 스캔 직후 0 소거 단위/통합 검증, `Cache-Control: no-store`, 스캔당 `10,000`건 상한 |
 | **로컬 웹 UI** | 로컬 화면이 열릴 때 외부 악성 사이트(CSRF/DNS Rebinding/Slowloris)나 폰트 CDN 요청·시각 결함이 발생하지 않나? | 256-bit `Zeroizing` 일회용 토큰 → `HttpOnly; SameSite=Strict` 쿠키, `Host`·`Origin`·`X-LSA-Client` 3중 검증, 동시 연결 `32`개 상한(`503`), 요청 제한시간 `10초`(`408`), 외부 차단 `CSP`, 빌드타임 gzip UI + 세션 쿠키 인증 오프라인 `Pretendard` 서브셋 `.woff2` 내장, Apple HIG WCAG `4.5:1+` 대비 & OS 외관·동작 감소 자동 추종 | 외부 URL(`http://`/`https://`) 요청 **0건**, HTTP 4xx/5xx 폰트 누락 **0건**, `Content-Encoding: gzip` 서빙, 라이트/다크 전 토큰 WCAG **4.5:1 이상**, 비인가·교차출처(`401`/`403`) 및 Slowloris(`408`/`503`) 실측 통과 |
 | **백신 / EDR 호환** | 사내 백신이나 EDR이 해킹툴(인포스틸러)로 오탐해 경보가 울리지 않나? | OS 자격증명 금고나 Windows DPAPI(`CryptUnprotectData`) 복호화 없이 순수 로컬 파일만 읽기 전용으로 스캔 | 바이너리 내 **`CryptUnprotectData` / 자격증명 덤프 심볼 0건** |
 | **오픈소스 공급망** | 출처 불명 라이브러리 수백 개가 섞여 백도어가 들어있지 않나? | 감사가 완료된 Pure-Rust 공개 크레이트 **16개**만 직접 사용 (`Cargo.lock` 버전 고정, C/C++ 파서·네트워크/TLS/브라우저·OS금고/외부 DLL 의존 0개) | `cargo tree` 및 `tests/security_audit.rs` 자동 감사 매 빌드 강제 통과 |
@@ -49,28 +49,27 @@
 2. **네트워크 포트 실시간 확인**
    - 실행 중 명령 프롬프트(CMD)에서 `netstat -ano | findstr LISTENING` (Linux: `ss -tanp`) 실행 시 외부 IP 연결(`ESTABLISHED`)은 **0건**이며 오직 내 PC 내부인 `127.0.0.1` 포트 1개만 열려 있습니다.
 3. **실행 파일 무결성(SHA-256) 대조**
-   - 초기 화면 하단 **`외부 전송 0% · 파일 자동 삭제 없음 · 메모리 즉시 소거 · 오프라인 검증`** 문구를 누르면 실행 파일 스스로 계산한 실시간 **SHA-256 해시**가 표시됩니다.
+   - 초기 화면 카드 좌측 하단의 **`오프라인 검증`** 버튼을 누르면 실행 파일 스스로 계산한 실시간 **SHA-256 해시**가 표시됩니다.
    - Windows PowerShell `Get-FileHash .\local-secret-audit.exe -Algorithm SHA256` (또는 `dist/SHA256SUMS.txt`) 값과 일치하는지 확인하세요.
 
 ---
 
-## 5. 최신 검증 및 바이너리 요약 (`v2.5.1`)
+## 5. 최신 검증 및 바이너리 요약 (`v2.5.2`)
 
-- **바이너리 경량화 & 100% Pure Rust (`v2.3.0 → v2.5.1`)**:
-  - **로컬 WSL2 크로스 빌드 (`dist/`)**: Linux ELF `12,787,392 B → 4,452,376 B` (`4.25 MiB`, **-65.2%**), Windows MinGW `.exe` `12,464,128 B → 4,123,648 B` (`3.93 MiB`, **-66.9%**, `opt-level = "s"`, Fat LTO, `regex` Unicode 지원, 빌드타임 gzip UI + `Pretendard` 바이너리 임베딩)
-- **자동화 테스트 (`cargo test --all-targets`)**: 총 **102개 테스트 통과** (단위 59 + 통합 39 + 보안감사 4, 실패 0건 — `Zeroizing` 일회용 256-bit 솔트 `salted_u64` 중복 시크릿 그룹핑 + 스캔 종료 즉시 0 소거, 파일·문서·`notes.sdk_*.db-wal` 인플레이스 비밀번호 편집 재검사, `notes.sdk_*.db` 이중따옴표 JSON·`WITHOUT ROWID`·freelist, `clear_secrets` 힙 해제, `recheck_removed` TOCTOU 방지 포함) + **`npx astryx doctor --built .`** (`28 pass, 0 warn, 0 fail`) + **`impeccable detect --json --changed`** (`[]`)
+- **바이너리 경량화 & 100% Pure Rust (`v2.3.0 → v2.5.2`)**:
+  - **로컬 WSL2 크로스 빌드 (`dist/`)**: Linux ELF `12,787,392 B → 4,489,488 B` (`4.28 MiB`, **-64.9%**), Windows MinGW `.exe` `12,464,128 B → 4,158,464 B` (`3.97 MiB`, **-66.6%**, `opt-level = "s"`, Fat LTO, `regex` Unicode 지원, 빌드타임 gzip UI + `Pretendard` 바이너리 임베딩)
+- **자동화 테스트 (`cargo test --all-targets`)**: 총 **104개 테스트 통과** (`단위 60 + 통합 40 + 보안감사 4`, 실패 0건, 스캔 종료 후 워커 회수·힙 반환·`clear_secrets` 메모리 비우기·`notes.sdk_*.db` 이중따옴표 JSON·`WITHOUT ROWID`·freelist·`recheck_removed` TOCTOU 방지 포함) + **`npx astryx doctor --built .`** (`28 pass, 0 warn, 0 fail`) + **`impeccable detect --json --changed`** (`[]`)
 - **정적 린트 (`cargo clippy --all-targets -- -D warnings`)**: 경고 **0건**
-- **UI/UX · 헤더 여백 · 실시간 재검사 (`v2.5.1`)**: 헤드리스 Chromium CDP 실측에서 결과 헤더 하단(`TabList` ↔ 구분선 `8–9px`, 검색창 ↔ 구분선 `9px`, 행간 `12px`, 수직 정렬 차 `0.5px`) 여유 확보 및 포커스 링·라이트/다크 육안 검증 완료 (`동일 시크릿 중복 위치` 클릭 이동, 인플레이스 편집+삭제 자동 정리, `점검 요약 복사` 경로·계정 정보 **0건**, JSX 순수성 `ZERO_VIOLATIONS`, 콘솔 오류 `0건`, HTTP 오류 `0건`, 외부 요청 `0건`)
-- **ELF / PE32+ 기계어 심볼 감사 (`v2.5.1`)**: 로컬 빌드 Linux ELF(`4,452,376 B`, `nm -D`) 및 Windows PE32+(`4,123,648 B`, `objdump -p`) 모두 아웃바운드 `connect`·`WSAConnect`·`sendto`·DNS(`getaddrinfo`)·파일삭제(`DeleteFileW`/`RemoveDirectoryW`/`unlink`)·DPAPI(`CryptUnprotectData`) 심볼 **0건**
+- **UI/UX · Chromium CDP 실측 · 5-사이클 메모리 누수 감사 (`v2.5.2`)**:
+  - `1440×900` 초기 화면 라디오 버튼 3개 행 세로 중앙 정렬(`deltaY: 0px`), `Pretendard` 3웨이트(`400/500/600 700`) HTTP `200` 로드, 3단 결과 화면 `전체` 탭 `긴급`·`주의` 섹션 분리, 하단 스크롤 클리핑 `0px`(`scrollerBottom: 900`, `lastRowBottom: 876`), JSX 순수성 `ZERO_TSX_VIOLATIONS`, 콘솔 오류 `0건`, HTTP 오류 `0건`, 외부 요청 `0건`
+  - 5-사이클 상호작용(`전체`/`긴급`/`주의`/`문서·메모`/`환경·설정 파일`/`암호화 파일` 전환, `검사 설정`↔`결과로 돌아가기`, `오프라인 검증` 창 열기/닫기, `focus` 재검사) 후 강제 GC 실측: `JSEventListeners` 증가 **0건**(`639 → 639`), DOM 노드 증가 **0건**(`816 → 816`), JS 힙 증가 `+0.153 MB` (`8.251 MB → 8.404 MB`)
+- **ELF / PE32+ 기계어 심볼 감사 (`v2.5.2`)**: 로컬 빌드 Linux ELF(`4,489,488 B`, `nm -D`) 및 Windows PE32+(`4,158,464 B`, `objdump -p`) 모두 아웃바운드 `connect`·`WSAConnect`·`sendto`·DNS(`getaddrinfo`)·파일삭제(`DeleteFileW`/`RemoveDirectoryW`/`unlink`)·DPAPI(`CryptUnprotectData`) 심볼 **0건**
 - **실측 PC 스캔 검증 (`v2.5.0`)**:
-  - **Windows `.exe` `전체 검사` (Native NTFS `C:\`+`D:\`)**: `9,974개` 대상 파일(스킵 `231개`) **`3,669 ms`**(`3.67초`) 완료 — 총 `21개` 파일(`49건`), `Windows 스티커 메모`(`plum.sqlite-wal`) **5건**, 동일 시크릿 중복 클러스터 **7개 그룹**(예: `google-ads.yaml` 2곳 + `전달상품.zip`·`전달상품_250714.zip` 백업 4파일 공통 OAuth 시크릿) 오탐 없이 정상 식별
-- **공식 GitHub Releases `v2.5.1` 바이너리 크기 · SHA-256 ([`SHA256SUMS.txt`](https://github.com/Abyssey/secret_scanner/releases/download/v2.5.1/SHA256SUMS.txt))**:
-  - Windows (`local-secret-audit.exe` / `local-secret-audit-windows-x86_64.exe`): `3,922,432 B` (`3.74 MiB`) · Linux (`local-secret-audit-linux-x86_64`): `4,427,152 B` (`4.22 MiB`) · macOS Apple Silicon (`arm64`): `3,845,312 B` (`3.67 MiB`) · macOS Intel (`x86_64`): `4,014,272 B` (`3.83 MiB`)
+  - **Windows `.exe` `전체 검사` (Native NTFS `C:\`+`D:\`)**: `9,974개` 대상 파일(스킵 `231개`) **`3,669 ms`**(`3.67초`) 완료. 총 `21개` 파일(`49건`), `Windows 스티커 메모`(`plum.sqlite-wal`) **5건**, `google-ads.yaml` 및 `.zip` 백업 내 OAuth 시크릿 오탐 없이 정상 식별
+- **공식 GitHub Releases `v2.5.2` 바이너리 크기 · SHA-256 ([`SHA256SUMS.txt`](https://github.com/Abyssey/secret_scanner/releases/download/v2.5.2/SHA256SUMS.txt))**:
+  - 아래 해시는 릴리스 태그 푸시 직전 로컬 WSL2 크로스 빌드 기준이며, GitHub Actions 릴리스 완료 즉시 공식 배포 해시로 동기화됩니다.
 
 ```text
-5df172e0bec5ddbeedb4ff4184966c0709c3cb55507d32de04c43cce3779fe76  local-secret-audit.exe
-5df172e0bec5ddbeedb4ff4184966c0709c3cb55507d32de04c43cce3779fe76  local-secret-audit-windows-x86_64.exe
-9d2b7fc240ff3491cc7f8f8e37d813683e7b39da8d859cfb86ebfb3a8dfc49a9  local-secret-audit-macos-arm64
-25cee8a9c8a527019c5b5a8c1baf92eebe8cf9a02ce70eb226701af5f7461d29  local-secret-audit-macos-x86_64
-a3780a8dd5ad11fd2e4ed7f154db42800d6cd425d3cebaf5b56ecac5ed55b3a2  local-secret-audit-linux-x86_64
+c897b06081b9eb27e5da1eb47d90e4004b9bd3e070d0f4a692cb2ebf4c9e1a33  local-secret-audit
+17f5a4670733a4d8e84991866e6a1c1ac250fbc1bb55392d4e235bebe552fe51  local-secret-audit.exe
 ```

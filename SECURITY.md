@@ -18,15 +18,16 @@
 3. **2차 유출 ("보물지도" 생성) 차단**
    - 탐지된 시크릿 원문, 파일/스트림 추출기 스레드 로컬 버퍼, 로컬 HTTP 서버 세션 토큰·요청 본문, 중복 시크릿 그룹핑용 256-bit 임시 솔트는 모두 `zeroize::Zeroizing`으로 감싸 마스킹·그룹핑 직후 즉시 `0`으로 소거하며 `Finding`/`RawFinding`/`RuleEngine`의 `Drop`에서도 일괄 덮어씁니다.
    - 중복 시크릿 추적은 8바이트 이상 비자리표시자 시크릿에 한해 스캔당 순환하는 메모리 솔트 기반 `u64` 지문으로만 비교한 뒤 불투명 그룹 ID(`dup-1`, `dup-2`…)만 남기고 해시값과 원문을 전혀 보관하지 않습니다.
-   - 평문 시크릿을 디스크 파일, 로그, API 응답, 웹 캐시(`Cache-Control: no-store`) 어디에도 남기지 않습니다. 별도 디스크 리포트·CSV 내보내기를 두지 않고 UI의 `경로 복사`, 경로·파일명·계정 정보가 전혀 포함되지 않은 집계형 `점검 요약 복사`, 그리고 마스킹된 로컬 상태 응답(`스캔당 최대 10,000건 상한`, `Arc<ScanSnapshot>`)만 제공합니다.
+   - 평문 시크릿을 디스크 파일, 로그, API 응답, 웹 캐시(`Cache-Control: no-store`) 어디에도 남기지 않습니다. 별도 디스크 리포트·CSV 내보내기를 두지 않고 UI의 인라인 경로 복사 버튼과 마스킹된 로컬 상태 응답(`스캔당 최대 10,000건 상한`, `Arc<ScanSnapshot>`)만 제공합니다.
    - `ID/PW` 동시 노출 시 함께 표시되는 `paired_id`도 `sanitize_paired_id`를 거쳐 토큰형 문자열은 마스킹 처리됩니다. `ManualReviewMemo` 항목은 파일 본문을 전혀 추출·노출하지 않고 메타데이터 구조 신호만 표시합니다.
 
 4. **로컬 웹 UI 공격(DNS Rebinding / CSRF / Slowloris / 임의 경로 실행) 방어**
    - `127.0.0.1:0` 루프백 전용 바인딩 (`peer_addr == 127.0.0.1` 검증), 최대 `32`개 동시 연결 상한(`503 Service Unavailable`), `10초` 요청 전체 제한시간(`408 Request Timeout`)으로 Slowloris·소켓 고갈을 차단합니다.
-   - `getrandom` 기반 256-bit `Zeroizing` 일회용 세션 토큰 → `HttpOnly; SameSite=Strict` 쿠키 교환 후 `history.replaceState`로 주소창 토큰 즉시 제거.
+   - `getrandom` 기반 256-bit `Zeroizing` 일회용 세션 토큰을 `HttpOnly; SameSite=Strict` 쿠키로 교환한 뒤 `history.replaceState`로 주소창 토큰을 즉시 제거합니다.
    - 모든 요청의 `Host` 헤더 검증(DNS Rebinding 차단), 모든 `/api/*` 요청의 `X-LSA-Client` 커스텀 헤더 검증, POST 요청의 `Origin` / `Sec-Fetch-Site` 검증(CSRF 차단).
    - `Content-Security-Policy: default-src 'none'; ...`, `Cross-Origin-Opener-Policy: same-origin`, `Cross-Origin-Resource-Policy: same-origin`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`.
    - `/api/reveal`과 `/api/open`은 현재 스캔 세션에 존재하는 불투명 `finding_id` 화이트리스트로만 동작하며 임의 경로 실행을 거부합니다. `/api/shutdown`은 실행 중인 워커 스레드를 `shutdown_and_join()`으로 회수한 뒤 메모리를 초기화하고 종료합니다.
+   - 스캔 전후 `file_stamps.shrink_to_fit()`, `trim_process_heap()`, 빈 대상 경로 조기 정리, 프론트엔드 `AbortController`(`init`/`poll`/`recheck`) 중단 처리를 통해 장시간 대기나 반복 점검 뒤에도 불필요한 힙·리스너 점유를 남기지 않습니다.
 
 5. **사내 백신 / EDR 오탐(인포스틸러 오인) 방지**
    - 브라우저 저장 비밀번호 DB나 Windows DPAPI(`CryptUnprotectData`) / macOS 키체인 복호화를 전혀 수행하지 않고, 순수 사용자 로컬 파일만 읽기 전용으로 스캔합니다.

@@ -116,9 +116,15 @@ impl LocalWebServer {
         let safety_proof: Arc<OnceLock<SafetyProofInfo>> = Arc::new(OnceLock::new());
         {
             let sp_bg = Arc::clone(&safety_proof);
-            std::thread::spawn(move || {
-                let _ = sp_bg.get_or_init(|| build_safety_proof(port));
-            });
+            if std::thread::Builder::new()
+                .name("lsa-self-hash".to_string())
+                .spawn(move || {
+                    let _ = sp_bg.get_or_init(|| build_safety_proof(port));
+                })
+                .is_err()
+            {
+                let _ = safety_proof.get_or_init(|| build_safety_proof(port));
+            }
         }
 
         let shutdown = Arc::new(AtomicBool::new(false));

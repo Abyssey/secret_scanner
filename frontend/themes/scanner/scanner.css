@@ -170,9 +170,9 @@
     --_astryx-pre-tempo-duration-slow: 700ms;
     --_astryx-pre-tempo-duration-slow-max: 935ms;
     --_astryx-motion-tempo: 1;
-    --font-family-body: Pretendard, -apple-system, BlinkMacSystemFont, "Malgun Gothic", "Apple SD Gothic Neo", system-ui, sans-serif;
-    --font-family-heading: Pretendard, -apple-system, BlinkMacSystemFont, "Malgun Gothic", "Apple SD Gothic Neo", system-ui, sans-serif;
-    --font-family-code: ui-monospace, ui-monospace, Menlo, Consolas, monospace;
+    --font-family-body: Pretendard, -apple-system, BlinkMacSystemFont, "Segoe UI", "Apple SD Gothic Neo", "Malgun Gothic", system-ui, sans-serif;
+    --font-family-heading: Pretendard, -apple-system, BlinkMacSystemFont, "Segoe UI", "Apple SD Gothic Neo", "Malgun Gothic", system-ui, sans-serif;
+    --font-family-code: ui-monospace, ui-monospace, Menlo, Consolas, "Pretendard", "Malgun Gothic", monospace;
     --color-syntax-keyword: light-dark(#6b187c, #efa8ff);
     --color-syntax-string: light-dark(#0b5615, #a4d6a3);
     --color-syntax-comment: light-dark(#525252, #b9b9b9);
@@ -197,19 +197,19 @@
     --color-background-card: light-dark(#ffffff, #222225);
     --color-background-popover: light-dark(#ffffff, #242428);
     --color-background-muted: light-dark(#f0f0f3, #161618);
-    --color-accent: light-dark(#1d1d1f, #f5f5f7);
+    --color-accent: light-dark(#1e293b, #e2e8f0);
     --color-accent-muted: light-dark(#d1d1d6, #3a3a40);
-    --color-neutral: light-dark(#e8e8ed, #2c2c30);
+    --color-neutral: light-dark(#e3e3eb, #313138);
     --color-overlay: light-dark(#00000080, #000000CC);
     --color-overlay-hover: light-dark(#0000000a, #ffffff0d);
     --color-overlay-pressed: light-dark(#00000014, #ffffff18);
     --color-text-primary: light-dark(#1d1d1f, #f5f5f7);
     --color-text-secondary: light-dark(#52525b, #a8a8b3);
     --color-text-disabled: light-dark(#919191, #525252);
-    --color-text-accent: light-dark(#1d1d1f, #f5f5f7);
+    --color-text-accent: light-dark(#1e293b, #e2e8f0);
     --color-on-dark: #ffffff;
     --color-on-light: #111111;
-    --color-on-accent: light-dark(#ffffff, #111113);
+    --color-on-accent: light-dark(#ffffff, #0f172a);
     --color-on-success: light-dark(#ffffff, #111111);
     --color-on-error: light-dark(#ffffff, #111113);
     --color-on-warning: #111111;
@@ -224,7 +224,7 @@
     --color-on-success-muted: light-dark(#115826, #8fda9f);
     --color-on-warning-muted: light-dark(#664500, #f6d475);
     --color-on-error-muted: light-dark(#9f1219, #ffb4ae);
-    --color-icon-accent: light-dark(#1d1d1f, #f5f5f7);
+    --color-icon-accent: light-dark(#1e293b, #e2e8f0);
     --color-icon-primary: light-dark(#1d1d1f, #f5f5f7);
     --color-icon-secondary: light-dark(#52525b, #a8a8b3);
     --color-icon-disabled: light-dark(#919191, #525252);
@@ -280,9 +280,9 @@
     --color-icon-gray: light-dark(#474747, #9e9e9e);
     --color-text-gray: light-dark(#1b1b1b, #d4d4d4);
     --radius-none: 0px;
-    --radius-inner: 8px;
-    --radius-element: 10px;
-    --radius-container: 14px;
+    --radius-inner: 4px;
+    --radius-element: 6px;
+    --radius-container: 8px;
     --radius-page: 1.75rem;
     --radius-chat: 28px;
     --radius-full: 9999px;
@@ -420,8 +420,10 @@
 
   .astryx-item[data-selected="selected"] {
     --color-text-secondary: light-dark(#474747, #c6c6c6);
-    background-color: var(--color-neutral);
+    background-color: var(--color-info-muted);
     color: var(--color-text-primary);
+    box-shadow: inset 0 0 0 1px var(--color-border-emphasized);
+    border-radius: var(--radius-element);
   }
 
   .astryx-tree-list-item[data-selected="selected"] {
@@ -585,6 +587,12 @@
     --color-text-secondary: light-dark(#474747, #b9b9b9);
   }
 
+  .astryx-card[data-variant="muted"] {
+    border-width: 1px;
+    border-style: solid;
+    border-color: var(--color-border);
+  }
+
   .astryx-section {
     --astryx-section-padding: var(--spacing-3);
   }
@@ -600,17 +608,62 @@
     border-width: 1px;
     border-style: solid;
     border-color: var(--color-border);
-    border-radius: 10px;
+    border-radius: var(--radius-container);
     font-size: 0.8125rem;
     line-height: 1.6;
   }
 
-  .astryx-layout-panel {
+  .astryx-banner {
+    border-width: 1px;
+    border-style: solid;
+    border-color: var(--color-border);
+  }
+
+  .astryx-banner[data-status="error"] {
+    border-color: var(--color-border-red);
+  }
+
+  .astryx-banner[data-status="warning"] {
+    border-color: var(--color-border-emphasized);
+  }
+
+  .astryx-banner[data-status="info"] {
+    border-color: var(--color-border);
+  }
+
+  .astryx-banner[data-status="success"] {
+    border-color: var(--color-border-green);
+  }
+
+  .astryx-layout {
     background-color: var(--color-background-body);
+  }
+
+  .astryx-layout-header {
+    background-color: var(--color-background-surface);
+  }
+
+  .astryx-side-nav {
+    background-color: var(--color-background-body);
+  }
+
+  .astryx-layout-panel {
+    background-color: var(--color-background-surface);
   }
 
   .astryx-layout-content {
     background-color: var(--color-background-surface);
+  }
+
+  .astryx-radio-list-item {
+    padding-block: 10px;
+    padding-inline: 12px;
+    border-radius: var(--radius-element);
+  }
+
+  .astryx-radio-list-item[data-selected="selected"] {
+    background-color: var(--color-info-muted);
+    box-shadow: inset 0 0 0 1px var(--color-border-emphasized);
   }
 
   .astryx-dialog {
@@ -745,9 +798,9 @@
     --text-display-3-size: var(--font-size-3xl);
     --text-display-3-weight: var(--font-weight-normal);
     --text-display-3-leading: 1.4667;
-    --font-family-body: Pretendard, -apple-system, BlinkMacSystemFont, "Malgun Gothic", "Apple SD Gothic Neo", system-ui, sans-serif;
-    --font-family-heading: Pretendard, -apple-system, BlinkMacSystemFont, "Malgun Gothic", "Apple SD Gothic Neo", system-ui, sans-serif;
-    --font-family-code: ui-monospace, ui-monospace, Menlo, Consolas, monospace;
+    --font-family-body: Pretendard, -apple-system, BlinkMacSystemFont, "Segoe UI", "Apple SD Gothic Neo", "Malgun Gothic", system-ui, sans-serif;
+    --font-family-heading: Pretendard, -apple-system, BlinkMacSystemFont, "Segoe UI", "Apple SD Gothic Neo", "Malgun Gothic", system-ui, sans-serif;
+    --font-family-code: ui-monospace, ui-monospace, Menlo, Consolas, "Pretendard", "Malgun Gothic", monospace;
   }
   }
 }

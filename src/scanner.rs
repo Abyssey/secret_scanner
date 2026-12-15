@@ -12,6 +12,34 @@ use crate::model::{Finding, ScanPreset, ScanRequest, ScanSnapshot, ScanStatus, S
 use crate::rules::RuleEngine;
 use crate::targets::{clean_display_path, finding_priority_tier, resolve_targets};
 
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+unsafe extern "C" {
+    fn malloc_trim(pad: usize) -> i32;
+}
+
+#[cfg(windows)]
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn GetProcessHeap() -> *mut core::ffi::c_void;
+    fn HeapCompact(heap: *mut core::ffi::c_void, flags: u32) -> usize;
+}
+
+/// Returns freed heap arenas/pages to the OS immediately after scan completion or cleanup so idle
+/// RSS drops back near baseline instead of remaining pinned in allocator free lists.
+pub fn trim_process_heap() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    unsafe {
+        let _ = malloc_trim(0);
+    }
+    #[cfg(windows)]
+    unsafe {
+        let heap = GetProcessHeap();
+        if !heap.is_null() {
+            let _ = HeapCompact(heap, 0);
+        }
+    }
+}
+
 pub const MAX_TOTAL_FINDINGS: usize = 10_000;
 
 #[derive(Clone)]
@@ -96,6 +124,7 @@ impl ScannerEngine {
     }
 
     pub fn with_rules(rules: RuleEngine) -> Self {
+        rules.zeroize_ephemeral_salt();
         Self {
             rules: Arc::new(rules),
             state: Arc::new(RwLock::new(Arc::new(ScanSnapshot::idle()))),
@@ -142,6 +171,7 @@ impl ScannerEngine {
             }
         }
         self.rules.zeroize_ephemeral_salt();
+        trim_process_heap();
     }
 
     pub fn shutdown_and_join(&self) {
@@ -206,6 +236,7 @@ impl ScannerEngine {
         let mut outcomes: HashMap<String, PathRecheck> = HashMap::with_capacity(unique_paths.len());
         let mut any_rescanned = false;
         let mut any_effective_change = false;
+        let mut recheck_rules: Option<RuleEngine> = None;
 
         for path_str in unique_paths {
             let p = Path::new(&path_str);
@@ -230,11 +261,12 @@ impl ScannerEngine {
             {
                 any_rescanned = true;
                 any_effective_change = true;
+                let rules_ref = recheck_rules.get_or_insert_with(|| self.rules.fresh_scan_instance());
                 let mut present_counts: HashMap<(String, String), usize> = HashMap::new();
                 if let ScanFileOutcome::Hits(raw_hits) = scan_discovered_file(
                     p,
                     meta,
-                    &self.rules,
+                    rules_ref,
                     o.include_encrypted,
                     &o.custom_keywords,
                     o.include_test_files,
@@ -260,9 +292,11 @@ impl ScannerEngine {
             }
         }
 
+        drop(recheck_rules);
         if any_rescanned {
             crate::extractors::release_thread_local_scratch();
             crate::ast_filter::release_thread_local_parser();
+            trim_process_heap();
         }
 
         if !any_effective_change {
@@ -336,6 +370,11 @@ impl ScannerEngine {
                     PathRecheck::Unchanged => {}
                 }
             }
+            if stamp_guard.is_empty()
+                || stamp_guard.capacity() > stamp_guard.len().saturating_mul(4).max(32)
+            {
+                stamp_guard.shrink_to_fit();
+            }
         }
 
         let arc_snap = Arc::new(updated);
@@ -370,18 +409,28 @@ impl ScannerEngine {
 
         let roots = resolve_targets(req.preset, &req.custom_paths);
         if roots.is_empty() {
-            let mut guard = self.state.write().expect("state lock");
-            let mut next = ScanSnapshot::idle();
-            next.status = ScanStatus::Error;
-            next.error_message = Some(
-                if req.preset == ScanPreset::WslEnvironment {
-                    "WSL 환경 경로를 찾지 못했습니다. WSL 배포판이 설치·실행되어 있는지 확인하거나 특정 경로를 직접 지정하세요."
-                } else {
-                    "점검할 유효한 폴더 또는 파일 경로를 찾지 못했습니다. 특정 경로를 입력하거나 다른 검사 범위를 선택하세요."
+            {
+                let mut guard = self.state.write().expect("state lock");
+                let mut next = ScanSnapshot::idle();
+                next.status = ScanStatus::Error;
+                next.error_message = Some(
+                    if req.preset == ScanPreset::WslEnvironment {
+                        "WSL 환경 경로를 찾지 못했습니다. WSL 배포판이 설치·실행되어 있는지 확인하거나 특정 경로를 직접 지정하세요."
+                    } else {
+                        "점검할 유효한 폴더 또는 파일 경로를 찾지 못했습니다. 특정 경로를 입력하거나 다른 검사 범위를 선택하세요."
+                    }
+                    .to_string(),
+                );
+                *guard = Arc::new(next);
+                if let Ok(mut og) = self.last_options.lock() {
+                    *og = None;
                 }
-                .to_string(),
-            );
-            *guard = Arc::new(next);
+                if let Ok(mut sg) = self.file_stamps.lock() {
+                    sg.clear();
+                    sg.shrink_to_fit();
+                }
+            }
+            trim_process_heap();
             return Ok(());
         }
 
@@ -414,8 +463,10 @@ impl ScannerEngine {
             }
             if let Ok(mut sg) = self.file_stamps.lock() {
                 sg.clear();
+                sg.shrink_to_fit();
             }
         }
+        trim_process_heap();
 
         let rules = Arc::clone(&self.rules);
         let state = Arc::clone(&self.state);
@@ -488,6 +539,17 @@ impl ScannerEngine {
             include_wide_memo: req.include_wide_memo,
         };
         let target_roots: Vec<String> = roots.iter().map(|p| clean_display_path(p)).collect();
+        if let Ok(mut guard) = self.state.write() {
+            *guard = Arc::new(ScanSnapshot::idle());
+            if let Ok(mut og) = self.last_options.lock() {
+                *og = None;
+            }
+            if let Ok(mut sg) = self.file_stamps.lock() {
+                sg.clear();
+                sg.shrink_to_fit();
+            }
+        }
+        trim_process_heap();
         let (snap, stamps) = execute_scan(
             &roots,
             &target_roots,
@@ -551,9 +613,6 @@ fn execute_scan(
     live_state: Option<&Arc<RwLock<Arc<ScanSnapshot>>>>,
     seq_guard: Option<(&Arc<AtomicU64>, u64)>,
 ) -> (ScanSnapshot, HashMap<PathBuf, FileStamp>) {
-    rules.rotate_ephemeral_salt();
-    let _salt_guard = SaltZeroizeGuard(rules);
-
     let started = Instant::now();
     let scanned_files = AtomicUsize::new(0);
     let skipped_files = AtomicUsize::new(0);
@@ -564,6 +623,10 @@ fn execute_scan(
     let publish_gate: Mutex<Instant> = Mutex::new(started);
 
     if !roots.is_empty() && !cancel_flag.load(Ordering::Relaxed) {
+        let scan_rules = rules.fresh_scan_instance();
+        scan_rules.rotate_ephemeral_salt();
+        let _salt_guard = SaltZeroizeGuard(&scan_rules);
+
         walk_roots_parallel(
             roots,
             &|| cancel_flag.load(Ordering::Relaxed) || findings_capped.load(Ordering::Relaxed),
@@ -574,7 +637,7 @@ fn execute_scan(
                 let raw_hits = match scan_discovered_file(
                     path,
                     meta,
-                    rules,
+                    &scan_rules,
                     include_encrypted,
                     custom_keywords,
                     include_test_files,
@@ -645,10 +708,6 @@ fn execute_scan(
         );
     }
 
-    rayon::broadcast(|_| {
-        crate::extractors::release_thread_local_scratch();
-        crate::ast_filter::release_thread_local_parser();
-    });
     crate::extractors::release_thread_local_scratch();
     crate::ast_filter::release_thread_local_parser();
 
@@ -667,6 +726,8 @@ fn execute_scan(
             stamps.insert(pb, st);
         }
     }
+    stamps.shrink_to_fit();
+    trim_process_heap();
 
     let status = if cancel_flag.load(Ordering::Relaxed) {
         ScanStatus::Cancelled

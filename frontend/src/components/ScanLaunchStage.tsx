@@ -5,13 +5,13 @@ import { Banner } from "@astryxdesign/core/Banner";
 import { Button } from "@astryxdesign/core/Button";
 import { Card } from "@astryxdesign/core/Card";
 import { Center } from "@astryxdesign/core/Center";
-import { CheckboxInput } from "@astryxdesign/core/CheckboxInput";
 import { Collapsible } from "@astryxdesign/core/Collapsible";
 import { Divider } from "@astryxdesign/core/Divider";
 import { Heading } from "@astryxdesign/core/Heading";
 import { Icon } from "@astryxdesign/core/Icon";
-import { VStack } from "@astryxdesign/core/Layout";
+import { HStack, StackItem, VStack } from "@astryxdesign/core/Layout";
 import { RadioList, RadioListItem } from "@astryxdesign/core/RadioList";
+import { Switch } from "@astryxdesign/core/Switch";
 import { Text } from "@astryxdesign/core/Text";
 import { TextArea } from "@astryxdesign/core/TextArea";
 import { TextInput } from "@astryxdesign/core/TextInput";
@@ -81,11 +81,11 @@ export function ScanLaunchStage({
           : "개발·접속 설정 검사 시작"
         : "특정 경로 검사 시작";
 
-  const scopePreview =
+  const scopePreviewTarget =
     preset === "full_audit" && rootsSummary
-      ? `점검 대상: ${rootsSummary}`
+      ? rootsSummary
       : preset === "wsl_environment" && wslSummary && showWslLabel
-        ? `대상 경로: ${wslSummary}`
+        ? wslSummary
         : null;
 
   const onStartRef = useRef(onStart);
@@ -105,7 +105,7 @@ export function ScanLaunchStage({
       const target = event.target as HTMLElement | null;
       if (
         target?.closest(
-          "button, a, input, textarea, select, [role='button'], [role='radio'], [role='checkbox'], [role='dialog']",
+          "button, a, input, textarea, select, [role='button'], [role='radio'], [role='checkbox'], [role='switch'], [role='dialog']",
         )
       ) {
         return;
@@ -118,84 +118,99 @@ export function ScanLaunchStage({
   }, [isHotkeyDisabled]);
 
   return (
-    <Center axis="both" height="100%" minHeight={480} padding={5}>
-      <VStack gap={5} width={560} maxWidth="100%" hAlign="stretch">
-        <VStack gap={1.5} hAlign="center">
+    <Center axis="both" height="100%" minHeight={480} padding={6}>
+      <VStack gap={4} width={540} maxWidth="100%" hAlign="stretch">
+        <VStack gap={1}>
           <Heading level={1}>PC 계정·설정 파일 점검</Heading>
-          <Text type="supporting" color="secondary" justify="center">
-            문서·메모·환경변수·접속 설정 파일을 오프라인 읽기 전용으로 점검합니다.
+          <Text type="supporting" color="secondary">
+            문서·메모·환경변수·접속 설정 파일을 오프라인 읽기 전용으로 확인합니다.
           </Text>
         </VStack>
 
-        <Card elevation="low" padding={5} width="100%">
+        <Card elevation="none" padding={5} width="100%">
           <VStack gap={4}>
-            <RadioList
-              label="검사 범위"
-              isLabelHidden
-              value={preset}
-              onChange={(val) => onPresetChange(val as ScanPreset)}
-            >
-              <RadioListItem
-                value="full_audit"
-                align="first-line"
-                label="전체 검사"
-                description={
-                  isWsl
-                    ? "Windows 드라이브와 WSL 홈의 문서·메모·환경변수(.env)·접속 설정을 전수조사합니다."
-                    : "PC 전체 드라이브의 문서·메모·환경변수(.env)·접속 설정 파일을 전수조사합니다."
-                }
-                endContent={<Badge variant="neutral" label="권장" />}
-              />
-              <RadioListItem
-                value="wsl_environment"
-                align="first-line"
-                label={showWslLabel ? "WSL 환경 검사" : "개발·접속 설정"}
-                description={
-                  os === "windows"
-                    ? wslRoots.length > 0
-                      ? "WSL 배포판 홈의 .env·SSH·클라우드·AI 설정을 집중 점검합니다."
-                      : "설치된 WSL 배포판을 찾지 못했습니다."
-                    : isWsl
-                      ? "WSL 리눅스 홈의 .env·SSH·클라우드·AI 설정을 집중 점검합니다."
-                      : ".env·SSH·클라우드·DB·AI 접속 설정 파일만 집중 점검합니다."
-                }
-              />
-              <RadioListItem
-                value="custom_paths"
-                align="first-line"
-                label="특정 경로"
-                description="지정한 폴더·드라이브·파일만 선택해 점검합니다."
-              />
-            </RadioList>
+            <VStack gap={3}>
+              <RadioList
+                size="sm"
+                label="검사 범위"
+                isLabelHidden
+                value={preset}
+                onChange={(val) => onPresetChange(val as ScanPreset)}
+                width="100%"
+              >
+                <RadioListItem
+                  value="full_audit"
+                  align="center"
+                  label="전체 검사"
+                  description={
+                    isWsl
+                      ? "Windows 드라이브와 WSL 홈의 문서·메모·.env·설정을 점검합니다."
+                      : "PC 전체 드라이브의 문서·메모·.env·접속 설정 파일을 점검합니다."
+                  }
+                  endContent={<Badge variant="neutral" label="권장" />}
+                />
+                <RadioListItem
+                  value="wsl_environment"
+                  align="center"
+                  label={showWslLabel ? "WSL 환경 검사" : "개발·접속 설정"}
+                  description={
+                    os === "windows"
+                      ? wslRoots.length > 0
+                        ? "WSL 배포판 홈의 .env·SSH·클라우드·AI 설정을 집중 점검합니다."
+                        : "설치된 WSL 배포판을 찾지 못했습니다."
+                      : isWsl
+                        ? "WSL 리눅스 홈의 .env·SSH·클라우드·AI 설정을 집중 점검합니다."
+                        : ".env·SSH·클라우드·DB·AI 접속 설정 파일만 집중 점검합니다."
+                  }
+                />
+                <RadioListItem
+                  value="custom_paths"
+                  align="center"
+                  label="특정 경로"
+                  description="지정한 폴더·드라이브·파일만 선택해 점검합니다."
+                />
+              </RadioList>
 
-            {scopePreview ? (
-              <Text type="supporting" color="secondary" maxLines={1}>
-                {scopePreview}
-              </Text>
-            ) : null}
+              {scopePreviewTarget ? (
+                <Card variant="muted" padding={2}>
+                  <HStack gap={2} vAlign="center" width="100%">
+                    <StackItem size="static">
+                      <Text type="supporting" color="secondary">
+                        {preset === "full_audit" ? "점검 대상" : "대상 경로"}
+                      </Text>
+                    </StackItem>
+                    <StackItem size="fill">
+                      <Text type="code" color="primary" maxLines={1} hasTruncateTooltip>
+                        {scopePreviewTarget}
+                      </Text>
+                    </StackItem>
+                  </HStack>
+                </Card>
+              ) : null}
 
-            {showNoWslBanner ? (
-              <Banner
-                status="info"
-                collapsible={false}
-                title="설치된 WSL 배포판을 찾지 못했습니다"
-                description="Windows에 WSL이 설치되어 있지 않거나 실행 중인 배포판이 없습니다. WSL을 설치한 뒤 다시 시도하거나 전체 검사·특정 경로를 이용해 주세요."
-              />
-            ) : null}
+              {showNoWslBanner ? (
+                <Banner
+                  status="info"
+                  collapsible={false}
+                  title="설치된 WSL 배포판을 찾지 못했습니다"
+                  description="Windows에 WSL이 설치되어 있지 않거나 실행 중인 배포판이 없습니다. WSL을 설치한 뒤 다시 시도하거나 전체 검사·특정 경로를 이용해 주세요."
+                />
+              ) : null}
 
-            {preset === "custom_paths" ? (
-              <TextArea
-                label="검사할 폴더 또는 파일 경로"
-                placeholder={
-                  defaultCustomHint ||
-                  "폴더 또는 파일 경로를 줄바꿈이나 쉼표로 구분해 입력하세요…"
-                }
-                value={customPaths}
-                onChange={onCustomPathsChange}
-                rows={2}
-                hasSpellCheck={false}
-              />
-            ) : null}
+              {preset === "custom_paths" ? (
+                <TextArea
+                  label="검사할 폴더 또는 파일 경로"
+                  placeholder={
+                    defaultCustomHint ||
+                    "폴더 또는 파일 경로를 줄바꿈이나 쉼표로 구분해 입력하세요…"
+                  }
+                  value={customPaths}
+                  onChange={onCustomPathsChange}
+                  rows={2}
+                  hasSpellCheck={false}
+                />
+              ) : null}
+            </VStack>
 
             <Divider />
 
@@ -208,8 +223,9 @@ export function ScanLaunchStage({
                 </Text>
               }
             >
-              <VStack gap={3}>
+              <VStack gap={3} paddingBlockStart={1}>
                 <TextInput
+                  size="sm"
                   label="추가 검색어"
                   placeholder="사내 시스템명, 아이디 (쉼표로 구분)…"
                   value={keywords}
@@ -217,58 +233,73 @@ export function ScanLaunchStage({
                   onEnter={onStart}
                   autoComplete="off"
                   hasSpellCheck={false}
+                  width="100%"
                 />
-                <CheckboxInput
+                <Switch
                   size="sm"
+                  labelPosition="start"
+                  labelSpacing="spread"
+                  width="100%"
                   label="암호가 걸린 문서·압축파일(.xlsx, .hwp, .pdf, .zip) 포함"
                   value={includeEncrypted}
-                  onChange={onIncludeEncryptedChange}
+                  onChange={(checked) => onIncludeEncryptedChange(checked)}
                 />
-                <CheckboxInput
+                <Switch
                   size="sm"
+                  labelPosition="start"
+                  labelSpacing="spread"
+                  width="100%"
                   label="추측성 메모 패턴까지 넓게 찾기 (오탐 포함)"
                   value={includeWideMemo}
-                  onChange={onIncludeWideMemoChange}
+                  onChange={(checked) => onIncludeWideMemoChange(checked)}
                 />
-                <CheckboxInput
+                <Switch
                   size="sm"
+                  labelPosition="start"
+                  labelSpacing="spread"
+                  width="100%"
                   label="개발 테스트 코드(tests/, test_*.py 등) 포함"
                   value={includeTests}
-                  onChange={onIncludeTestsChange}
+                  onChange={(checked) => onIncludeTestsChange(checked)}
                 />
               </VStack>
             </Collapsible>
 
-            <VStack gap={2}>
+            <Divider />
+
+            <HStack hAlign="between" vAlign="center" gap={3} wrap="wrap">
               <Button
-                variant="primary"
-                size="lg"
-                width="100%"
-                label={ctaLabel}
-                onClick={onStart}
+                variant="ghost"
+                size="sm"
+                icon={<Icon icon={ShieldCheckIcon} />}
+                label="오프라인 검증"
+                onClick={onOpenProof}
               />
-              {hasPreviousScan ? (
+              <HStack gap={2} vAlign="center">
+                {hasPreviousScan ? (
+                  <Button
+                    variant="secondary"
+                    size="md"
+                    label="결과로 돌아가기"
+                    onClick={onBackToResults}
+                  />
+                ) : null}
                 <Button
-                  variant="ghost"
-                  size="sm"
-                  width="100%"
-                  label="이전 검사 결과로 돌아가기"
-                  onClick={onBackToResults}
+                  variant="primary"
+                  size="md"
+                  label={ctaLabel}
+                  onClick={onStart}
                 />
-              ) : null}
-            </VStack>
+              </HStack>
+            </HStack>
           </VStack>
         </Card>
 
-        <Center axis="horizontal">
-          <Button
-            variant="ghost"
-            size="sm"
-            icon={<Icon icon={ShieldCheckIcon} />}
-            label="외부 전송 0% · 파일 자동 삭제 없음 · 메모리 즉시 소거 · 오프라인 검증"
-            onClick={onOpenProof}
-          />
-        </Center>
+        <HStack hAlign="center">
+          <Text type="supporting" color="secondary">
+            외부 전송 0% · 파일 자동 삭제 없음 · 종료 시 메모리 즉시 소거
+          </Text>
+        </HStack>
       </VStack>
     </Center>
   );

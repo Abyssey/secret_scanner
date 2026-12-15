@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertDialog } from "@astryxdesign/core/AlertDialog";
 import { AppShell } from "@astryxdesign/core/AppShell";
 import { Card } from "@astryxdesign/core/Card";
@@ -8,11 +8,19 @@ import { useToast } from "@astryxdesign/core/Toast";
 import { api } from "./api";
 import { useColorMode } from "./colorMode";
 import { ResultsSection } from "./components/ResultsSection";
+import { ResultsSideNav } from "./components/ResultsSideNav";
 import { ScanLaunchStage } from "./components/ScanLaunchStage";
 import { ScanProgressStage } from "./components/ScanProgressStage";
 import { ScannerTopNav } from "./components/ScannerTopNav";
 import { VerifyBinaryDialog } from "./components/VerifyBinaryDialog";
-import { buildZeroSecretReceipt, formatCount } from "./format";
+import {
+  buildZeroSecretReceipt,
+  computeTabCounts,
+  countCleanedFiles,
+  formatCount,
+  formatTargetRootsSummary,
+  isResolvedFinding,
+} from "./format";
 import type { AppInfo, ResultsTab, ScanPreset, ScanSnapshot } from "./types";
 
 const IDLE_SNAPSHOT: ScanSnapshot = {
@@ -65,6 +73,7 @@ export function App() {
   const sweepTimerRef = useRef<number | null>(null);
   const scanGenRef = useRef(0);
   const recheckInFlightRef = useRef(false);
+  const recheckAbortRef = useRef<AbortController | null>(null);
   const lastRecheckAtRef = useRef(0);
   const snapshotRef = useRef<ScanSnapshot>(IDLE_SNAPSHOT);
   snapshotRef.current = snapshot;
@@ -85,6 +94,11 @@ export function App() {
       pollAbortRef.current.abort();
       pollAbortRef.current = null;
     }
+    if (recheckAbortRef.current !== null) {
+      recheckAbortRef.current.abort();
+      recheckAbortRef.current = null;
+    }
+    recheckInFlightRef.current = false;
   }, []);
 
   const pollStatusLoop = useCallback(
@@ -172,10 +186,15 @@ export function App() {
     }
     recheckInFlightRef.current = true;
     lastRecheckAtRef.current = now;
+    if (recheckAbortRef.current !== null) {
+      recheckAbortRef.current.abort();
+    }
+    const controller = new AbortController();
+    recheckAbortRef.current = controller;
     const prevRemoved = cur.findings.filter((f) => f.removed).length;
     const gen = scanGenRef.current;
     try {
-      const nextSnap = await api.recheck();
+      const nextSnap = await api.recheck(controller.signal);
       if (!mountedRef.current || scanGenRef.current !== gen) {
         return;
       }
@@ -188,8 +207,11 @@ export function App() {
         });
       }
     } catch {
-      // Ignore silent focus recheck failures
+      // Ignore silent focus or aborted recheck failures
     } finally {
+      if (recheckAbortRef.current === controller) {
+        recheckAbortRef.current = null;
+      }
       recheckInFlightRef.current = false;
     }
   }, [showToast]);
@@ -340,12 +362,6 @@ export function App() {
     }
   };
 
-  const handleSelectSibling = useCallback((path: string) => {
-    setTab("unresolved");
-    setQuery("");
-    setSelectedPath(path);
-  }, []);
-
   const handleCopyReceipt = useCallback(
     async (scopeLabel: string) => {
       const receipt = buildZeroSecretReceipt({
@@ -394,6 +410,36 @@ export function App() {
   const showResultsView = !isVisuallyRunning && hasScanned && !showSetup;
   const isWsl = Boolean(appInfo?.is_wsl);
   const os = appInfo?.os || "";
+  const showWslLabel = isWsl || os === "windows";
+  const scopeLabel =
+    preset === "full_audit"
+      ? "전체 검사"
+      : preset === "wsl_environment"
+        ? showWslLabel
+          ? "WSL 환경 검사"
+          : "개발·접속 설정"
+        : "특정 경로";
+  const rootsSummary = useMemo(
+    () => formatTargetRootsSummary(snapshot.target_roots),
+    [snapshot.target_roots],
+  );
+  const tabCounts = useMemo(
+    () => computeTabCounts(snapshot.findings),
+    [snapshot.findings],
+  );
+  const unresolvedPairedFiles = useMemo(
+    () =>
+      new Set(
+        snapshot.findings
+          .filter((f) => Boolean(f.paired_id) && !isResolvedFinding(f))
+          .map((f) => f.path),
+      ).size,
+    [snapshot.findings],
+  );
+  const cleanedFileCount = useMemo(
+    () => countCleanedFiles(snapshot.findings),
+    [snapshot.findings],
+  );
 
   const fullAuditRoots =
     appInfo?.preset_previews.find((p) => p.preset === "full_audit")?.sample_paths || [];
@@ -421,6 +467,22 @@ export function App() {
           onToggleTheme={toggleColorMode}
           onRequestShutdown={() => setIsShutdownOpen(true)}
         />
+      }
+      sideNav={
+        showResultsView ? (
+          <ResultsSideNav
+            counts={tabCounts}
+            unresolvedPairedFiles={unresolvedPairedFiles}
+            cleanedFileCount={cleanedFileCount}
+            scannedFiles={snapshot.scanned_files}
+            scopeLabel={scopeLabel}
+            rootsSummary={rootsSummary}
+            tab={tab}
+            onTabChange={setTab}
+            onChangeScope={() => setShowSetup(true)}
+            onRescan={() => void handleStart()}
+          />
+        ) : undefined
       }
       mobileNav={false}
       variant={showResultsView ? "section" : "wash"}
@@ -480,7 +542,6 @@ export function App() {
           onOpenFile={(id) => void handleOpenFile(id)}
           onReveal={(id) => void handleReveal(id)}
           onCopyPath={(p) => void handleCopyPath(p)}
-          onSelectSibling={handleSelectSibling}
           onCopyReceipt={(scope) => void handleCopyReceipt(scope)}
           onChangeScope={() => setShowSetup(true)}
           onRescan={() => void handleStart()}

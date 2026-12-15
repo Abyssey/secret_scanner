@@ -43,30 +43,11 @@ const SEVERITY_SECTION_ORDER: readonly Severity[] = [
 ];
 
 const SEVERITY_SECTION_HINTS: Record<Severity, string> = {
-  critical: "즉시 조치",
-  high: "우선 확인",
+  critical: "우선 조치",
+  high: "추가 확인",
   medium: "직접 검토",
   info: "참고 메모",
 };
-
-const DOC_EXTS = new Set([
-  "txt",
-  "md",
-  "xlsx",
-  "xls",
-  "docx",
-  "doc",
-  "pptx",
-  "ppt",
-  "hwp",
-  "hwpx",
-  "pdf",
-  "csv",
-  "tsv",
-  "rtf",
-  "odt",
-  "ods",
-]);
 
 export function formatCount(value: number): string {
   return NUMBER_FMT.format(value);
@@ -132,22 +113,6 @@ export function severityBadgeVariant(
   }
 }
 
-export function isDocumentPriorityGroup(group: FileGroup): boolean {
-  if (
-    group.items.some(
-      (i) =>
-        i.category === "password_document" ||
-        i.category === "encrypted_file" ||
-        i.category === "manual_review_memo",
-    )
-  ) {
-    return true;
-  }
-  const dotIdx = group.fileName.lastIndexOf(".");
-  if (dotIdx === -1) return false;
-  return DOC_EXTS.has(group.fileName.slice(dotIdx + 1).toLowerCase());
-}
-
 export function isResolvedFinding(f: Finding): boolean {
   return f.removed;
 }
@@ -166,20 +131,33 @@ export function isConfigCategory(cat: FindingCategory): boolean {
   );
 }
 
+function collectFileMaxSeverity(
+  findings: readonly Finding[],
+): Map<string, Severity> {
+  const fileMaxSeverity = new Map<string, Severity>();
+  for (const f of findings) {
+    if (isResolvedFinding(f) || f.category === "manual_review_memo") {
+      continue;
+    }
+    const prev = fileMaxSeverity.get(f.path);
+    if (!prev || severityRank(f.severity) > severityRank(prev)) {
+      fileMaxSeverity.set(f.path, f.severity);
+    }
+  }
+  return fileMaxSeverity;
+}
+
 export function computeTabCounts(
   findings: readonly Finding[],
 ): Record<ResultsTab, number> {
-  const unresolvedFiles = new Set<string>();
   const docFiles = new Set<string>();
   const configFiles = new Set<string>();
   const encryptedFiles = new Set<string>();
+  const fileMaxSeverity = collectFileMaxSeverity(findings);
 
   for (const f of findings) {
     if (isResolvedFinding(f)) {
       continue;
-    }
-    if (f.category !== "manual_review_memo") {
-      unresolvedFiles.add(f.path);
     }
     if (isDocumentCategory(f.category)) {
       docFiles.add(f.path);
@@ -192,8 +170,20 @@ export function computeTabCounts(
     }
   }
 
+  let critical = 0;
+  let warning = 0;
+  for (const sev of fileMaxSeverity.values()) {
+    if (sev === "critical") {
+      critical += 1;
+    } else {
+      warning += 1;
+    }
+  }
+
   return {
-    unresolved: unresolvedFiles.size,
+    unresolved: fileMaxSeverity.size,
+    critical,
+    warning,
     documents: docFiles.size,
     configs: configFiles.size,
     encrypted: encryptedFiles.size,
@@ -213,6 +203,22 @@ export function groupFindings(
   query: string,
 ): FileGroup[] {
   const q = query.trim().toLowerCase();
+  const activeFilesMap = new Map<string, string>();
+  const fileMaxSeverity = collectFileMaxSeverity(findings);
+
+  for (const f of findings) {
+    if (isResolvedFinding(f)) {
+      continue;
+    }
+    if (!activeFilesMap.has(f.path)) {
+      activeFilesMap.set(f.path, f.file_name);
+    }
+  }
+
+  const displayTitleMap = buildDisambiguatedTitles(
+    Array.from(activeFilesMap, ([path, fileName]) => ({ path, fileName })),
+  );
+
   const map = new Map<string, FileGroup>();
 
   for (const f of findings) {
@@ -220,6 +226,20 @@ export function groupFindings(
       continue;
     }
     if (tab === "unresolved" && f.category === "manual_review_memo") {
+      continue;
+    }
+    if (
+      tab === "critical" &&
+      (f.category === "manual_review_memo" ||
+        fileMaxSeverity.get(f.path) !== "critical")
+    ) {
+      continue;
+    }
+    if (
+      tab === "warning" &&
+      (f.category === "manual_review_memo" ||
+        fileMaxSeverity.get(f.path) === "critical")
+    ) {
       continue;
     }
     if (tab === "documents" && !isDocumentCategory(f.category)) {
@@ -232,25 +252,28 @@ export function groupFindings(
       continue;
     }
 
+    const disambiguatedTitle =
+      displayTitleMap.get(f.path) ?? formatDisplayFileName(f.path, f.file_name);
+
     if (q) {
       const displayName = formatDisplayFileName(f.path, f.file_name);
       const alias =
         displayName === "Windows 스티커 메모"
           ? " 스티커노트 sticky notes onenote notes.sdk"
           : "";
-      const hay = `${f.path} ${f.file_name} ${displayName}${alias} ${f.rule_name} ${f.location} ${f.paired_id ?? ""}`.toLowerCase();
+      const hay = `${f.path} ${f.file_name} ${displayName} ${disambiguatedTitle}${alias} ${f.rule_name} ${f.location} ${f.paired_id ?? ""}`.toLowerCase();
       if (!hay.includes(q)) {
         continue;
       }
     }
 
     const pairedId = f.paired_id?.trim() || null;
-    const reuseGroup = f.reuse_group?.trim() || null;
     const existing = map.get(f.path);
     if (!existing) {
       map.set(f.path, {
         path: f.path,
         fileName: f.file_name,
+        displayTitle: disambiguatedTitle,
         sizeBytes: f.size_bytes,
         modifiedEpoch: f.modified_epoch,
         removed: f.removed,
@@ -258,7 +281,7 @@ export function groupFindings(
         firstId: f.id,
         hasPairedId: pairedId !== null,
         pairedIds: pairedId ? [pairedId] : [],
-        reuseGroups: reuseGroup ? [reuseGroup] : [],
+        isEncryptedOnly: false,
         items: [f],
       });
     } else {
@@ -270,9 +293,6 @@ export function groupFindings(
         if (!existing.pairedIds.includes(pairedId)) {
           existing.pairedIds.push(pairedId);
         }
-      }
-      if (reuseGroup && !existing.reuseGroups.includes(reuseGroup)) {
-        existing.reuseGroups.push(reuseGroup);
       }
       existing.removed = existing.removed && f.removed;
       existing.items.push(f);
@@ -291,22 +311,45 @@ export function groupFindings(
     if (g.items[0]) {
       g.firstId = g.items[0].id;
     }
+    g.isEncryptedOnly =
+      g.items.length > 0 &&
+      g.items.every((item) => item.category === "encrypted_file");
   }
+
   groups.sort((a, b) => {
     const sevDiff = severityRank(b.maxSeverity) - severityRank(a.maxSeverity);
     if (sevDiff !== 0) return sevDiff;
+
+    const encDiff = Number(a.isEncryptedOnly) - Number(b.isEncryptedOnly);
+    if (encDiff !== 0) return encDiff;
+
     const pairedDiff = Number(b.hasPairedId) - Number(a.hasPairedId);
     if (pairedDiff !== 0) return pairedDiff;
-    const docDiff =
-      Number(isDocumentPriorityGroup(b)) - Number(isDocumentPriorityGroup(a));
-    if (docDiff !== 0) return docDiff;
+
     const aiDiff = Number(isAiCliOnlyGroup(a)) - Number(isAiCliOnlyGroup(b));
     if (aiDiff !== 0) return aiDiff;
-    const countDiff = b.items.length - a.items.length;
-    if (countDiff !== 0) return countDiff;
-    const modDiff = (b.modifiedEpoch ?? 0) - (a.modifiedEpoch ?? 0);
-    if (modDiff !== 0) return modDiff;
-    return a.fileName.localeCompare(b.fileName, "ko-KR");
+
+    const itemCountDiff = b.items.length - a.items.length;
+    if (itemCountDiff !== 0) return itemCountDiff;
+
+    const nameDiff = a.fileName
+      .toLowerCase()
+      .localeCompare(b.fileName.toLowerCase(), "ko-KR", { numeric: true });
+    if (nameDiff !== 0) return nameDiff;
+
+    const titleDiff = a.displayTitle
+      .toLowerCase()
+      .localeCompare(b.displayTitle.toLowerCase(), "ko-KR", { numeric: true });
+    if (titleDiff !== 0) return titleDiff;
+
+    const parentDiff = rawParentPath(a.path)
+      .toLowerCase()
+      .localeCompare(rawParentPath(b.path).toLowerCase(), "ko-KR", {
+        numeric: true,
+      });
+    if (parentDiff !== 0) return parentDiff;
+
+    return a.path.localeCompare(b.path, "ko-KR", { numeric: true });
   });
   return groups;
 }
@@ -403,6 +446,218 @@ export function formatDisplayFileName(path: string, fileName: string): string {
   return fileName;
 }
 
+const GENERIC_FILENAMES = new Set([
+  "config",
+  "config.json",
+  "config.yaml",
+  "config.yml",
+  "config.toml",
+  "credentials",
+  "credentials.json",
+  "auth.json",
+  "settings.json",
+  "secrets.json",
+  "secrets.yaml",
+  "secrets.yml",
+  "secret.json",
+  "application.properties",
+  "application.yml",
+  "application.yaml",
+  "id_rsa",
+  "id_ed25519",
+  "id_ecdsa",
+  "docker-compose.yml",
+  "docker-compose.yaml",
+]);
+
+const MONOREPO_CONTAINERS = new Set([
+  "apps",
+  "app",
+  "services",
+  "service",
+  "packages",
+  "pkg",
+  "libs",
+  "modules",
+  "workspaces",
+  "projects",
+  "clients",
+  "servers",
+  "functions",
+  "workers",
+  "crates",
+  "cmd",
+]);
+
+const GENERIC_SUBDIRS = new Set([
+  "web",
+  "api",
+  "server",
+  "client",
+  "frontend",
+  "backend",
+  "app",
+  "src",
+  "config",
+  "configs",
+  "conf",
+  "env",
+  "envs",
+  "secrets",
+  "keys",
+  "certs",
+  "core",
+  "shared",
+  "common",
+  "ui",
+  "db",
+  "admin",
+  "worker",
+  "mobile",
+  "bot",
+  "docs",
+  "scripts",
+  "deploy",
+  "infra",
+  "docker",
+  "k8s",
+  "helm",
+  "terraform",
+]);
+
+const USER_ROOT_DIRS = new Set([
+  "users",
+  "home",
+  "desktop",
+  "documents",
+  "downloads",
+  "onedrive",
+  "바탕 화면",
+  "문서",
+  "다운로드",
+]);
+
+function extractParentSegments(fullPath: string): string[] {
+  const parts = fullPath.replace(/\\/g, "/").split("/").filter(Boolean);
+  if (parts.length <= 1) return [];
+  parts.pop();
+  while (parts.length > 0) {
+    const headLower = parts[0].toLowerCase();
+    if (
+      parts[0] === "?" ||
+      headLower === "unc" ||
+      headLower === "wsl.localhost" ||
+      headLower === "wsl$"
+    ) {
+      parts.shift();
+      continue;
+    }
+    if (parts.length > 1 && /^[a-z]:$/i.test(parts[0])) {
+      parts.shift();
+      continue;
+    }
+    break;
+  }
+  return parts;
+}
+
+function rawParentPath(fullPath: string): string {
+  const idx = Math.max(fullPath.lastIndexOf("/"), fullPath.lastIndexOf("\\"));
+  return idx > 0 ? fullPath.slice(0, idx) : "";
+}
+
+export function buildDisambiguatedTitles(
+  entries: readonly { path: string; fileName: string }[],
+): Map<string, string> {
+  const unique = new Map<string, string>();
+  for (const entry of entries) {
+    if (!unique.has(entry.path)) {
+      unique.set(entry.path, entry.fileName);
+    }
+  }
+
+  const nameCounts = new Map<string, number>();
+  for (const [path, fileName] of unique) {
+    if (isAppNoteDatabasePath(path, fileName)) continue;
+    const key = fileName.toLowerCase();
+    nameCounts.set(key, (nameCounts.get(key) ?? 0) + 1);
+  }
+
+  const states: Array<{
+    path: string;
+    fileName: string;
+    segs: string[];
+    depth: number;
+    title: string;
+  }> = [];
+  const result = new Map<string, string>();
+
+  for (const [path, fileName] of unique) {
+    if (isAppNoteDatabasePath(path, fileName)) {
+      result.set(path, formatDisplayFileName(path, fileName));
+      continue;
+    }
+    const lowerName = fileName.toLowerCase();
+    const needsContext =
+      fileName.startsWith(".") ||
+      GENERIC_FILENAMES.has(lowerName) ||
+      (nameCounts.get(lowerName) ?? 0) >= 2;
+    const segs = extractParentSegments(path);
+
+    let depth = 0;
+    let title = fileName;
+    if (needsContext && segs.length > 0) {
+      depth = 1;
+      if (segs.length >= 2) {
+        const last = segs[segs.length - 1].toLowerCase();
+        const prev = segs[segs.length - 2].toLowerCase();
+        if (
+          MONOREPO_CONTAINERS.has(prev) ||
+          (GENERIC_SUBDIRS.has(last) && !USER_ROOT_DIRS.has(prev))
+        ) {
+          depth = 2;
+        }
+      }
+      title = `${segs.slice(-depth).join("/")}/${fileName}`;
+    }
+
+    states.push({ path, fileName, segs, depth, title });
+  }
+
+  for (let pass = 0; pass < 3; pass += 1) {
+    const buckets = new Map<string, number[]>();
+    for (let i = 0; i < states.length; i += 1) {
+      const key = states[i].title.toLowerCase();
+      let indices = buckets.get(key);
+      if (!indices) {
+        indices = [];
+        buckets.set(key, indices);
+      }
+      indices.push(i);
+    }
+
+    let changed = false;
+    for (const indices of buckets.values()) {
+      if (indices.length < 2) continue;
+      for (const idx of indices) {
+        const st = states[idx];
+        const maxDepth = Math.min(4, st.segs.length);
+        if (st.depth < maxDepth) {
+          st.depth += 1;
+          st.title = `${st.segs.slice(-st.depth).join("/")}/${st.fileName}`;
+          changed = true;
+        }
+      }
+    }
+    if (!changed) break;
+  }
+
+  for (const st of states) {
+    result.set(st.path, st.title);
+  }
+  return result;
+}
+
 export function compactParentPath(fullPath: string): string {
   const sep = fullPath.includes("\\") ? "\\" : "/";
   const idx = fullPath.lastIndexOf(sep);
@@ -445,54 +700,6 @@ export function formatTargetRootsSummary(roots: readonly string[]): string {
   const formatted = roots.map(formatDisplayRoot);
   if (formatted.length <= 3) return formatted.join(", ");
   return `${formatted.slice(0, 3).join(", ")} 외 ${formatCount(formatted.length - 3)}개`;
-}
-
-export interface ReuseSibling {
-  path: string;
-  fileName: string;
-  displayName: string;
-  parentPath: string;
-  sharedCount: number;
-}
-
-export function getActiveReuseSiblings(
-  allFindings: readonly Finding[],
-  targetPath: string,
-  targetGroups: readonly string[],
-): ReuseSibling[] {
-  if (targetGroups.length === 0) return [];
-  const targetSet = new Set(targetGroups);
-  const byPath = new Map<
-    string,
-    { fileName: string; displayName: string; parentPath: string; shared: Set<string> }
-  >();
-
-  for (const f of allFindings) {
-    if (isResolvedFinding(f) || f.path === targetPath) continue;
-    const rg = f.reuse_group?.trim();
-    if (!rg || !targetSet.has(rg)) continue;
-    let entry = byPath.get(f.path);
-    if (!entry) {
-      entry = {
-        fileName: f.file_name,
-        displayName: formatDisplayFileName(f.path, f.file_name),
-        parentPath: compactParentPath(f.path),
-        shared: new Set<string>(),
-      };
-      byPath.set(f.path, entry);
-    }
-    entry.shared.add(rg);
-  }
-
-  return Array.from(byPath.entries())
-    .map(([path, info]) => ({
-      path,
-      fileName: info.fileName,
-      displayName: info.displayName,
-      parentPath: info.parentPath,
-      sharedCount: info.shared.size,
-    }))
-    .sort((a, b) => a.displayName.localeCompare(b.displayName, "ko-KR"));
 }
 
 export function countCleanedFiles(findings: readonly Finding[]): number {
@@ -542,4 +749,28 @@ export function buildZeroSecretReceipt(params: {
   }
   lines.push("* 파일 경로·파일명·계정 정보는 포함되지 않았습니다.");
   return lines.join("\n");
+}
+
+export interface HighlightedSnippetParts {
+  prefix: string;
+  highlight: string;
+  suffix: string;
+}
+
+export function splitMaskedSecretSnippet(
+  snippet: string,
+): HighlightedSnippetParts | null {
+  if (!snippet || snippet.includes("\n")) {
+    return null;
+  }
+  const match = /([^\s=:"'`,;()[\]{}]*\*{4,}[^\s"'`,;()[\]{}]*)/.exec(snippet);
+  if (!match || match.index === undefined) {
+    return null;
+  }
+  const highlight = match[1];
+  return {
+    prefix: snippet.slice(0, match.index),
+    highlight,
+    suffix: snippet.slice(match.index + highlight.length),
+  };
 }

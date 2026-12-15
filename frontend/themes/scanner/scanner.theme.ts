@@ -5,8 +5,9 @@ import {defineTheme} from '@astryxdesign/core/theme';
 import {scannerSettings} from './scanner.settings';
 
 const SANS_FALLBACKS =
-  '-apple-system, BlinkMacSystemFont, "Malgun Gothic", "Apple SD Gothic Neo", system-ui, sans-serif';
-const MONO_FALLBACKS = 'ui-monospace, Menlo, Consolas, monospace';
+  '-apple-system, BlinkMacSystemFont, "Segoe UI", "Apple SD Gothic Neo", "Malgun Gothic", system-ui, sans-serif';
+const MONO_FALLBACKS =
+  'ui-monospace, Menlo, Consolas, "Pretendard", "Malgun Gothic", monospace';
 
 export const scannerTheme = defineTheme({
   extends: scannerSettings,
@@ -18,17 +19,17 @@ export const scannerTheme = defineTheme({
     '--color-background-popover': ['#ffffff', '#242428'],
     '--color-background-muted': ['#f0f0f3', '#161618'],
     '--color-syntax-background': ['#f5f5f7', '#141416'],
-    '--color-neutral': ['#e8e8ed', '#2c2c30'],
+    '--color-neutral': ['#e3e3eb', '#313138'],
     '--color-overlay-hover': ['#0000000a', '#ffffff0d'],
     '--color-overlay-pressed': ['#00000014', '#ffffff18'],
     '--color-text-primary': ['#1d1d1f', '#f5f5f7'],
     '--color-text-secondary': ['#52525b', '#a8a8b3'],
     '--color-icon-primary': ['#1d1d1f', '#f5f5f7'],
     '--color-icon-secondary': ['#52525b', '#a8a8b3'],
-    '--color-accent': ['#1d1d1f', '#f5f5f7'],
-    '--color-text-accent': ['#1d1d1f', '#f5f5f7'],
-    '--color-icon-accent': ['#1d1d1f', '#f5f5f7'],
-    '--color-on-accent': ['#ffffff', '#111113'],
+    '--color-accent': ['#1e293b', '#e2e8f0'],
+    '--color-text-accent': ['#1e293b', '#e2e8f0'],
+    '--color-icon-accent': ['#1e293b', '#e2e8f0'],
+    '--color-on-accent': ['#ffffff', '#0f172a'],
     '--color-accent-muted': ['#d1d1d6', '#3a3a40'],
     '--color-border': ['#00000014', '#ffffff18'],
     '--color-border-emphasized': ['#00000024', '#ffffff29'],
@@ -53,9 +54,9 @@ export const scannerTheme = defineTheme({
     '--color-border-green': ['#bae0c2', '#2f6540'],
     '--color-icon-green': ['#115826', '#8fda9f'],
     '--color-text-green': ['#115826', '#8fda9f'],
-    '--radius-inner': '8px',
-    '--radius-element': '10px',
-    '--radius-container': '14px',
+    '--radius-inner': '4px',
+    '--radius-element': '6px',
+    '--radius-container': '8px',
   },
   adaptations: {
     rules: [
@@ -136,14 +137,55 @@ export const scannerTheme = defineTheme({
         borderWidth: '1px',
         borderStyle: 'solid',
         borderColor: 'var(--color-border)',
-        borderRadius: '10px',
+        borderRadius: 'var(--radius-container)',
         fontSize: '0.8125rem',
         lineHeight: '1.6',
       },
     },
-    'layout-panel': {
+    card: {
+      'variant:muted': {
+        borderWidth: '1px',
+        borderStyle: 'solid',
+        borderColor: 'var(--color-border)',
+      },
+    },
+    banner: {
+      base: {
+        borderWidth: '1px',
+        borderStyle: 'solid',
+        borderColor: 'var(--color-border)',
+      },
+      'status:error': {
+        borderColor: 'var(--color-border-red)',
+      },
+      'status:warning': {
+        borderColor: 'var(--color-border-emphasized)',
+      },
+      'status:info': {
+        borderColor: 'var(--color-border)',
+      },
+      'status:success': {
+        borderColor: 'var(--color-border-green)',
+      },
+    },
+    layout: {
       base: {
         backgroundColor: 'var(--color-background-body)',
+      },
+    },
+    'layout-header': {
+      base: {
+        backgroundColor: 'var(--color-background-surface)',
+      },
+    },
+    'side-nav': {
+      base: {
+        backgroundColor: 'var(--color-background-body)',
+      },
+    },
+    'layout-panel': {
+      base: {
+        backgroundColor: 'var(--color-background-surface)',
       },
     },
     'layout-content': {
@@ -153,8 +195,21 @@ export const scannerTheme = defineTheme({
     },
     item: {
       selected: {
-        backgroundColor: 'var(--color-neutral)',
+        backgroundColor: 'var(--color-info-muted)',
         color: 'var(--color-text-primary)',
+        boxShadow: 'inset 0 0 0 1px var(--color-border-emphasized)',
+        borderRadius: 'var(--radius-element)',
+      },
+    },
+    'radio-list-item': {
+      base: {
+        paddingBlock: '10px',
+        paddingInline: '12px',
+        borderRadius: 'var(--radius-element)',
+      },
+      selected: {
+        backgroundColor: 'var(--color-info-muted)',
+        boxShadow: 'inset 0 0 0 1px var(--color-border-emphasized)',
       },
     },
     dialog: {

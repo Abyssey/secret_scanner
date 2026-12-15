@@ -94,20 +94,59 @@ pub fn walk_roots_parallel<F>(
         });
     };
 
-    if has_unc_root
-        && let Ok(pool) = rayon::ThreadPoolBuilder::new()
-            .num_threads(UNC_IO_THREADS)
+    let mut join_handles: Vec<std::thread::JoinHandle<()>> = Vec::new();
+    let build_scoped_pool = |threads: Option<usize>,
+                             handles: &mut Vec<std::thread::JoinHandle<()>>| {
+        let mut builder = rayon::ThreadPoolBuilder::new()
+            .thread_name(|idx| format!("lsa-scan-{idx}"));
+        if let Some(n) = threads {
+            builder = builder.num_threads(n);
+        }
+        builder
+            .spawn_handler(|thread| {
+                let mut b = std::thread::Builder::new();
+                if let Some(name) = thread.name() {
+                    b = b.name(name.to_owned());
+                }
+                if let Some(stack_size) = thread.stack_size() {
+                    b = b.stack_size(stack_size);
+                }
+                let handle = b.spawn(move || thread.run())?;
+                handles.push(handle);
+                Ok(())
+            })
             .build()
-    {
+    };
+
+    let desired_threads = has_unc_root.then_some(UNC_IO_THREADS);
+    let pool_res = build_scoped_pool(desired_threads, &mut join_handles).or_else(|_| {
+        for handle in join_handles.drain(..) {
+            let _ = handle.join();
+        }
+        build_scoped_pool(Some(1), &mut join_handles)
+    });
+
+    if let Ok(pool) = pool_res {
         pool.install(run_walk);
-        // Synchronously release & zeroize TLS scratch/parser buffers on all UNC worker threads
-        // before dropping the pool so no freed/unjoined worker holds scan buffers.
+        // Synchronously release & zeroize TLS scratch/parser buffers on all worker threads
+        // before dropping the pool and joining every OS thread handle (`pthread_join`).
         pool.broadcast(|_| {
             crate::extractors::release_thread_local_scratch();
             crate::ast_filter::release_thread_local_parser();
         });
+        drop(pool);
+        for handle in join_handles {
+            let _ = handle.join();
+        }
     } else {
+        for handle in join_handles {
+            let _ = handle.join();
+        }
         run_walk();
+        rayon::broadcast(|_| {
+            crate::extractors::release_thread_local_scratch();
+            crate::ast_filter::release_thread_local_parser();
+        });
     }
 }
 

@@ -3561,3 +3561,159 @@ fn recheck_auto_clears_inplace_redacted_text_and_sticky_notes_wal() {
         .expect("keep.txt finding must exist");
     assert!(!keep_finding.removed);
 }
+
+#[test]
+fn post_scan_reclaims_worker_threads_and_regex_caches() {
+    #[cfg(target_os = "linux")]
+    fn read_proc_status_kb(field: &str) -> Option<usize> {
+        let txt = fs::read_to_string("/proc/self/status").ok()?;
+        for line in txt.lines() {
+            if let Some(rest) = line.strip_prefix(field) {
+                return rest.split_whitespace().next()?.parse::<usize>().ok();
+            }
+        }
+        None
+    }
+
+    #[cfg(target_os = "linux")]
+    fn count_lsa_scan_threads() -> usize {
+        let Ok(entries) = fs::read_dir("/proc/self/task") else {
+            return 0;
+        };
+        entries
+            .flatten()
+            .filter(|e| {
+                fs::read_to_string(e.path().join("comm"))
+                    .is_ok_and(|c| c.trim().starts_with("lsa-scan-"))
+            })
+            .count()
+    }
+
+    #[cfg(target_os = "linux")]
+    fn wait_for_zero_lsa_scan_threads(timeout: Duration) -> usize {
+        let deadline = std::time::Instant::now() + timeout;
+        loop {
+            let count = count_lsa_scan_threads();
+            if count == 0 || std::time::Instant::now() >= deadline {
+                return count;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    let dir = TempDir::new("mem_reclaim");
+    let oauth_secret = ["GOCSPX-", "MemReclaimVerifyClient9988"].concat();
+    for i in 0..12 {
+        fs::write(
+            dir.path.join(format!("service_{i}.env")),
+            format!("INTERNAL_API_KEY=MemReclaimSharedKey_001122_{i}\nPORT={}\n", 3000 + i),
+        )
+        .unwrap();
+        fs::write(
+            dir.path.join(format!("memo_{i}.txt")),
+            format!("id : svc_user_{i}\npw : P@ssw0rdReclaim!{i}\n"),
+        )
+        .unwrap();
+        fs::write(
+            dir.path.join(format!("ads_{i}.yaml")),
+            format!("client_secret: {oauth_secret}\n"),
+        )
+        .unwrap();
+    }
+
+    // Add valid ZIPs containing secrets and a ~512 KB log file to populate worker regex DFA caches.
+    for i in 0..3 {
+        let zip_buf = Vec::new();
+        let mut zw = zip::ZipWriter::new(std::io::Cursor::new(zip_buf));
+        let opt = zip::write::SimpleFileOptions::default();
+        zw.start_file("nested.env", opt).unwrap();
+        std::io::Write::write_all(&mut zw, b"INTERNAL_API_KEY=ZipReclaimSecret_778899\n").unwrap();
+        let zip_cur = zw.finish().unwrap();
+        fs::write(dir.path.join(format!("archive_{i}.zip")), zip_cur.into_inner()).unwrap();
+    }
+
+    let mut big_log = String::with_capacity(520 * 1024);
+    for idx in 0..6400 {
+        big_log.push_str(&format!(
+            "2026-12-14T23:00:{:02} INFO worker request processed status=200 id=req_{idx}\n",
+            idx % 60
+        ));
+    }
+    big_log.push_str("PASSWORD=LogReclaimSecret_88990011\n");
+    fs::write(dir.path.join("app.log"), big_log).unwrap();
+
+    let engine = ScannerEngine::new();
+    let req = ScanRequest {
+        preset: ScanPreset::CustomPaths,
+        custom_paths: vec![dir.path.to_string_lossy().to_string()],
+        include_encrypted: true,
+        custom_keywords: vec![],
+        include_test_files: false,
+        include_wide_memo: false,
+    };
+
+    let warmup = engine.run_blocking_scan(req.clone());
+    assert!(engine.is_ephemeral_salt_zeroed());
+    assert!(!warmup.findings.is_empty(), "fixture scan must produce findings");
+    local_secret_audit::scanner::trim_process_heap();
+
+    let first = engine.run_blocking_scan(req.clone());
+    assert!(engine.is_ephemeral_salt_zeroed());
+    assert_eq!(first.findings.len(), warmup.findings.len());
+
+    #[cfg(target_os = "linux")]
+    assert_eq!(
+        wait_for_zero_lsa_scan_threads(Duration::from_secs(3)),
+        0,
+        "all scoped lsa-scan-* worker threads must exit and join before scan returns"
+    );
+
+    #[cfg(target_os = "linux")]
+    let rss_after_1 = {
+        local_secret_audit::scanner::trim_process_heap();
+        read_proc_status_kb("RssAnon:").unwrap_or(0)
+    };
+
+    for _ in 0..4 {
+        let again = engine.run_blocking_scan(req.clone());
+        assert!(engine.is_ephemeral_salt_zeroed());
+        assert_eq!(again.findings.len(), first.findings.len());
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        assert_eq!(
+            wait_for_zero_lsa_scan_threads(Duration::from_secs(3)),
+            0,
+            "all scoped lsa-scan-* worker threads must exit and join after repeated scans"
+        );
+        local_secret_audit::scanner::trim_process_heap();
+        let rss_after_5 = read_proc_status_kb("RssAnon:").unwrap_or(0);
+        if rss_after_5 > rss_after_1 + 8192 {
+            // Confirm under extra passes rather than failing on transient parallel test noise.
+            for _ in 0..2 {
+                let extra = engine.run_blocking_scan(req.clone());
+                assert!(engine.is_ephemeral_salt_zeroed());
+                assert_eq!(extra.findings.len(), first.findings.len());
+            }
+            assert_eq!(
+                wait_for_zero_lsa_scan_threads(Duration::from_secs(3)),
+                0,
+                "all scoped lsa-scan-* worker threads must exit and join after extra passes"
+            );
+            local_secret_audit::scanner::trim_process_heap();
+            let rss_after_7 = read_proc_status_kb("RssAnon:").unwrap_or(0);
+            assert!(
+                rss_after_7 <= rss_after_5 + 2048 || rss_after_7 <= rss_after_1 + 12288,
+                "cumulative RssAnon grew across repeated scans: pass1={rss_after_1}KB, pass5={rss_after_5}KB, pass7={rss_after_7}KB"
+            );
+        }
+    }
+
+    engine.clear_secrets();
+    assert!(
+        engine.snapshot().findings.is_empty(),
+        "clear_secrets must drop all cached findings"
+    );
+    assert!(engine.is_ephemeral_salt_zeroed());
+}

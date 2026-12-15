@@ -3,7 +3,7 @@
 @font-face {
   font-family: "Pretendard";
   font-style: normal;
-  font-display: fallback;
+  font-display: swap;
   font-weight: 400;
   src: url("./fonts/Pretendard-Regular.subset.woff2") format("woff2");
 }
@@ -11,7 +11,7 @@
 @font-face {
   font-family: "Pretendard";
   font-style: normal;
-  font-display: fallback;
+  font-display: swap;
   font-weight: 500;
   src: url("./fonts/Pretendard-Medium.subset.woff2") format("woff2");
 }
@@ -19,8 +19,8 @@
 @font-face {
   font-family: "Pretendard";
   font-style: normal;
-  font-display: fallback;
-  font-weight: 600;
+  font-display: swap;
+  font-weight: 600 700;
   src: url("./fonts/Pretendard-SemiBold.subset.woff2") format("woff2");
 }
 

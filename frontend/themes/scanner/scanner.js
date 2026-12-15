@@ -92,9 +92,9 @@ export const scannerTheme = {
     "--_astryx-pre-tempo-duration-slow": "700ms",
     "--_astryx-pre-tempo-duration-slow-max": "935ms",
     "--_astryx-motion-tempo": "1",
-    "--font-family-body": "Pretendard, -apple-system, BlinkMacSystemFont, \"Malgun Gothic\", \"Apple SD Gothic Neo\", system-ui, sans-serif",
-    "--font-family-heading": "Pretendard, -apple-system, BlinkMacSystemFont, \"Malgun Gothic\", \"Apple SD Gothic Neo\", system-ui, sans-serif",
-    "--font-family-code": "ui-monospace, ui-monospace, Menlo, Consolas, monospace",
+    "--font-family-body": "Pretendard, -apple-system, BlinkMacSystemFont, \"Segoe UI\", \"Apple SD Gothic Neo\", \"Malgun Gothic\", system-ui, sans-serif",
+    "--font-family-heading": "Pretendard, -apple-system, BlinkMacSystemFont, \"Segoe UI\", \"Apple SD Gothic Neo\", \"Malgun Gothic\", system-ui, sans-serif",
+    "--font-family-code": "ui-monospace, ui-monospace, Menlo, Consolas, \"Pretendard\", \"Malgun Gothic\", monospace",
     "--color-syntax-keyword": "light-dark(#6b187c, #efa8ff)",
     "--color-syntax-string": "light-dark(#0b5615, #a4d6a3)",
     "--color-syntax-comment": "light-dark(#525252, #b9b9b9)",
@@ -119,19 +119,19 @@ export const scannerTheme = {
     "--color-background-card": "light-dark(#ffffff, #222225)",
     "--color-background-popover": "light-dark(#ffffff, #242428)",
     "--color-background-muted": "light-dark(#f0f0f3, #161618)",
-    "--color-accent": "light-dark(#1d1d1f, #f5f5f7)",
+    "--color-accent": "light-dark(#1e293b, #e2e8f0)",
     "--color-accent-muted": "light-dark(#d1d1d6, #3a3a40)",
-    "--color-neutral": "light-dark(#e8e8ed, #2c2c30)",
+    "--color-neutral": "light-dark(#e3e3eb, #313138)",
     "--color-overlay": "light-dark(#00000080, #000000CC)",
     "--color-overlay-hover": "light-dark(#0000000a, #ffffff0d)",
     "--color-overlay-pressed": "light-dark(#00000014, #ffffff18)",
     "--color-text-primary": "light-dark(#1d1d1f, #f5f5f7)",
     "--color-text-secondary": "light-dark(#52525b, #a8a8b3)",
     "--color-text-disabled": "light-dark(#919191, #525252)",
-    "--color-text-accent": "light-dark(#1d1d1f, #f5f5f7)",
+    "--color-text-accent": "light-dark(#1e293b, #e2e8f0)",
     "--color-on-dark": "#ffffff",
     "--color-on-light": "#111111",
-    "--color-on-accent": "light-dark(#ffffff, #111113)",
+    "--color-on-accent": "light-dark(#ffffff, #0f172a)",
     "--color-on-success": "light-dark(#ffffff, #111111)",
     "--color-on-error": "light-dark(#ffffff, #111113)",
     "--color-on-warning": "#111111",
@@ -146,7 +146,7 @@ export const scannerTheme = {
     "--color-on-success-muted": "light-dark(#115826, #8fda9f)",
     "--color-on-warning-muted": "light-dark(#664500, #f6d475)",
     "--color-on-error-muted": "light-dark(#9f1219, #ffb4ae)",
-    "--color-icon-accent": "light-dark(#1d1d1f, #f5f5f7)",
+    "--color-icon-accent": "light-dark(#1e293b, #e2e8f0)",
     "--color-icon-primary": "light-dark(#1d1d1f, #f5f5f7)",
     "--color-icon-secondary": "light-dark(#52525b, #a8a8b3)",
     "--color-icon-disabled": "light-dark(#919191, #525252)",
@@ -202,9 +202,9 @@ export const scannerTheme = {
     "--color-icon-gray": "light-dark(#474747, #9e9e9e)",
     "--color-text-gray": "light-dark(#1b1b1b, #d4d4d4)",
     "--radius-none": "0px",
-    "--radius-inner": "8px",
-    "--radius-element": "10px",
-    "--radius-container": "14px",
+    "--radius-inner": "4px",
+    "--radius-element": "6px",
+    "--radius-container": "8px",
     "--radius-page": "1.75rem",
     "--radius-chat": "28px",
     "--radius-full": "9999px",
@@ -323,8 +323,10 @@ export const scannerTheme = {
     "item": {
       "selected": {
         "--color-text-secondary": "light-dark(#474747, #c6c6c6)",
-        "backgroundColor": "var(--color-neutral)",
-        "color": "var(--color-text-primary)"
+        "backgroundColor": "var(--color-info-muted)",
+        "color": "var(--color-text-primary)",
+        "boxShadow": "inset 0 0 0 1px var(--color-border-emphasized)",
+        "borderRadius": "var(--radius-element)"
       }
     },
     "tree-list-item": {
@@ -471,6 +473,11 @@ export const scannerTheme = {
       },
       "variant:yellow": {
         "--color-text-secondary": "light-dark(#474747, #b9b9b9)"
+      },
+      "variant:muted": {
+        "borderWidth": "1px",
+        "borderStyle": "solid",
+        "borderColor": "var(--color-border)"
       }
     },
     "section": {
@@ -491,19 +498,64 @@ export const scannerTheme = {
         "borderWidth": "1px",
         "borderStyle": "solid",
         "borderColor": "var(--color-border)",
-        "borderRadius": "10px",
+        "borderRadius": "var(--radius-container)",
         "fontSize": "0.8125rem",
         "lineHeight": "1.6"
       }
     },
-    "layout-panel": {
+    "banner": {
+      "base": {
+        "borderWidth": "1px",
+        "borderStyle": "solid",
+        "borderColor": "var(--color-border)"
+      },
+      "status:error": {
+        "borderColor": "var(--color-border-red)"
+      },
+      "status:warning": {
+        "borderColor": "var(--color-border-emphasized)"
+      },
+      "status:info": {
+        "borderColor": "var(--color-border)"
+      },
+      "status:success": {
+        "borderColor": "var(--color-border-green)"
+      }
+    },
+    "layout": {
       "base": {
         "backgroundColor": "var(--color-background-body)"
+      }
+    },
+    "layout-header": {
+      "base": {
+        "backgroundColor": "var(--color-background-surface)"
+      }
+    },
+    "side-nav": {
+      "base": {
+        "backgroundColor": "var(--color-background-body)"
+      }
+    },
+    "layout-panel": {
+      "base": {
+        "backgroundColor": "var(--color-background-surface)"
       }
     },
     "layout-content": {
       "base": {
         "backgroundColor": "var(--color-background-surface)"
+      }
+    },
+    "radio-list-item": {
+      "base": {
+        "paddingBlock": "10px",
+        "paddingInline": "12px",
+        "borderRadius": "var(--radius-element)"
+      },
+      "selected": {
+        "backgroundColor": "var(--color-info-muted)",
+        "boxShadow": "inset 0 0 0 1px var(--color-border-emphasized)"
       }
     },
     "dialog": {
@@ -604,11 +656,11 @@ export const scannerTheme = {
       },
       "body": {
         "family": "Pretendard",
-        "fallbacks": "-apple-system, BlinkMacSystemFont, \"Malgun Gothic\", \"Apple SD Gothic Neo\", system-ui, sans-serif"
+        "fallbacks": "-apple-system, BlinkMacSystemFont, \"Segoe UI\", \"Apple SD Gothic Neo\", \"Malgun Gothic\", system-ui, sans-serif"
       },
       "heading": {
         "family": "Pretendard",
-        "fallbacks": "-apple-system, BlinkMacSystemFont, \"Malgun Gothic\", \"Apple SD Gothic Neo\", system-ui, sans-serif",
+        "fallbacks": "-apple-system, BlinkMacSystemFont, \"Segoe UI\", \"Apple SD Gothic Neo\", \"Malgun Gothic\", system-ui, sans-serif",
         "weights": {
           "1": "600",
           "2": "600",
@@ -620,7 +672,7 @@ export const scannerTheme = {
       },
       "code": {
         "family": "ui-monospace",
-        "fallbacks": "ui-monospace, Menlo, Consolas, monospace"
+        "fallbacks": "ui-monospace, Menlo, Consolas, \"Pretendard\", \"Malgun Gothic\", monospace"
       }
     },
     "motion": {

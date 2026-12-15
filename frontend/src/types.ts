@@ -93,6 +93,7 @@ export interface ScanStartPayload {
 export interface FileGroup {
   path: string;
   fileName: string;
+  displayTitle: string;
   sizeBytes: number;
   modifiedEpoch: number | null;
   removed: boolean;
@@ -100,7 +101,7 @@ export interface FileGroup {
   firstId: string;
   hasPairedId: boolean;
   pairedIds: string[];
-  reuseGroups: string[];
+  isEncryptedOnly: boolean;
   items: Finding[];
 }
 
@@ -113,6 +114,8 @@ export interface SeveritySection {
 
 export type ResultsTab =
   | "unresolved"
+  | "critical"
+  | "warning"
   | "documents"
   | "configs"
   | "encrypted";

@@ -820,10 +820,126 @@ pub fn open_file_safely(path: &Path) -> Result<String, String> {
     Err("현재 OS에서는 파일 직접 열기를 지원하지 않습니다.".to_string())
 }
 
-/// Opens the local loopback dashboard URL in the user's default browser.
+const DEFAULT_WINDOW_WIDTH: u32 = 1440;
+const DEFAULT_WINDOW_HEIGHT: u32 = 900;
+
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) fn compute_centered_window_rect(
+    work_left: i32,
+    work_top: i32,
+    work_w: i32,
+    work_h: i32,
+) -> (u32, u32, i32, i32) {
+    let clamp_axis = |target: u32, avail: i32, min_pref: i32| -> u32 {
+        if avail <= 0 {
+            return target;
+        }
+        let target_i = target as i32;
+        if avail >= target_i {
+            target
+        } else {
+            let shrunk = avail.saturating_sub(32).max(min_pref).min(avail);
+            shrunk.max(320) as u32
+        }
+    };
+    let w = clamp_axis(DEFAULT_WINDOW_WIDTH, work_w, 960);
+    let h = clamp_axis(DEFAULT_WINDOW_HEIGHT, work_h, 640);
+    let x = work_left + ((work_w - w as i32).max(0) / 2);
+    let y = work_top + ((work_h - h as i32).max(0) / 2);
+    (w, h, x, y)
+}
+
+pub(crate) fn build_app_window_args_for_rect(
+    url: &str,
+    rect: Option<(u32, u32, i32, i32)>,
+) -> Vec<String> {
+    let mut args = vec![format!("--app={url}")];
+    if let Some((w, h, x, y)) = rect {
+        args.push(format!("--window-size={w},{h}"));
+        args.push(format!("--window-position={x},{y}"));
+    } else {
+        args.push(format!(
+            "--window-size={DEFAULT_WINDOW_WIDTH},{DEFAULT_WINDOW_HEIGHT}"
+        ));
+    }
+    args
+}
+
+#[cfg(target_os = "windows")]
+fn primary_work_area() -> Option<(i32, i32, i32, i32)> {
+    const SPI_GETWORKAREA: u32 = 0x0030;
+    const SM_CXSCREEN: i32 = 0;
+    const SM_CYSCREEN: i32 = 1;
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct Rect {
+        left: i32,
+        top: i32,
+        right: i32,
+        bottom: i32,
+    }
+
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn SystemParametersInfoW(
+            ui_action: u32,
+            ui_param: u32,
+            pv_param: *mut Rect,
+            f_win_ini: u32,
+        ) -> i32;
+        fn GetSystemMetrics(n_index: i32) -> i32;
+    }
+
+    let mut rect = Rect::default();
+    // SAFETY: `rect` is a valid aligned `Rect` out-pointer for `SPI_GETWORKAREA`.
+    let ok = unsafe { SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut rect, 0) };
+    if ok != 0 {
+        let w = rect.right - rect.left;
+        let h = rect.bottom - rect.top;
+        if w > 0 && h > 0 {
+            return Some((rect.left, rect.top, w, h));
+        }
+    }
+    // SAFETY: `GetSystemMetrics` takes scalar screen metric IDs with no pointer arguments.
+    let screen_w = unsafe { GetSystemMetrics(SM_CXSCREEN) };
+    let screen_h = unsafe { GetSystemMetrics(SM_CYSCREEN) };
+    if screen_w > 0 && screen_h > 0 {
+        Some((0, 0, screen_w, screen_h))
+    } else {
+        None
+    }
+}
+
+/// Opens the local loopback dashboard URL in a centered standalone 1440×900 browser app window
+/// when Edge/Chrome/Chromium is available, falling back cleanly to the OS default browser.
 pub fn open_url_in_browser(url: &str) -> Result<(), String> {
     #[cfg(target_os = "windows")]
+    let args = build_app_window_args_for_rect(
+        url,
+        primary_work_area().map(|(l, t, w, h)| compute_centered_window_rect(l, t, w, h)),
+    );
+    #[cfg(not(target_os = "windows"))]
+    let args = build_app_window_args_for_rect(url, None);
+
+    #[cfg(target_os = "windows")]
     {
+        let mut candidates: Vec<PathBuf> = Vec::new();
+        for env_key in ["ProgramFiles(x86)", "ProgramFiles"] {
+            if let Some(base) = std::env::var_os(env_key) {
+                let p = PathBuf::from(base);
+                candidates.push(p.join(r"Microsoft\Edge\Application\msedge.exe"));
+                candidates.push(p.join(r"Google\Chrome\Application\chrome.exe"));
+            }
+        }
+        if let Some(local_app) = std::env::var_os("LocalAppData") {
+            candidates.push(PathBuf::from(local_app).join(r"Google\Chrome\Application\chrome.exe"));
+        }
+        for bin in candidates {
+            if bin.is_file() && Command::new(&bin).args(&args[..]).spawn().is_ok() {
+                return Ok(());
+            }
+        }
         Command::new("rundll32")
             .args(["url.dll,FileProtocolHandler", url])
             .spawn()
@@ -833,6 +949,17 @@ pub fn open_url_in_browser(url: &str) -> Result<(), String> {
 
     #[cfg(target_os = "macos")]
     {
+        for bin in [
+            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+            "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+        ] {
+            if Path::new(bin).is_file()
+                && let Ok(child) = Command::new(bin).args(&args[..]).spawn()
+            {
+                reap_child_in_background(child);
+                return Ok(());
+            }
+        }
         let child = Command::new("open")
             .arg(url)
             .spawn()
@@ -843,11 +970,36 @@ pub fn open_url_in_browser(url: &str) -> Result<(), String> {
 
     #[cfg(target_os = "linux")]
     {
-        if crate::targets::is_wsl()
-            && let Ok(child) = Command::new("explorer.exe").arg(url).spawn()
-        {
-            reap_child_in_background(child);
-            return Ok(());
+        if crate::targets::is_wsl() {
+            for bin in [
+                "/mnt/c/Program Files (x86)/Microsoft/Edge/Application/msedge.exe",
+                "/mnt/c/Program Files/Microsoft/Edge/Application/msedge.exe",
+                "/mnt/c/Program Files/Google/Chrome/Application/chrome.exe",
+                "/mnt/c/Program Files (x86)/Google/Chrome/Application/chrome.exe",
+            ] {
+                if Path::new(bin).is_file()
+                    && let Ok(child) = Command::new(bin).args(&args[..]).spawn()
+                {
+                    reap_child_in_background(child);
+                    return Ok(());
+                }
+            }
+            if let Ok(child) = Command::new("explorer.exe").arg(url).spawn() {
+                reap_child_in_background(child);
+                return Ok(());
+            }
+        } else {
+            for bin in [
+                "google-chrome",
+                "chromium",
+                "chromium-browser",
+                "microsoft-edge",
+            ] {
+                if let Ok(child) = Command::new(bin).args(&args[..]).spawn() {
+                    reap_child_in_background(child);
+                    return Ok(());
+                }
+            }
         }
         let child = Command::new("xdg-open")
             .arg(url)
@@ -873,9 +1025,10 @@ fn reap_child_in_background(mut child: std::process::Child) {
 #[cfg(test)]
 mod tests {
     use super::{
-        FileOpenAction, classify_open_action, deepest_shell_reachable_dir,
-        format_explorer_dir_raw_arg, format_explorer_select_raw_arg, needs_quoted_explorer_arg,
-        normalize_windows_shell_path, to_win32_extended_path, win_parent_dir, wsl_to_windows_path,
+        FileOpenAction, build_app_window_args_for_rect, classify_open_action,
+        compute_centered_window_rect, deepest_shell_reachable_dir, format_explorer_dir_raw_arg,
+        format_explorer_select_raw_arg, needs_quoted_explorer_arg, normalize_windows_shell_path,
+        to_win32_extended_path, win_parent_dir, wsl_to_windows_path,
     };
     use std::path::Path;
 
@@ -1016,5 +1169,39 @@ mod tests {
             Some(r#""\\wsl.localhost\Ubuntu\tmp\comma,dir""#)
         );
         assert!(format_explorer_select_raw_arg("bad\"quote").is_none());
+    }
+
+    #[test]
+    fn builds_default_1440_app_window_args() {
+        assert_eq!(
+            build_app_window_args_for_rect("http://127.0.0.1:8080/?token=abc", None),
+            vec![
+                "--app=http://127.0.0.1:8080/?token=abc".to_string(),
+                "--window-size=1440,900".to_string(),
+            ]
+        );
+        assert_eq!(
+            compute_centered_window_rect(0, 0, 1920, 1040),
+            (1440, 900, 240, 70)
+        );
+        assert_eq!(
+            compute_centered_window_rect(100, 20, 2560, 1400),
+            (1440, 900, 660, 270)
+        );
+        assert_eq!(
+            compute_centered_window_rect(0, 0, 1366, 728),
+            (1334, 696, 16, 16)
+        );
+        assert_eq!(
+            build_app_window_args_for_rect(
+                "http://127.0.0.1:8080/?token=abc",
+                Some((1440, 900, 240, 70))
+            ),
+            vec![
+                "--app=http://127.0.0.1:8080/?token=abc".to_string(),
+                "--window-size=1440,900".to_string(),
+                "--window-position=240,70".to_string(),
+            ]
+        );
     }
 }

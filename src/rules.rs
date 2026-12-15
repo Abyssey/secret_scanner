@@ -201,6 +201,73 @@ impl RuleEngine {
         Self::with_rule_pack(RulePack::builtin_default())
     }
 
+    /// Creates an O(1) per-scan view sharing immutable compiled regex NFAs and Aho-Corasick
+    /// automatons via internal `Arc`s while starting with empty `Regex` `Pool<Cache>` scratch
+    /// pools and a zeroed ephemeral salt. Dropping the returned instance at scan end immediately
+    /// frees all multi-thread lazy-DFA caches accumulated during the scan.
+    pub fn fresh_scan_instance(&self) -> Self {
+        Self {
+            pack: self.pack.clone(),
+            ephemeral_salt: RwLock::new(Zeroizing::new([0u8; 32])),
+            prefilter: self.prefilter.clone(),
+            prefilter_masks: self.prefilter_masks.clone(),
+            prefilter_pack_masks: self.prefilter_pack_masks.clone(),
+            aws_access_key: self.aws_access_key.clone(),
+            aws_secret_key: self.aws_secret_key.clone(),
+            github_classic: self.github_classic.clone(),
+            github_fine: self.github_fine.clone(),
+            gitlab_pat: self.gitlab_pat.clone(),
+            slack_token: self.slack_token.clone(),
+            openai_key: self.openai_key.clone(),
+            anthropic_key: self.anthropic_key.clone(),
+            google_api_key: self.google_api_key.clone(),
+            google_oauth_secret: self.google_oauth_secret.clone(),
+            hf_token: self.hf_token.clone(),
+            npm_token: self.npm_token.clone(),
+            stripe_live_key: self.stripe_live_key.clone(),
+            sendgrid_key: self.sendgrid_key.clone(),
+            telegram_bot_token: self.telegram_bot_token.clone(),
+            discord_webhook: self.discord_webhook.clone(),
+            pypi_token: self.pypi_token.clone(),
+            docker_pat: self.docker_pat.clone(),
+            supabase_token: self.supabase_token.clone(),
+            databricks_pat: self.databricks_pat.clone(),
+            payment_live_sk: self.payment_live_sk.clone(),
+            private_key_header: self.private_key_header.clone(),
+            putty_header: self.putty_header.clone(),
+            wireguard_private_key: self.wireguard_private_key.clone(),
+            npm_auth_token: self.npm_auth_token.clone(),
+            vault_token: self.vault_token.clone(),
+            linear_api_key: self.linear_api_key.clone(),
+            notion_token: self.notion_token.clone(),
+            notion_legacy_token: self.notion_legacy_token.clone(),
+            groq_api_key: self.groq_api_key.clone(),
+            perplexity_api_key: self.perplexity_api_key.clone(),
+            xai_api_key: self.xai_api_key.clone(),
+            azure_account_key: self.azure_account_key.clone(),
+            db_uri: self.db_uri.clone(),
+            http_basic_auth_url: self.http_basic_auth_url.clone(),
+            jwt_token: self.jwt_token.clone(),
+            generic_en_assign: self.generic_en_assign.clone(),
+            generic_ko_assign: self.generic_ko_assign.clone(),
+            explicit_id_assign: self.explicit_id_assign.clone(),
+            explicit_pw_assign: self.explicit_pw_assign.clone(),
+            xshell_pass: self.xshell_pass.clone(),
+            filezilla_pass: self.filezilla_pass.clone(),
+            winscp_pass: self.winscp_pass.clone(),
+            table_account_hdr: self.table_account_hdr.clone(),
+            table_password_hdr: self.table_password_hdr.clone(),
+            memo_ipv4: self.memo_ipv4.clone(),
+            memo_email: self.memo_email.clone(),
+            memo_account: self.memo_account.clone(),
+            memo_id_assign: self.memo_id_assign.clone(),
+            memo_service_en: self.memo_service_en.clone(),
+            memo_service_ko: self.memo_service_ko.clone(),
+            uuid_re: self.uuid_re.clone(),
+            semver_re: self.semver_re.clone(),
+        }
+    }
+
     pub fn with_rule_pack(pack: RulePack) -> Self {
         let keyword_specs: &[(&str, u64)] = &[
             ("akia", B_AWS_ACCESS),

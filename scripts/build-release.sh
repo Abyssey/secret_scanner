@@ -11,6 +11,10 @@ echo "[1/7] Building Astryx frontend & running astryx doctor..."
   cd "${ROOT_DIR}/frontend"
   npm run typecheck
   npm run build
+  grep -q 'Pretendard-Regular.subset.woff2' dist/assets/app.css || {
+    echo "error: Pretendard @font-face missing from dist/assets/app.css (check scanner.fonts.css)" >&2
+    exit 1
+  }
   npx astryx doctor --built .
 )
 

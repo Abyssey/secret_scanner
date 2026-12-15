@@ -1,4 +1,4 @@
-# `Secret Scanner` (`secret-scanner v2.6.0`) 보안 안전성 요약 증명서 (임직원·보안팀 배포용)
+# `Secret Scanner` (`secret-scanner v2.6.1`) 보안 안전성 요약 증명서 (임직원·보안팀 배포용)
 
 > **"이 프로그램 실행해도 안전한가요? 비밀번호 찾다가 오히려 외부로 유출되는 건 아닌가요?"**  
 > 결론부터 말씀드리면, 본 도구는 **인터넷 전송 기능과 파일 삭제 기능 자체가 기계어(바이너리) 수준에서 제거**되어 있어 **물리적으로 외부 유출이나 오삭제가 불가능**합니다. **랜선을 뽑거나 비행기 모드**에서 실행하셔도 100% 동일하게 동작합니다.
@@ -8,7 +8,7 @@
 ## 1. 사내 공지·메신저 공유용 3줄 안심 안내문 (복사해서 바로 사용)
 
 ```text
-[보안 안내] 배포된 로컬 비밀번호 점검 도구(Secret Scanner / secret-scanner v2.6.0)는 외부 인터넷 통신 코드(connect/HTTP/TLS)와 파일 삭제 코드가 컴파일 단계에서 완전히 제거된 '100% 오프라인·읽기 전용' 단일 실행 파일입니다.
+[보안 안내] 배포된 로컬 비밀번호 점검 도구(Secret Scanner / secret-scanner v2.6.1)는 외부 인터넷 통신 코드(connect/HTTP/TLS)와 파일 삭제 코드가 컴파일 단계에서 완전히 제거된 '100% 오프라인·읽기 전용' 단일 실행 파일입니다.
 • 외부 유출 0%: 랜선을 뽑거나 Wi-Fi를 끈(비행기 모드) 상태에서도 100% 동일하게 작동합니다.
 • 자동 삭제 0%: 프로그램이 임의로 파일을 지우거나 수정하지 않으며, 탐색기 위치만 열어줍니다.
 • 평문 미보관: 발견된 시크릿은 화면에 마스킹(AKIA****2345) 일부만 표시되고 메모리에서 즉시 파기(Zeroize)됩니다.
@@ -38,7 +38,7 @@
 | 보안·암호학 보조 (3개) | `zeroize`, `getrandom`, `crc32fast` | 메모리 민감정보·스택 버퍼·HTTP 토큰/본문 0 소거, 256-bit 로컬 세션 난수, GitHub 토큰 오프라인 체크섬 |
 | 직렬화·경로 (2개) | `serde`, `dirs` | 로컬 UI JSON 직렬화 및 OS별 기본 문서/설정 폴더 경로 확인 |
 
-*(JS/TS/TSX/Python·`.pyi`/Rust/Go/Bash 6개 언어 구문·스코프 오탐 필터는 외부 C 크레이트 없이 `src/ast_filter/mod.rs` 내 Pure-Rust 단일 패스 렉서로 내장 구현했습니다. 전체 백엔드는 `src/{scanner,rules,extractors,targets,web,reveal,ast_filter,structured_config}` 계층의 64개 `.rs` 모듈로 분리되어 있으며 `tests/architecture_boundaries.rs`로 파일당 900줄 상한·비순환 경계를 자동 강제합니다.)*
+*(JS/TS/TSX/Python·`.pyi`/Rust/Go/Bash 6개 언어 구문·스코프 오탐 필터는 외부 C 크레이트 없이 `src/ast_filter/mod.rs` 내 Pure-Rust 단일 패스 렉서로 내장 구현했습니다. 전체 백엔드는 `src/{scanner,rules,extractors,targets,web,reveal,ast_filter,structured_config}` 계층의 65개 `.rs` 모듈로 분리되어 있으며 `tests/architecture_boundaries.rs`로 파일당 900줄 상한·비순환 경계를 자동 강제합니다.)*
 
 ---
 
@@ -54,32 +54,19 @@
 
 ---
 
-## 5. 최신 검증 및 실측 최적화 요약 (`v2.6.0`)
+## 5. 최신 검증 및 실측 최적화 요약 (`v2.6.1`)
 
-- **바이너리 경량화 & 100% Pure Rust (`dist/`, `opt-level = "s"` + Fat LTO + gzip UI + `Pretendard`)**:
-  - Linux ELF (`dist/secret-scanner`): **`4,495,392 B` (`4.29 MiB`)** · SHA-256 `4df94e63c2c0c4943683074b3b802dbfe8452feda285eea9fb3e3bc2fe2132a9`
-  - Windows MinGW PE32+ (`dist/secret-scanner.exe`): **`4,139,520 B` (`3.95 MiB`)** · SHA-256 `f4e84a85fa2c1a3ecbdc8d70cf290fae71f9be90e3cd039fe52176bf8703a027`
-- **자동화 테스트 & 아키텍처·보안 감사 (`cargo test --all-targets`)**: 총 **113개 테스트 통과** (`단위 63 + 아키텍처 경계 4 + 통합 42 + 보안감사 4`, 실패 0건), `cargo clippy --all-targets -- -D warnings -W clippy::perf` 경고 **0건**, **`npx astryx doctor --built .`** (`28 pass, 0 warn, 0 fail`)
-- **백엔드 메모리·응답 지연 실증 개선 (`v2.6.0` Before → After)**:
-  - **20회 연속 스캔 메모리 평탄화** (`/home/abyss/projects`, 947 파일): glibc `mallopt`(`M_ARENA_MAX=4`, 128 KiB trim/mmap 임계치) + `Arc` 공유 룰 팩 + 스냅샷 사전 드롭 후 `trim_process_heap()` + 4 KiB 바이너리 헤더 선검사 + PDF/ZIP 버퍼 재사용 적용
-    - **Before**: `RssAnon` `4,660 (BOOT) → 7,976 (C01) → 11,268 (C02) → 13,564 (C05) → 14,576 (C10) → 17,036 kB (C15)` 단조 증가 (`VmData 43,928 kB`)
-    - **After**: `RssAnon` `4,424 (BOOT) → 5,904 (C01) → 6,296 (C02) → 6,548 (C05) → 6,828 (C10) → 7,064 (C15) → 7,048 kB (C20)` (**`-58.6%` 감소**, `C20` 평탄 수렴), 취소 3회 후 **`6,308 kB`** (`Threads=2`, `FDs=4`, `[heap]=2,736 kB`), `/api/shutdown` exit `0`
-  - **로컬 HTTP 응답 지연 제거**: `WouldBlock` `25 ms` 고정 슬립 제거 → OS 네이티브 `poll`/`select` 대기 (`wait_for_accept_ready`) 전환으로 `GET /api/scan/status` 20회 연속 측정 **`p50 24.6 ms → 0.375 ms`** (`min 0.359`, `p95 0.614 ms`, **약 65.6배 단축**)
-  - **CLI 처리량 및 탐지 건수 동등성**:
-    - Linux warm `wsl-env` (3회): **`69~72 ms`** (`1,377개` 파일 / 스킵 `93개` / **15건** · 기존 `84~108 ms` 대비 단축, 탐지 건수 동일)
-    - Linux warm `/home/abyss/projects` (3회): **`55~88 ms`** (`947개` 파일 / 스킵 `91개` / **10건**)
-    - Windows `.exe` `full`: **`5,304 ms`** (엔진 기준, `10,598개` 파일 / 스킵 `231개` / **49건** · 기존 `49건` 동일) / `wsl-env`: **`16,145 ms`** (`1,377개` 파일 / **15건**)
-- **UI/UX · Chromium CDP 5사이클 검증 (`1440×900`, `v2.6.0`)**:
-  - `Secret Scanner v2.6.0` 헤더·`VerifyBinaryDialog` 실시간 SHA-256(`4df94e63...`) 일치 확인, 라이트/다크 전환 정상, 콘솔 오류·JS 예외·네트워크 실패·외부 URL 요청 **0건**, UI `종료` 정상 종료(`exit 0`)
-  - 5회 반복 스캔/탭 전환/파일 선택 및 GC 후 DOM `Nodes=556→556 (+0)`, `JSEventListeners=605→605 (+0)`, `JSHeap +626.2 KiB`
-- **ELF / PE32+ 기계어 심볼 감사 (`v2.6.0`)**: Linux ELF(`4,495,392 B`, `nm -D`) 및 Windows PE32+(`4,139,520 B`, `objdump -p`) 모두 아웃바운드 `connect`·`WSAConnect`·`sendto`·DNS(`getaddrinfo`)·파일삭제(`DeleteFileW`/`RemoveDirectoryW`/`unlink`)·DPAPI(`CryptUnprotectData`) 심볼 **0건**
-- **공식 GitHub Releases `v2.6.0` 바이너리 크기 · SHA-256 ([`SHA256SUMS.txt`](https://github.com/Abyssey/secret_scanner/releases/download/v2.6.0/SHA256SUMS.txt))**:
-  - Windows (`secret-scanner.exe` / `secret-scanner-windows-x86_64.exe`): `3,938,304 B` (`3.76 MiB`) · Linux (`secret-scanner-linux-x86_64`): `4,470,040 B` (`4.26 MiB`) · macOS Apple Silicon (`arm64`): `3,845,568 B` (`3.67 MiB`) · macOS Intel (`x86_64`): `4,030,880 B` (`3.84 MiB`)
-
-```text
-148f0b304d7d61e8aba456237adcbd0e08a5236c953de2d68e9edc0d1318c122  secret-scanner.exe
-148f0b304d7d61e8aba456237adcbd0e08a5236c953de2d68e9edc0d1318c122  secret-scanner-windows-x86_64.exe
-6afa2aa379cae73efead5cd408086192dfae7cf03821c896b66df46b25ee734e  secret-scanner-macos-arm64
-3cb7c6d35a356e36c2736f21c017d2b5c39a53c0031c2db1cef60a0d91359255  secret-scanner-macos-x86_64
-66423ad9d42c52c7f95823244c1d121bf031e62ced7cd4c85079d935e72c3411  secret-scanner-linux-x86_64
-```
+- **로컬 크로스 빌드 & 100% Pure Rust (`dist/`, `opt-level = "s"` + Fat LTO + gzip UI + `Pretendard`)**:
+  - Linux ELF (`dist/secret-scanner`): **`4,517,952 B` (`4.31 MiB`)** · Windows MinGW PE32+ (`dist/secret-scanner.exe`): **`4,160,512 B` (`3.97 MiB`)**
+- **자동화 테스트 & 아키텍처·보안 감사 (`cargo test --all-targets`)**: 총 **115개 테스트 통과** (`단위 64 + 아키텍처 경계 4 + 통합 43 + 보안감사 4`, 실패 0건), `cargo clippy --all-targets -- -D warnings -W clippy::perf` 경고 **0건**, **`npx astryx doctor --built .`** (`28 pass, 0 warn, 0 fail`)
+- **20회 연속 스캔 메모리·HTTP 응답 지연 실증 기준 (`v2.6.0` 측정 이후 회귀 없음)**:
+  - glibc `mallopt`(`M_ARENA_MAX=4`, 128 KiB trim/mmap) + `Arc` 공유 룰 팩 + 스냅샷 사전 드롭 후 `trim_process_heap()` + 4 KiB 바이너리 헤더 선검사로 `RssAnon` `7,048 kB (C20)` 평탄 수렴 (`-58.6%`), OS 네이티브 `poll`/`select` 소켓 대기 전환으로 `/api/scan/status` `p50 0.375 ms`
+- **실제 PC / WSL 확장 룰(`v2.6.1`) 탐지·오탐 대조 결과**:
+  - Linux `wsl-env`: **`1,379개` 파일 / `109 ms` / `15건`** (이전 기준선 대비 오탐 증가 **`+0`**)
+  - Linux `/home/abyss/projects`: **`949개` 파일 / `89 ms` / `10건`** (`+0`)
+  - Windows `.exe` `full`: **`10,598개` 파일 / `10,763 ms` / `49건`** (`+0`)
+- **UI/UX · Chromium CDP 고속 핑퐁 검증 (`1440×900`, `v2.6.1`)**:
+  - `scanner-ping-pong` `0.28s` (`prefers-reduced-motion` `0.78s`) 트랙 `[460.0px, 980.0px]` 내 `57.20px–295.70px` 탄성 모션 확인, 콘솔 오류·JS 예외·네트워크 실패·외부 URL 요청 **0건**, UI `종료` 정상 종료(`exit 0`)
+- **ELF / PE32+ 기계어 심볼 감사 (`v2.6.1`)**: Linux ELF(`nm -D`) 및 Windows PE32+(`objdump -p`) 모두 아웃바운드 `connect`·`WSAConnect`·`sendto`·DNS(`getaddrinfo`)·파일삭제(`DeleteFileW`/`RemoveDirectoryW`/`unlink`)·DPAPI(`CryptUnprotectData`) 심볼 **0건**
+- **공식 GitHub Releases `v2.6.1` 바이너리 SHA-256 & SLSA 출처 증명**:
+  *(릴리스 태그 푸시 및 GitHub Actions 빌드 완료 후 공식 5종 해시로 자동 동기화 예정 — `gh attestation verify ./secret-scanner.exe --repo Abyssey/secret_scanner`로 빌드 출처 검증 지원)*

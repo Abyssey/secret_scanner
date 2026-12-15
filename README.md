@@ -1,4 +1,4 @@
-# Secret Scanner (`secret-scanner` `v2.6.0`)
+# Secret Scanner (`secret-scanner` `v2.6.1`)
 
 PC에 남아 있는 비밀번호 메모, `.env` 설정, 암호화 파일을 빠르게 찾아내는 오프라인·읽기 전용 로컬 비밀번호 점검 도구입니다. 긴급 보안 공지(계정 비밀번호·인증키 재발급 및 패스워드 파일 삭제) 대응용으로 Rust로 작성했습니다.
 
@@ -53,14 +53,15 @@ chmod +x ./secret-scanner-linux-x86_64
 ./secret-scanner-linux-x86_64
 ```
 
-### 오프라인 동작·무결성(SHA-256) 직접 확인
+### 오프라인 동작·무결성(SHA-256) 및 빌드 출처 검증
 
 - 초기 화면 카드 좌측 하단의 **`오프라인 검증`** 버튼을 누르면 실행 파일 스스로 계산한 실시간 64자리 **SHA-256 해시**를 확인할 수 있습니다.
 - PowerShell 해시 대조: `Get-FileHash .\secret-scanner.exe -Algorithm SHA256`
+- GitHub CLI로 공식 릴리스 빌드 출처(SLSA Provenance) 검증: `gh attestation verify .\secret-scanner.exe --repo Abyssey/secret_scanner`
 
 ---
 
-## 3. 무엇을 어떻게 찾나요? (`v2.6.0`)
+## 3. 무엇을 어떻게 찾나요? (`v2.6.1`)
 
 - **문서 · 메모 · 앱 DB · 이메일 · 휴지통**
   - 일반 텍스트·표(`.txt`, `.md`, `.csv`, `.tsv`: UTF-8·UTF-16·한국 Windows CP949/EUC-KR 자동 해독), Office(`.xlsx`, `.docx`, `.pptx` 및 구형 `.xls`, `.doc`, `.ppt`), 한글(`.hwp`, `.hwpx`), PDF, `.zip` 내부 파일, 이메일(`.eml`, `.msg`)을 디스크에 쓰지 않고 메모리에서만 읽습니다.
@@ -68,7 +69,7 @@ chmod +x ./secret-scanner-linux-x86_64
   - Windows 11 메모장 임시 탭(`TabState/*.bin`), OneNote(`.one`), IDE 미저장 백업(VS Code·Cursor·Windsurf·JetBrains), Notepad++ 백업, Windows 휴지통(`$Recycle.Bin`의 `$R` 본문 + `$I` 원래 경로 해석)까지 포함합니다.
 - **환경설정 · API 키 · 원격/DB 툴 · AI CLI 세션**
   - `.env*`, `.envrc`, JSON·YAML·TOML·XML 설정 파일의 비밀번호·접두어 키(`POSTGRES_PASSWORD`, `JWT_SECRET`, `ACCESS_TOKEN`, `clientSecret` 등)와 한 줄 다중 시크릿을 검사합니다.
-  - SSH·AWS·Kubernetes·Docker·npm·Git·WireGuard·Google OAuth·Notion·Linear·Postman 및 원격·DB 툴(DBeaver·FileZilla·WinSCP·Xshell) 자격증명을 탐지합니다.
+  - SSH·AWS(SSO/CLI 캐시 포함)·Kubernetes·Docker/Podman(`auths.*.auth` Base64 평문 포함)·Terraform(`terraform.tfstate`, `.terraformrc`)·npm·Git·WireGuard·Google OAuth·Notion·Linear·Postman·OpenRouter·Tailscale·1Password SA·Atlassian 등 주요 벤더 토큰 36종과 MCP/HTTP 헤더(`Authorization: Bearer/Basic`, `X-API-Key`, `x-auth-token`), CLI 인라인 비밀번호 플래그(`curl -u`, `sshpass -p`, `docker login -p`, `mysql -p`), 셸·DB 히스토리 및 원격·DB 툴(DBeaver·FileZilla·WinSCP·Xshell) 자격증명을 탐지합니다.
   - Claude Code(`.claude/.credentials.json` 등), Codex(`.codex/auth.json`), Gemini CLI(`.gemini/oauth_creds.json`) 세션 토큰은 **`환경·설정 파일`** 필터에 통합 분류해 로그아웃·토큰 갱신 안내를 제공합니다.
   - 사내 전용 패턴이 필요하면 `--rules <custom.toml>`로 커스텀 TOML 룰 팩을 적용하거나 기본 룰을 재정의할 수 있습니다.
 - **암호화 파일**

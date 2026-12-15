@@ -1,6 +1,6 @@
 # 보안 아키텍처 및 감사 가이드 (Security Audit Guide)
 
-`Secret Scanner` (`secret-scanner v2.6.0`)은 긴급 보안 공지 대응 시 **점검 도구 자체를 통한 2차 유출(역해킹)·오삭제·사내 EDR 오탐을 구조적으로 차단**하도록 설계된 100% 오프라인·읽기 전용 로컬 파일 보안 점검 도구입니다. (`src/{scanner,rules,extractors,targets,web,reveal,ast_filter,structured_config}` 계층 64개 Rust 모듈 + `tests/architecture_boundaries.rs` 경계 테스트 적용)
+`Secret Scanner` (`secret-scanner v2.6.1`)은 긴급 보안 공지 대응 시 **점검 도구 자체를 통한 2차 유출(역해킹)·오삭제·사내 EDR 오탐을 구조적으로 차단**하도록 설계된 100% 오프라인·읽기 전용 로컬 파일 보안 점검 도구입니다. (`src/{scanner,rules,extractors,targets,web,reveal,ast_filter,structured_config}` 계층 65개 Rust 모듈 + `tests/architecture_boundaries.rs` 경계 테스트 적용)
 
 ## 1. 5대 보안 불변 원칙 (Automated Audit Enforced)
 
@@ -32,6 +32,10 @@
 5. **사내 백신 / EDR 오탐(인포스틸러 오인) 방지**
    - 브라우저 저장 비밀번호 DB나 Windows DPAPI(`CryptUnprotectData`) / macOS 키체인 복호화를 전혀 수행하지 않고, 순수 사용자 로컬 파일만 읽기 전용으로 스캔합니다.
 
+6. **CI/CD 빌드 및 배포 공급망 하드닝 ([`.github/workflows/release.yml`](.github/workflows/release.yml))**
+   - 모든 GitHub Actions 스텝을 태그 대신 40자리 불변 커밋 SHA에 고정하고, 워크플로 최상위 권한을 `contents: read`로 제한하며 체크아웃 시 `persist-credentials: false`를 적용합니다.
+   - `cargo test --locked`, `cargo clippy --locked`, `cargo build --release --locked`, `npm ci`로 잠금 파일 무결성을 강제하고, `release` 잡에 한해 최소 OIDC 권한(`id-token: write`, `attestations: write`)으로 `actions/attest-build-provenance` SLSA 빌드 출처 증명을 생성합니다. (`v*` 태그 및 수동 실행 전용으로 외부 PR 컨텍스트 미노출)
+
 ## 2. 보안팀 직접 검증 명령
 
 ```bash
@@ -43,4 +47,7 @@ cargo test --test security_audit
 
 # 3) ELF / PE32+ 바이너리 기계어 Import Table 검증 & 체크섬 확인
 ./scripts/build-release.sh
+
+# 4) 공식 릴리스 바이너리 SLSA 빌드 출처(Provenance) 검증
+gh attestation verify ./secret-scanner.exe --repo Abyssey/secret_scanner
 ```

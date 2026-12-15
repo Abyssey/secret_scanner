@@ -15,10 +15,12 @@ echo "[1/7] Building Astryx frontend & running astryx doctor..."
     echo "error: Pretendard @font-face missing from dist/assets/app.css (check scanner.fonts.css)" >&2
     exit 1
   }
-  grep -q 'scanner-ping-pong' dist/assets/app.css || {
-    echo "error: @keyframes scanner-ping-pong missing from dist/assets/app.css (check scanner.fonts.css)" >&2
-    exit 1
-  }
+  for token in '--scanner-start' 'scanner-edge-start' 'scanner-edge-end'; do
+    grep -q -- "${token}" dist/assets/app.css || {
+      echo "error: dual-edge progress animation (${token}) missing from dist/assets/app.css (check scanner.fonts.css)" >&2
+      exit 1
+    }
+  done
   grep -q 'inspector-backdrop-shrink' dist/assets/app.css || {
     echo "error: inspector shrinking header keyframes missing from dist/assets/app.css (check scanner.fonts.css)" >&2
     exit 1

@@ -540,14 +540,15 @@
   }
 
   .astryx-progress-bar-fill {
-    width: 32%;
-    transform-origin: left center;
-    will-change: transform;
-    animation-name: scanner-ping-pong;
-    animation-direction: alternate;
-    animation-duration: 0.28s;
-    animation-timing-function: linear;
-    animation-iteration-count: infinite;
+    width: 100%;
+    transform: none;
+    clip-path: inset(0 var(--scanner-end, 88%) 0 var(--scanner-start, 0%) round 9999px);
+    will-change: clip-path;
+    animation-name: scanner-edge-start, scanner-edge-end;
+    animation-direction: normal, normal;
+    animation-duration: 1.2s, 1.2s;
+    animation-timing-function: linear, linear;
+    animation-iteration-count: infinite, infinite;
   }
 
   .astryx-card {
@@ -825,14 +826,15 @@
 @media (prefers-reduced-motion: reduce) {
   @scope ([data-astryx-theme="scanner"]) to ([data-astryx-theme]) {
     .astryx-progress-bar-fill {
-    width: 32%;
-    transform-origin: left center;
-    will-change: transform;
-    animation-name: scanner-ping-pong;
-    animation-direction: alternate;
-    animation-duration: 0.78s;
-    animation-timing-function: linear;
-    animation-iteration-count: infinite;
+    width: 100%;
+    transform: none;
+    clip-path: inset(0 var(--scanner-end, 88%) 0 var(--scanner-start, 0%) round 9999px);
+    will-change: clip-path;
+    animation-name: scanner-edge-start, scanner-edge-end;
+    animation-direction: normal, normal;
+    animation-duration: 3.2s, 3.2s;
+    animation-timing-function: linear, linear;
+    animation-iteration-count: infinite, infinite;
   }
   }
 }

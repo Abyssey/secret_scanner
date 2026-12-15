@@ -436,14 +436,15 @@ export const scannerTheme = {
         "backgroundColor": "light-dark(var(--color-text-secondary), #b9b9b9)"
       },
       "base": {
-        "width": "32%",
-        "transformOrigin": "left center",
-        "willChange": "transform",
-        "animationName": "scanner-ping-pong",
-        "animationDirection": "alternate",
-        "animationDuration": "0.28s",
-        "animationTimingFunction": "linear",
-        "animationIterationCount": "infinite"
+        "width": "100%",
+        "transform": "none",
+        "clipPath": "inset(0 var(--scanner-end, 88%) 0 var(--scanner-start, 0%) round 9999px)",
+        "willChange": "clip-path",
+        "animationName": "scanner-edge-start, scanner-edge-end",
+        "animationDirection": "normal, normal",
+        "animationDuration": "1.2s, 1.2s",
+        "animationTimingFunction": "linear, linear",
+        "animationIterationCount": "infinite, infinite"
       }
     },
     "card": {
@@ -644,14 +645,15 @@ export const scannerTheme = {
           "components": {
             "progress-bar-fill": {
               "base": {
-                "width": "32%",
-                "transformOrigin": "left center",
-                "willChange": "transform",
-                "animationName": "scanner-ping-pong",
-                "animationDirection": "alternate",
-                "animationDuration": "0.78s",
-                "animationTimingFunction": "linear",
-                "animationIterationCount": "infinite"
+                "width": "100%",
+                "transform": "none",
+                "clipPath": "inset(0 var(--scanner-end, 88%) 0 var(--scanner-start, 0%) round 9999px)",
+                "willChange": "clip-path",
+                "animationName": "scanner-edge-start, scanner-edge-end",
+                "animationDirection": "normal, normal",
+                "animationDuration": "3.2s, 3.2s",
+                "animationTimingFunction": "linear, linear",
+                "animationIterationCount": "infinite, infinite"
               }
             }
           }

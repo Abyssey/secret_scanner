@@ -24,28 +24,44 @@
   src: url("./fonts/Pretendard-SemiBold.subset.woff2") format("woff2");
 }
 
-/* Ultra-fast elastic whip-stretch ping-pong sweep for 32%-wide indeterminate bar (11% coil at walls -> 58% streak mid-span). */
-@keyframes scanner-ping-pong {
+/* Dual-edge S-curve elastic ping-pong: independent leading/trailing edges with zero-velocity turnarounds and crisp pill caps (12% <-> ~50%). */
+@property --scanner-start {
+  syntax: "<percentage>";
+  inherits: false;
+  initial-value: 0%;
+}
+
+@property --scanner-end {
+  syntax: "<percentage>";
+  inherits: false;
+  initial-value: 88%;
+}
+
+@keyframes scanner-edge-start {
   0% {
-    transform: translateX(0%) scaleX(0.34375);
-  }
-  10% {
-    transform: translateX(10.94%) scaleX(0.75);
-  }
-  25% {
-    transform: translateX(31.25%) scaleX(1.4375);
+    --scanner-start: 0%;
+    animation-timing-function: cubic-bezier(0.72, 0, 0.46, 1);
   }
   50% {
-    transform: translateX(65.625%) scaleX(1.8125);
-  }
-  75% {
-    transform: translateX(137.5%) scaleX(1.4375);
-  }
-  90% {
-    transform: translateX(226.56%) scaleX(0.75);
+    --scanner-start: 88%;
+    animation-timing-function: cubic-bezier(0.40, 0, 0.22, 1);
   }
   100% {
-    transform: translateX(278.125%) scaleX(0.34375);
+    --scanner-start: 0%;
+  }
+}
+
+@keyframes scanner-edge-end {
+  0% {
+    --scanner-end: 88%;
+    animation-timing-function: cubic-bezier(0.40, 0, 0.22, 1);
+  }
+  50% {
+    --scanner-end: 0%;
+    animation-timing-function: cubic-bezier(0.72, 0, 0.46, 1);
+  }
+  100% {
+    --scanner-end: 88%;
   }
 }
 

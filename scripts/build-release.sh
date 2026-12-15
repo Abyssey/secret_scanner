@@ -19,6 +19,10 @@ echo "[1/7] Building Astryx frontend & running astryx doctor..."
     echo "error: @keyframes scanner-ping-pong missing from dist/assets/app.css (check scanner.fonts.css)" >&2
     exit 1
   }
+  grep -q 'inspector-backdrop-shrink' dist/assets/app.css || {
+    echo "error: inspector shrinking header keyframes missing from dist/assets/app.css (check scanner.fonts.css)" >&2
+    exit 1
+  }
   npx astryx doctor --built .
 )
 

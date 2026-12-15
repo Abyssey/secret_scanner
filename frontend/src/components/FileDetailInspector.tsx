@@ -18,7 +18,6 @@ import {
   HStack,
   Layout,
   LayoutContent,
-  LayoutHeader,
   StackItem,
   VStack,
 } from "@astryxdesign/core/Layout";
@@ -54,6 +53,8 @@ export function FileDetailInspector({
   const [copied, setCopied] = useState(false);
   const copyTimerRef = useRef<number | null>(null);
   const findingsScrollRef = useRef<HTMLDivElement>(null);
+  const headerRef = useRef<HTMLElement>(null);
+  const bodyRef = useRef<HTMLElement>(null);
 
   useEffect(() => {
     setCopied(false);
@@ -61,7 +62,60 @@ export function FileDetailInspector({
       window.clearTimeout(copyTimerRef.current);
       copyTimerRef.current = null;
     }
-    findingsScrollRef.current?.scrollTo({ top: 0 });
+    const scroller = findingsScrollRef.current;
+    const headerEl = headerRef.current;
+    const bodyEl = bodyRef.current;
+    scroller?.scrollTo({ top: 0 });
+    headerEl?.setAttribute("data-inspector-scrolled", "false");
+
+    if (!scroller || !headerEl) {
+      return;
+    }
+
+    const syncScrollable = () => {
+      const canScroll = scroller.scrollHeight > scroller.clientHeight + 4;
+      scroller.setAttribute("data-inspector-scrollable", canScroll ? "true" : "false");
+      if (!canScroll) {
+        headerEl.setAttribute("data-inspector-scrolled", "false");
+      }
+      return canScroll;
+    };
+
+    syncScrollable();
+
+    let resizeObserver: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== "undefined") {
+      resizeObserver = new ResizeObserver(() => {
+        syncScrollable();
+      });
+      resizeObserver.observe(scroller);
+      if (bodyEl) {
+        resizeObserver.observe(bodyEl);
+      }
+    }
+
+    const supportsScrollTimeline =
+      typeof CSS !== "undefined" &&
+      typeof CSS.supports === "function" &&
+      CSS.supports("(animation-timeline: scroll()) and (animation-range: 0% 100%)");
+    if (supportsScrollTimeline) {
+      return () => {
+        resizeObserver?.disconnect();
+      };
+    }
+
+    const syncScrollState = () => {
+      const canScroll = syncScrollable();
+      headerEl.setAttribute(
+        "data-inspector-scrolled",
+        canScroll && scroller.scrollTop > 24 ? "true" : "false",
+      );
+    };
+    scroller.addEventListener("scroll", syncScrollState, { passive: true });
+    return () => {
+      resizeObserver?.disconnect();
+      scroller.removeEventListener("scroll", syncScrollState);
+    };
   }, [group?.path]);
 
   useEffect(() => {
@@ -143,26 +197,81 @@ export function FileDetailInspector({
     <Layout
       height="fill"
       padding={0}
-      header={
-        <LayoutHeader hasDivider padding={6} paddingBlockEnd={3}>
-          <VStack gap={4} width="100%">
-            <VStack gap={3}>
-              <VStack gap={1.5}>
-                <HStack gap={2} vAlign="center" wrap="wrap">
+      content={
+        <LayoutContent
+          ref={findingsScrollRef}
+          isScrollable
+          padding={0}
+          label="탐지 근거 목록"
+          data-inspector-role="scrollport"
+        >
+          <VStack
+            ref={headerRef}
+            as="header"
+            aria-label="파일 상세 헤더"
+            width="100%"
+            gap={0}
+            data-inspector-role="sticky-header"
+          >
+            <VStack
+              gap={2}
+              paddingInline={6}
+              paddingBlockStart={4}
+              width="100%"
+              data-inspector-role="header-inner"
+            >
+              <HStack
+                gap={2}
+                vAlign="center"
+                wrap="nowrap"
+                width="100%"
+                data-inspector-role="header-eyebrow"
+              >
+                <StackItem size="static">
                   <HStack gap={1.5} vAlign="center">
                     <StatusDot variant={statusDotVariant(group)} label={severityLabel} />
                     <Text type="supporting" weight="semibold" color="primary">
                       {severityLabel}
                     </Text>
                   </HStack>
-                  <Text type="supporting" color="secondary" hasTabularNumbers>
+                </StackItem>
+                <StackItem size="fill">
+                  <Text type="supporting" color="secondary" hasTabularNumbers maxLines={1}>
                     {eyebrowMeta.join(" · ")}
                   </Text>
-                </HStack>
+                </StackItem>
+              </HStack>
 
-                <HStack gap={3} vAlign="center" wrap="wrap">
-                  <Heading level={2}>{displayTitle}</Heading>
-                  <HStack gap={2} vAlign="center">
+              <HStack
+                hAlign="between"
+                vAlign="center"
+                gap={3}
+                wrap="nowrap"
+                width="100%"
+                data-inspector-role="header-primary"
+              >
+                <StackItem size="fill">
+                  <HStack gap={2} vAlign="center" wrap="nowrap" width="100%">
+                    <StackItem size="static" data-inspector-role="header-compact-dot">
+                      <StatusDot variant={statusDotVariant(group)} label={severityLabel} />
+                    </StackItem>
+                    <StackItem size="fill" data-inspector-role="header-title-wrap">
+                      <Heading level={2} data-inspector-role="header-title">
+                        {displayTitle}
+                      </Heading>
+                    </StackItem>
+                  </HStack>
+                </StackItem>
+                <StackItem size="static">
+                  <HStack gap={2} vAlign="center" wrap="nowrap">
+                    <Text
+                      type="supporting"
+                      color="secondary"
+                      hasTabularNumbers
+                      data-inspector-role="header-compact-count"
+                    >
+                      {`${formatCount(group.items.length)}건 탐지`}
+                    </Text>
                     <Button
                       variant="primary"
                       size="md"
@@ -180,10 +289,15 @@ export function FileDetailInspector({
                       onClick={() => onReveal(group.firstId)}
                     />
                   </HStack>
-                </HStack>
-              </VStack>
+                </StackItem>
+              </HStack>
 
-              <HStack gap={1.5} vAlign="center" width="100%">
+              <HStack
+                gap={1.5}
+                vAlign="center"
+                width="100%"
+                data-inspector-role="header-path"
+              >
                 <StackItem size="fill">
                   <Text type="code" color="secondary" maxLines={1} hasTruncateTooltip>
                     {group.path}
@@ -201,7 +315,16 @@ export function FileDetailInspector({
                 </StackItem>
               </HStack>
             </VStack>
+          </VStack>
 
+          <VStack
+            ref={bodyRef}
+            gap={4}
+            paddingInline={6}
+            paddingBlockEnd={6}
+            width="100%"
+            data-inspector-role="body"
+          >
             <Banner
               status={bannerStatus}
               title={bannerTitle}
@@ -214,23 +337,7 @@ export function FileDetailInspector({
                 {`탐지 근거 (${formatCount(group.items.length)}건)`}
               </Text>
             </HStack>
-          </VStack>
-        </LayoutHeader>
-      }
-      content={
-        <LayoutContent
-          ref={findingsScrollRef}
-          isScrollable
-          padding={0}
-          label="탐지 근거 목록"
-        >
-          <VStack
-            gap={4}
-            paddingInline={6}
-            paddingBlockStart={4}
-            paddingBlockEnd={6}
-            width="100%"
-          >
+
             {group.items.map((item) => {
               const lineNo = parseLineNumber(item.location);
               const showSnippet =

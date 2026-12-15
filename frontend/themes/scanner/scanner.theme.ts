@@ -76,11 +76,13 @@ export const scannerTheme = defineTheme({
           components: {
             'progress-bar-fill': {
               base: {
-                width: '38%',
+                width: '32%',
+                transformOrigin: 'left center',
+                willChange: 'transform',
                 animationName: 'scanner-ping-pong',
                 animationDirection: 'alternate',
-                animationDuration: '1.1s',
-                animationTimingFunction: 'ease-in-out',
+                animationDuration: '1.05s',
+                animationTimingFunction: 'linear',
                 animationIterationCount: 'infinite',
               },
             },
@@ -124,11 +126,13 @@ export const scannerTheme = defineTheme({
     },
     'progress-bar-fill': {
       base: {
-        width: '38%',
+        width: '32%',
+        transformOrigin: 'left center',
+        willChange: 'transform',
         animationName: 'scanner-ping-pong',
         animationDirection: 'alternate',
-        animationDuration: '0.58s',
-        animationTimingFunction: 'ease-in-out',
+        animationDuration: '0.44s',
+        animationTimingFunction: 'linear',
         animationIterationCount: 'infinite',
       },
     },

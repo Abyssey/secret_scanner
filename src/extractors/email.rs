@@ -57,13 +57,7 @@ pub fn extract_eml_sections(bytes: &[u8]) -> Vec<(String, String)> {
         if let Some(bnd) = boundary {
             extract_multipart(body_block, &bnd, 0, &mut out);
         } else {
-            append_decoded_part(
-                body_block,
-                &root_ct,
-                &root_cte,
-                &root_charset,
-                &mut out,
-            );
+            append_decoded_part(body_block, &root_ct, &root_cte, &root_charset, &mut out);
         }
     } else {
         let mut end = MAX_EMAIL_OUTPUT_BYTES.min(raw.len());
@@ -120,7 +114,10 @@ pub fn extract_msg_sections(bytes: &[u8]) -> Vec<(String, String)> {
 fn read_msg_utf16_stream(comp: &mut CompoundFile<Cursor<&[u8]>>, path: &str) -> Option<String> {
     let stream = comp.open_stream(path).ok()?;
     let mut raw = Vec::new();
-    stream.take(MAX_PART_DECODE_BYTES as u64).read_to_end(&mut raw).ok()?;
+    stream
+        .take(MAX_PART_DECODE_BYTES as u64)
+        .read_to_end(&mut raw)
+        .ok()?;
     let units: Vec<u16> = raw
         .as_chunks::<2>()
         .0
@@ -137,7 +134,10 @@ fn read_msg_utf16_stream(comp: &mut CompoundFile<Cursor<&[u8]>>, path: &str) -> 
 fn read_msg_ansi_stream(comp: &mut CompoundFile<Cursor<&[u8]>>, path: &str) -> Option<String> {
     let stream = comp.open_stream(path).ok()?;
     let mut raw = Zeroizing::new(Vec::new());
-    stream.take(MAX_PART_DECODE_BYTES as u64).read_to_end(&mut raw).ok()?;
+    stream
+        .take(MAX_PART_DECODE_BYTES as u64)
+        .read_to_end(&mut raw)
+        .ok()?;
     let end = raw.iter().position(|&b| b == 0).unwrap_or(raw.len());
     if end == 0 {
         return None;
@@ -150,10 +150,16 @@ fn read_msg_ansi_stream(comp: &mut CompoundFile<Cursor<&[u8]>>, path: &str) -> O
     Some(cow.into_owned())
 }
 
-fn read_msg_binary_text_stream(comp: &mut CompoundFile<Cursor<&[u8]>>, path: &str) -> Option<String> {
+fn read_msg_binary_text_stream(
+    comp: &mut CompoundFile<Cursor<&[u8]>>,
+    path: &str,
+) -> Option<String> {
     let stream = comp.open_stream(path).ok()?;
     let mut raw = Zeroizing::new(Vec::new());
-    stream.take(MAX_PART_DECODE_BYTES as u64).read_to_end(&mut raw).ok()?;
+    stream
+        .take(MAX_PART_DECODE_BYTES as u64)
+        .read_to_end(&mut raw)
+        .ok()?;
     let end = raw.iter().rposition(|&b| b != 0).map_or(0, |i| i + 1);
     if end == 0 {
         return None;

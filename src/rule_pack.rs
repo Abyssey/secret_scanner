@@ -161,7 +161,11 @@ remediation = "사내 SSO 토큰을 즉시 재발급하세요."
         let parsed = RulePack::from_toml_str(custom).unwrap();
         assert_eq!(parsed.rules.len(), 1);
         assert_eq!(parsed.rules[0].id, "custom.corp_token");
-        assert!(parsed.rules[0].regex.is_match("KEY=corpsso_AbCdEfGh1234567890"));
+        assert!(
+            parsed.rules[0]
+                .regex
+                .is_match("KEY=corpsso_AbCdEfGh1234567890")
+        );
 
         let override_toml = r#"
 [[rules]]
@@ -174,7 +178,7 @@ regex = '\b(dp\.st\.[A-Za-z0-9]{30,})\b'
 group = 1
 remediation = "Override remediation"
 "#;
-        let overridden = pack.clone().merge(RulePack::from_toml_str(override_toml).unwrap());
+        let overridden = pack.merge(RulePack::from_toml_str(override_toml).unwrap());
         let matches: Vec<_> = overridden
             .rules
             .iter()

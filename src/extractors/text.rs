@@ -116,10 +116,7 @@ pub fn decode_notepad_tabstate_bytes(bytes: &[u8]) -> Option<Zeroizing<String>> 
 
 fn push_notepad_run(run: &str, seen: &mut HashSet<u64>, out: &mut String) {
     let trimmed = run.trim();
-    let useful = trimmed
-        .chars()
-        .filter(|c| !c.is_whitespace())
-        .count();
+    let useful = trimmed.chars().filter(|c| !c.is_whitespace()).count();
     if useful >= 4 {
         let normalized = Zeroizing::new(trimmed.replace('\r', "\n"));
         if seen.insert(fnv1a_64(&normalized)) {
@@ -142,7 +139,10 @@ mod tests {
 
     #[test]
     fn decodes_utf8_utf16_cp949_and_notepad_tabstate() {
-        assert_eq!(decode_text_bytes("비밀번호: 1234".as_bytes()).as_deref(), Some("비밀번호: 1234"));
+        assert_eq!(
+            decode_text_bytes("비밀번호: 1234".as_bytes()).as_deref(),
+            Some("비밀번호: 1234")
+        );
 
         // CP949 bytes for "비밀번호: Test1234!"
         let (cp949_bytes, _, _) = encoding_rs::EUC_KR.encode("비밀번호: Test1234!");

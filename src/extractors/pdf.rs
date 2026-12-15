@@ -4,7 +4,7 @@ use std::sync::OnceLock;
 use aho_corasick::AhoCorasick;
 use flate2::read::ZlibDecoder;
 use memchr::memmem;
-use zeroize::Zeroizing;
+use zeroize::{Zeroize as _, Zeroizing};
 
 const MAX_PDF_STREAM_BYTES: u64 = 512 * 1024;
 const MAX_PDF_COMPRESSED_STREAM_BYTES: usize = 256 * 1024;
@@ -48,7 +48,8 @@ pub fn extract_pdf_sections(bytes: &[u8]) -> Vec<(String, String)> {
         let data_end = data_start + rel_end;
         let stream_data = &bytes[data_start..data_end];
 
-        if !is_non_text_pdf_stream(dict_slice) && stream_data.len() <= MAX_PDF_COMPRESSED_STREAM_BYTES
+        if !is_non_text_pdf_stream(dict_slice)
+            && stream_data.len() <= MAX_PDF_COMPRESSED_STREAM_BYTES
         {
             if flate_finder.find(dict_slice).is_some() {
                 decompressed.clear();
@@ -68,7 +69,10 @@ pub fn extract_pdf_sections(bytes: &[u8]) -> Vec<(String, String)> {
 
     // Bounded fallback for plain uncompressed PDF literal text outside streams
     if collected.trim().is_empty() {
-        extract_pdf_text_literals(&bytes[..bytes.len().min(MAX_PDF_FALLBACK_BYTES)], &mut collected);
+        extract_pdf_text_literals(
+            &bytes[..bytes.len().min(MAX_PDF_FALLBACK_BYTES)],
+            &mut collected,
+        );
     }
 
     let trimmed = collected.trim().to_string();
@@ -128,47 +132,51 @@ fn is_non_text_pdf_stream(dict: &[u8]) -> bool {
 fn extract_pdf_text_literals(stream: &[u8], out: &mut String) {
     let mut i = 0usize;
     let mut in_tj_array = false;
+    let mut literal_buf = Zeroizing::new(Vec::with_capacity(256));
+    let mut printable_buf = Zeroizing::new(String::with_capacity(256));
 
     while i < stream.len() && out.len() < MAX_TOTAL_PDF_TEXT {
         let b = stream[i];
         if b == b'(' {
-            let mut raw = Zeroizing::new(Vec::new());
+            literal_buf.as_mut_slice().zeroize();
+            literal_buf.clear();
             i += 1;
             let mut depth = 1usize;
-            while i < stream.len() && depth > 0 && raw.len() < MAX_PDF_LITERAL_BYTES {
+            while i < stream.len() && depth > 0 && literal_buf.len() < MAX_PDF_LITERAL_BYTES {
                 let ch = stream[i];
                 if ch == b'\\' && i + 1 < stream.len() {
                     let next = stream[i + 1];
                     match next {
-                        b'n' => raw.push(b'\n'),
-                        b'r' => raw.push(b'\r'),
-                        b't' => raw.push(b'\t'),
-                        b'(' | b')' | b'\\' => raw.push(next),
-                        _ => raw.push(next),
+                        b'n' => literal_buf.push(b'\n'),
+                        b'r' => literal_buf.push(b'\r'),
+                        b't' => literal_buf.push(b'\t'),
+                        b'(' | b')' | b'\\' => literal_buf.push(next),
+                        _ => literal_buf.push(next),
                     }
                     i += 2;
                     continue;
                 }
                 if ch == b'(' {
                     depth += 1;
-                    raw.push(ch);
+                    literal_buf.push(ch);
                 } else if ch == b')' {
                     depth -= 1;
                     if depth > 0 {
-                        raw.push(ch);
+                        literal_buf.push(ch);
                     }
                 } else {
-                    raw.push(ch);
+                    literal_buf.push(ch);
                 }
                 i += 1;
             }
-            if !raw.is_empty() {
-                append_decoded_pdf_bytes(&raw, out, !in_tj_array);
+            if !literal_buf.is_empty() {
+                append_decoded_pdf_bytes(&literal_buf, &mut printable_buf, out, !in_tj_array);
             }
         } else if b == b'<' && stream.get(i + 1) != Some(&b'<') {
-            if let Some((raw, next_i)) = decode_pdf_hex_string(stream, i + 1) {
-                if !raw.is_empty() {
-                    append_decoded_pdf_bytes(&raw, out, !in_tj_array);
+            if let Some((hex_bytes, next_i)) = decode_pdf_hex_string(stream, i + 1) {
+                let hex_zero = Zeroizing::new(hex_bytes);
+                if !hex_zero.is_empty() {
+                    append_decoded_pdf_bytes(&hex_zero, &mut printable_buf, out, !in_tj_array);
                 }
                 i = next_i;
             } else {
@@ -265,7 +273,12 @@ fn is_zero_ty_operand(before: &[u8]) -> bool {
     matches!(&prefix[tok_start..], b"0" | b"0.0" | b"-0" | b"-0.0")
 }
 
-fn append_decoded_pdf_bytes(raw: &[u8], out: &mut String, trailing_space: bool) {
+fn append_decoded_pdf_bytes(
+    raw: &[u8],
+    printable_buf: &mut Zeroizing<String>,
+    out: &mut String,
+    trailing_space: bool,
+) {
     if raw.starts_with(&[0xFE, 0xFF]) {
         let (cow, _, _) = encoding_rs::UTF_16BE.decode(&raw[2..]);
         let s = cow.trim();
@@ -279,16 +292,21 @@ fn append_decoded_pdf_bytes(raw: &[u8], out: &mut String, trailing_space: bool) 
     }
 
     if let Ok(s) = std::str::from_utf8(raw) {
-        let printable = s
-            .chars()
-            .filter(|c| !c.is_control() || *c == '\n' || *c == '\t')
-            .collect::<String>();
-        let trimmed = printable.trim();
+        printable_buf.zeroize();
+        printable_buf.clear();
+        for ch in s.chars() {
+            if !ch.is_control() || ch == '\n' || ch == '\t' {
+                printable_buf.push(ch);
+            }
+        }
+        let trimmed = printable_buf.trim();
         if !trimmed.is_empty() {
             out.push_str(trimmed);
             if trailing_space {
                 out.push(' ');
             }
         }
+        printable_buf.zeroize();
+        printable_buf.clear();
     }
 }

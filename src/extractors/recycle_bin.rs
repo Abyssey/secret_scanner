@@ -6,10 +6,13 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 pub fn is_recycle_bin_path(path: &Path) -> bool {
-    if !crate::targets::path_bytes_contains_ci(path, b"recycle.bin") {
+    if !crate::text_util::path_bytes_contains_ci(path, b"recycle.bin") {
         return false;
     }
-    let lower = path.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
+    let lower = path
+        .to_string_lossy()
+        .replace('\\', "/")
+        .to_ascii_lowercase();
     lower.contains("/$recycle.bin/") || lower.starts_with("$recycle.bin/")
 }
 
@@ -17,8 +20,7 @@ pub fn is_recycle_bin_index_file(path: &Path) -> bool {
     let Some(name_bytes) = path.file_name().map(|n| n.as_encoded_bytes()) else {
         return false;
     };
-    if !matches!(name_bytes.first(), Some(b'$'))
-        || !matches!(name_bytes.get(1), Some(b'i' | b'I'))
+    if !matches!(name_bytes.first(), Some(b'$')) || !matches!(name_bytes.get(1), Some(b'i' | b'I'))
     {
         return false;
     }
@@ -59,7 +61,9 @@ pub fn resolve_recycle_bin_original_path(path: &Path) -> Option<String> {
             return None;
         };
 
-    let code = r_seg.strip_prefix("$R").or_else(|| r_seg.strip_prefix("$r"))?;
+    let code = r_seg
+        .strip_prefix("$R")
+        .or_else(|| r_seg.strip_prefix("$r"))?;
     let mut i_file_str = String::from(prefix);
     if !r_dir_rel.is_empty() {
         i_file_str.push_str(r_dir_rel);

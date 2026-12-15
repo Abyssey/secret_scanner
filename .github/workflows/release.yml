@@ -44,13 +44,13 @@ jobs:
         include:
           - os: windows-latest
             target: x86_64-pc-windows-msvc
-            bin_name: local-secret-audit.exe
-            asset_name: local-secret-audit.exe
-            extra_asset: local-secret-audit-windows-x86_64.exe
+            bin_name: secret-scanner.exe
+            asset_name: secret-scanner.exe
+            extra_asset: secret-scanner-windows-x86_64.exe
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
-            bin_name: local-secret-audit
-            asset_name: local-secret-audit-linux-x86_64
+            bin_name: secret-scanner
+            asset_name: secret-scanner-linux-x86_64
             extra_asset: ""
     runs-on: ${{ matrix.os }}
     steps:
@@ -104,8 +104,8 @@ jobs:
         shell: bash
         run: |
           mkdir -p release-out
-          cp "target/aarch64-apple-darwin/release/local-secret-audit" "release-out/local-secret-audit-macos-arm64"
-          cp "target/x86_64-apple-darwin/release/local-secret-audit" "release-out/local-secret-audit-macos-x86_64"
+          cp "target/aarch64-apple-darwin/release/secret-scanner" "release-out/secret-scanner-macos-arm64"
+          cp "target/x86_64-apple-darwin/release/secret-scanner" "release-out/secret-scanner-macos-x86_64"
       - uses: actions/upload-artifact@v4
         with:
           name: bin-macos
@@ -124,15 +124,15 @@ jobs:
       - name: Set executable permissions and generate SHA256SUMS.txt
         shell: bash
         run: |
-          chmod +x release-assets/local-secret-audit-macos-* release-assets/local-secret-audit-linux-*
+          chmod +x release-assets/secret-scanner-macos-* release-assets/secret-scanner-linux-*
           (
             cd release-assets
             sha256sum \
-              local-secret-audit.exe \
-              local-secret-audit-windows-x86_64.exe \
-              local-secret-audit-macos-arm64 \
-              local-secret-audit-macos-x86_64 \
-              local-secret-audit-linux-x86_64 > SHA256SUMS.txt
+              secret-scanner.exe \
+              secret-scanner-windows-x86_64.exe \
+              secret-scanner-macos-arm64 \
+              secret-scanner-macos-x86_64 \
+              secret-scanner-linux-x86_64 > SHA256SUMS.txt
           )
           cat release-assets/SHA256SUMS.txt
       - uses: softprops/action-gh-release@v2

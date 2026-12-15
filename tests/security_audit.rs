@@ -1,3 +1,5 @@
+#![allow(clippy::too_many_lines, clippy::cognitive_complexity)]
+
 use std::fs;
 use std::io::{Read, Write};
 use std::net::TcpStream;
@@ -7,9 +9,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::Duration;
 
-use local_secret_audit::model::ScanStatus;
-use local_secret_audit::scanner::ScannerEngine;
-use local_secret_audit::web::LocalWebServer;
+use secret_scanner::model::ScanStatus;
+use secret_scanner::scanner::ScannerEngine;
+use secret_scanner::web::LocalWebServer;
 
 static SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -20,7 +22,7 @@ struct TempDir {
 impl TempDir {
     fn new(label: &str) -> Self {
         let n = SEQ.fetch_add(1, Ordering::Relaxed);
-        let p = std::env::temp_dir().join(format!("lsa_sec_{label}_{}_{}", std::process::id(), n));
+        let p = std::env::temp_dir().join(format!("ss_sec_{label}_{}_{}", std::process::id(), n));
         fs::create_dir_all(&p).expect("create temp dir");
         Self { path: p }
     }
@@ -151,7 +153,7 @@ fn live_local_web_server_enforces_security_and_masking() {
         &format!(
             "GET /api/scan/status HTTP/1.1\r\n\
              Host: 127.0.0.1:{port}\r\n\
-             X-LSA-Client: local-ui\r\n\r\n"
+             X-Secret-Scanner-Client: local-ui\r\n\r\n"
         ),
     );
     assert!(status.starts_with("401 "), "expected 401, got {status}");
@@ -177,7 +179,7 @@ fn live_local_web_server_enforces_security_and_masking() {
     );
     assert!(status.starts_with("200 "), "expected 200, got {status}");
     let headers_lower = headers.to_ascii_lowercase();
-    assert!(headers_lower.contains("set-cookie: audit_sid="));
+    assert!(headers_lower.contains("set-cookie: ss_sid="));
     assert!(headers_lower.contains("httponly"));
     assert!(headers_lower.contains("samesite=strict"));
     assert!(headers_lower.contains("content-security-policy:"));
@@ -185,7 +187,7 @@ fn live_local_web_server_enforces_security_and_masking() {
     assert!(headers_lower.contains("cross-origin-resource-policy: same-origin"));
     assert!(headers_lower.contains("cache-control: no-store"));
 
-    let cookie_header = format!("audit_sid={token}");
+    let cookie_header = format!("ss_sid={token}");
 
     // 4b. Pre-compressed gzip assets + fallback + offline Pretendard font route enforce auth
     let (status, _, _) = send_raw_http_bytes(
@@ -209,11 +211,17 @@ fn live_local_web_server_enforces_security_and_masking() {
              Accept-Encoding: gzip, deflate\r\n\r\n"
         ),
     );
-    assert!(status.starts_with("200 "), "expected 200 gzipped app.js, got {status}");
+    assert!(
+        status.starts_with("200 "),
+        "expected 200 gzipped app.js, got {status}"
+    );
     let gz_hdr_lower = gz_headers.to_ascii_lowercase();
     assert!(gz_hdr_lower.contains("content-encoding: gzip"));
     assert!(gz_hdr_lower.contains("vary: accept-encoding"));
-    assert!(gz_body.starts_with(&[0x1f, 0x8b]), "expected gzip magic header on /assets/app.js");
+    assert!(
+        gz_body.starts_with(&[0x1f, 0x8b]),
+        "expected gzip magic header on /assets/app.js"
+    );
 
     let (status, plain_headers, plain_body) = send_raw_http_bytes(
         port,
@@ -223,8 +231,15 @@ fn live_local_web_server_enforces_security_and_masking() {
              Cookie: {cookie_header}\r\n\r\n"
         ),
     );
-    assert!(status.starts_with("200 "), "expected 200 plain app.js, got {status}");
-    assert!(!plain_headers.to_ascii_lowercase().contains("content-encoding: gzip"));
+    assert!(
+        status.starts_with("200 "),
+        "expected 200 plain app.js, got {status}"
+    );
+    assert!(
+        !plain_headers
+            .to_ascii_lowercase()
+            .contains("content-encoding: gzip")
+    );
     assert!(plain_body.len() > gz_body.len());
 
     let (status, qzero_headers, qzero_body) = send_raw_http_bytes(
@@ -236,8 +251,15 @@ fn live_local_web_server_enforces_security_and_masking() {
              Accept-Encoding: gzip;q=0, identity\r\n\r\n"
         ),
     );
-    assert!(status.starts_with("200 "), "expected 200 q=0 plain app.css, got {status}");
-    assert!(!qzero_headers.to_ascii_lowercase().contains("content-encoding: gzip"));
+    assert!(
+        status.starts_with("200 "),
+        "expected 200 q=0 plain app.css, got {status}"
+    );
+    assert!(
+        !qzero_headers
+            .to_ascii_lowercase()
+            .contains("content-encoding: gzip")
+    );
     assert!(!qzero_body.starts_with(&[0x1f, 0x8b]));
 
     let (status, font_headers, font_body) = send_raw_http_bytes(
@@ -248,11 +270,18 @@ fn live_local_web_server_enforces_security_and_masking() {
              Cookie: {cookie_header}\r\n\r\n"
         ),
     );
-    assert!(status.starts_with("200 "), "expected 200 font asset, got {status}");
-    assert!(font_headers.to_ascii_lowercase().contains("content-type: font/woff2"));
+    assert!(
+        status.starts_with("200 "),
+        "expected 200 font asset, got {status}"
+    );
+    assert!(
+        font_headers
+            .to_ascii_lowercase()
+            .contains("content-type: font/woff2")
+    );
     assert!(font_body.starts_with(b"wOF2"), "expected WOFF2 magic bytes");
 
-    // 5. Missing X-LSA-Client custom header on /api/* -> 403 even with valid cookie!
+    // 5. Missing X-Secret-Scanner-Client custom header on /api/* -> 403 even with valid cookie!
     let (status, _, _) = send_raw_http(
         port,
         &format!(
@@ -263,7 +292,7 @@ fn live_local_web_server_enforces_security_and_masking() {
     );
     assert!(
         status.starts_with("403 "),
-        "expected 403 when missing X-LSA-Client header, got {status}"
+        "expected 403 when missing X-Secret-Scanner-Client header, got {status}"
     );
 
     // 6. Self-integrity proof endpoint (/api/info) returns live 64-char SHA-256
@@ -273,17 +302,32 @@ fn live_local_web_server_enforces_security_and_masking() {
             "GET /api/info HTTP/1.1\r\n\
              Host: 127.0.0.1:{port}\r\n\
              Cookie: {cookie_header}\r\n\
-             X-LSA-Client: local-ui\r\n\r\n"
+             X-Secret-Scanner-Client: local-ui\r\n\r\n"
         ),
     );
-    assert!(status.starts_with("200 "), "expected 200 /api/info, got {status}");
+    assert!(
+        status.starts_with("200 "),
+        "expected 200 /api/info, got {status}"
+    );
     let info_json: serde_json::Value = serde_json::from_str(&info_body).unwrap();
+    assert_eq!(info_json["app_name"], "secret-scanner");
+    assert_eq!(info_json["version"], env!("CARGO_PKG_VERSION"));
     let self_sha = info_json["safety_proof"]["binary_sha256"]
         .as_str()
         .unwrap_or("");
-    assert_eq!(self_sha.len(), 64, "expected 64-hex self SHA-256, got {self_sha}");
-    assert_eq!(info_json["safety_proof"]["outbound_network_compiled"], false);
-    assert_eq!(info_json["safety_proof"]["file_delete_write_compiled"], false);
+    assert_eq!(
+        self_sha.len(),
+        64,
+        "expected 64-hex self SHA-256, got {self_sha}"
+    );
+    assert_eq!(
+        info_json["safety_proof"]["outbound_network_compiled"],
+        false
+    );
+    assert_eq!(
+        info_json["safety_proof"]["file_delete_write_compiled"],
+        false
+    );
 
     // 7. Cross-origin POST -> 403
     let bad_body = r#"{"preset":"quick_attacker_targets"}"#;
@@ -293,14 +337,17 @@ fn live_local_web_server_enforces_security_and_masking() {
             "POST /api/scan/start HTTP/1.1\r\n\
              Host: 127.0.0.1:{port}\r\n\
              Cookie: {cookie_header}\r\n\
-             X-LSA-Client: local-ui\r\n\
+             X-Secret-Scanner-Client: local-ui\r\n\
              Origin: https://evil.com\r\n\
              Sec-Fetch-Site: cross-site\r\n\
              Content-Length: {}\r\n\r\n{bad_body}",
             bad_body.len()
         ),
     );
-    assert!(status.starts_with("403 "), "expected 403 CSRF, got {status}");
+    assert!(
+        status.starts_with("403 "),
+        "expected 403 CSRF, got {status}"
+    );
 
     // 8. Valid POST /api/scan/start on temp dir
     let scan_body = serde_json::json!({
@@ -315,14 +362,17 @@ fn live_local_web_server_enforces_security_and_masking() {
             "POST /api/scan/start HTTP/1.1\r\n\
              Host: 127.0.0.1:{port}\r\n\
              Cookie: {cookie_header}\r\n\
-             X-LSA-Client: local-ui\r\n\
+             X-Secret-Scanner-Client: local-ui\r\n\
              Origin: http://127.0.0.1:{port}\r\n\
              Sec-Fetch-Site: same-origin\r\n\
              Content-Length: {}\r\n\r\n{scan_body}",
             scan_body.len()
         ),
     );
-    assert!(status.starts_with("200 "), "expected 200 start, got {status}");
+    assert!(
+        status.starts_with("200 "),
+        "expected 200 start, got {status}"
+    );
 
     // Poll until completed
     let mut final_body = String::new();
@@ -333,7 +383,7 @@ fn live_local_web_server_enforces_security_and_masking() {
                 "GET /api/scan/status HTTP/1.1\r\n\
                  Host: 127.0.0.1:{port}\r\n\
                  Cookie: {cookie_header}\r\n\
-                 X-LSA-Client: local-ui\r\n\r\n"
+                 X-Secret-Scanner-Client: local-ui\r\n\r\n"
             ),
         );
         assert!(st.starts_with("200 "));
@@ -363,14 +413,17 @@ fn live_local_web_server_enforces_security_and_masking() {
                 "POST {endpoint} HTTP/1.1\r\n\
                  Host: 127.0.0.1:{port}\r\n\
                  Cookie: {cookie_header}\r\n\
-                 X-LSA-Client: local-ui\r\n\
+                 X-Secret-Scanner-Client: local-ui\r\n\
                  Origin: http://127.0.0.1:{port}\r\n\
                  Sec-Fetch-Site: same-origin\r\n\
                  Content-Length: {}\r\n\r\n{reveal_body}",
                 reveal_body.len()
             ),
         );
-        assert!(status.starts_with("404 "), "expected 404 on {endpoint}, got {status}");
+        assert!(
+            status.starts_with("404 "),
+            "expected 404 on {endpoint}, got {status}"
+        );
     }
 
     // 10. Clean shutdown via /api/shutdown
@@ -380,13 +433,16 @@ fn live_local_web_server_enforces_security_and_masking() {
             "POST /api/shutdown HTTP/1.1\r\n\
              Host: 127.0.0.1:{port}\r\n\
              Cookie: {cookie_header}\r\n\
-             X-LSA-Client: local-ui\r\n\
+             X-Secret-Scanner-Client: local-ui\r\n\
              Origin: http://127.0.0.1:{port}\r\n\
              Sec-Fetch-Site: same-origin\r\n\
              Content-Length: 2\r\n\r\n{{}}"
         ),
     );
-    assert!(status.starts_with("200 "), "expected 200 shutdown, got {status}");
+    assert!(
+        status.starts_with("200 "),
+        "expected 200 shutdown, got {status}"
+    );
     server.wait_until_shutdown();
 }
 
@@ -421,9 +477,7 @@ fn send_raw_http_bytes(port: u16, raw_req: &str) -> (String, String, Vec<u8>) {
     let mut resp = Vec::new();
     stream.read_to_end(&mut resp).unwrap();
 
-    let split_idx = resp
-        .windows(4)
-        .position(|w| w == b"\r\n\r\n");
+    let split_idx = resp.windows(4).position(|w| w == b"\r\n\r\n");
     let (head_bytes, body) = match split_idx {
         Some(idx) => (&resp[..idx], resp[idx + 4..].to_vec()),
         None => (resp.as_slice(), Vec::new()),

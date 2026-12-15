@@ -172,9 +172,8 @@ fn decode_hwp_utf16_record(rec: &[u8], out: &mut String) {
                 if i + 1 < rec.len() {
                     let low = u16::from_le_bytes([rec[i], rec[i + 1]]);
                     if (0xDC00..=0xDFFF).contains(&low) {
-                        let cp = 0x10000
-                            + ((u32::from(cu) - 0xD800) << 10)
-                            + (u32::from(low) - 0xDC00);
+                        let cp =
+                            0x10000 + ((u32::from(cu) - 0xD800) << 10) + (u32::from(low) - 0xDC00);
                         if let Some(ch) = char::from_u32(cp) {
                             out.push(ch);
                         }

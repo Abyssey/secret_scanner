@@ -3,7 +3,7 @@
 //! - Gitleaks (`[[allowlists]]` stopwords & entropy/boundary heuristics)
 //! - TruffleHog (`IsKnownFalsePositive` local dummy credentials)
 
-use crate::targets::with_ascii_lower;
+use crate::text_util::with_ascii_lower;
 
 pub fn is_sequential_string(s: &str) -> bool {
     let trimmed = s.trim();
@@ -59,9 +59,9 @@ pub fn is_templated_secret(s: &str) -> bool {
     {
         let inner = &trimmed[1..trimmed.len() - 1];
         if !inner.is_empty()
-            && inner
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-' | b':' | b'[' | b']'))
+            && inner.bytes().all(|b| {
+                b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-' | b':' | b'[' | b']')
+            })
         {
             return true;
         }
@@ -146,9 +146,7 @@ pub fn is_templated_secret(s: &str) -> bool {
 }
 
 pub fn is_likely_id_string(s: &str) -> bool {
-    let trimmed = s
-        .trim()
-        .trim_end_matches([',', ';', ')', ']', '}']);
+    let trimmed = s.trim().trim_end_matches([',', ';', ')', ']', '}']);
     if (!trimmed.contains('-') && !trimmed.contains('_'))
         || trimmed.chars().any(char::is_whitespace)
     {
@@ -190,7 +188,29 @@ pub fn is_likely_id_string(s: &str) -> bool {
 
 pub fn is_indirect_reference(val: &str, was_quoted: bool, is_source_code: bool) -> bool {
     let trimmed = val.trim();
+    if is_call_or_subscript_ref(trimmed)
+        || is_sigil_or_operator_ref(trimmed, was_quoted)
+        || is_known_indirect_ident(trimmed, was_quoted, is_source_code)
+    {
+        return true;
+    }
+    if !was_quoted && is_unquoted_member_secret_attr(trimmed) {
+        return true;
+    }
+    if !was_quoted && is_source_code {
+        if trimmed.starts_with('&') || trimmed.starts_with('*') {
+            return true;
+        }
+        return !trimmed.is_empty()
+            && trimmed
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'.')
+            && !trimmed.bytes().any(|b| b.is_ascii_digit());
+    }
+    false
+}
 
+fn is_call_or_subscript_ref(trimmed: &str) -> bool {
     if let Some((before, _)) = trimmed.split_once('(')
         && !before.is_empty()
         && before
@@ -199,7 +219,6 @@ pub fn is_indirect_reference(val: &str, was_quoted: bool, is_source_code: bool) 
     {
         return true;
     }
-
     if let Some((before, rest)) = trimmed.split_once('[')
         && !before.is_empty()
         && !rest.is_empty()
@@ -209,41 +228,44 @@ pub fn is_indirect_reference(val: &str, was_quoted: bool, is_source_code: bool) 
     {
         return true;
     }
+    false
+}
 
-    if trimmed.starts_with('$')
-        || trimmed.starts_with('-')
-        || trimmed.starts_with('<')
-        || trimmed.starts_with('{')
-        || trimmed.starts_with('[')
+fn is_sigil_or_operator_ref(trimmed: &str, was_quoted: bool) -> bool {
+    trimmed.starts_with(['$', '-', '<', '{', '['])
         || (!was_quoted
-            && (trimmed.starts_with('(')
-                || trimmed.starts_with('!')
+            && (trimmed.starts_with(['(', '!'])
                 || trimmed.contains("&&")
                 || trimmed.contains("||")))
-    {
-        return true;
-    }
+}
 
-    let matched_lower_ref = with_ascii_lower(trimmed, |lower| {
-        lower.starts_with("process.env.")
-            || lower.starts_with("os.environ")
-            || lower.starts_with("os.getenv")
-            || lower.starts_with("env.")
-            || lower.starts_with("getenv")
-            || lower.starts_with("config.")
-            || lower.starts_with("document.")
-            || lower.starts_with("this.")
-            || lower.starts_with("self.")
-            || lower.starts_with("settings.")
-            || lower.starts_with("creds.")
-            || lower.starts_with("cfg.")
-            || lower.starts_with("opts.")
-            || lower.starts_with("params.")
-            || lower.starts_with("req.")
-            || lower.starts_with("ctx.")
-            || lower.starts_with("args.")
-            || lower.starts_with("props.")
-            || lower.starts_with("state.")
+const INDIRECT_MEMBER_PREFIXES: &[&str] = &[
+    "process.env.",
+    "os.environ",
+    "os.getenv",
+    "env.",
+    "getenv",
+    "config.",
+    "document.",
+    "this.",
+    "self.",
+    "settings.",
+    "creds.",
+    "cfg.",
+    "opts.",
+    "params.",
+    "req.",
+    "ctx.",
+    "args.",
+    "props.",
+    "state.",
+];
+
+fn is_known_indirect_ident(trimmed: &str, was_quoted: bool, is_source_code: bool) -> bool {
+    with_ascii_lower(trimmed, |lower| {
+        INDIRECT_MEMBER_PREFIXES
+            .iter()
+            .any(|p| lower.starts_with(p))
             || (!was_quoted
                 && matches!(
                     lower,
@@ -280,56 +302,39 @@ pub fn is_indirect_reference(val: &str, was_quoted: bool, is_source_code: bool) 
                         | "option"
                         | "result"
                 ))
-    });
-    if matched_lower_ref {
-        return true;
-    }
+    })
+}
 
-    if !was_quoted {
-        let clean = trimmed.trim_end_matches([',', ';', ')', ']', '}']);
-        if let Some((prefix, attr)) = clean.rsplit_once('.')
-            && !prefix.is_empty()
-            && prefix
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'.')
-            && with_ascii_lower(attr, |attr_lower| {
-                matches!(
-                    attr_lower,
-                    "key"
-                        | "api_key"
-                        | "apikey"
-                        | "secret"
-                        | "secret_key"
-                        | "secretkey"
-                        | "password"
-                        | "passwd"
-                        | "pwd"
-                        | "pass"
-                        | "token"
-                        | "auth_token"
-                        | "access_token"
-                        | "access_key"
-                        | "private_key"
-                        | "client_secret"
-                )
-            })
-        {
-            return true;
-        }
-    }
-
-    if !was_quoted && is_source_code {
-        if trimmed.starts_with('&') || trimmed.starts_with('*') {
-            return true;
-        }
-        return !trimmed.is_empty()
-            && trimmed
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'.')
-            && !trimmed.bytes().any(|b| b.is_ascii_digit());
-    }
-
-    false
+fn is_unquoted_member_secret_attr(trimmed: &str) -> bool {
+    let clean = trimmed.trim_end_matches([',', ';', ')', ']', '}']);
+    let Some((prefix, attr)) = clean.rsplit_once('.') else {
+        return false;
+    };
+    !prefix.is_empty()
+        && prefix
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'.')
+        && with_ascii_lower(attr, |attr_lower| {
+            matches!(
+                attr_lower,
+                "key"
+                    | "api_key"
+                    | "apikey"
+                    | "secret"
+                    | "secret_key"
+                    | "secretkey"
+                    | "password"
+                    | "passwd"
+                    | "pwd"
+                    | "pass"
+                    | "token"
+                    | "auth_token"
+                    | "access_token"
+                    | "access_key"
+                    | "private_key"
+                    | "client_secret"
+            )
+        })
 }
 
 pub fn has_gitleaks_stopword(secret: &str) -> bool {
@@ -443,15 +448,25 @@ mod tests {
         assert!(is_likely_id_string("my-header-label"));
         assert!(is_likely_id_string("sample-config-key"));
 
-        assert!(!is_likely_id_string("sk-proj-AbCdEf1234567890GhIjKlMnOpQrStUvWxYz"));
+        assert!(!is_likely_id_string(
+            "sk-proj-AbCdEf1234567890GhIjKlMnOpQrStUvWxYz"
+        ));
         assert!(!is_likely_id_string("dev-pass-2026"));
         assert!(!is_likely_id_string("KorP@ss2026!"));
     }
 
     #[test]
     fn indirect_reference_detects_calls_indexing_and_code_vars() {
-        assert!(is_indirect_reference("os.getenv(\"OPENAI_API_KEY\")", false, true));
-        assert!(is_indirect_reference("document.getElementById('key')", false, true));
+        assert!(is_indirect_reference(
+            "os.getenv(\"OPENAI_API_KEY\")",
+            false,
+            true
+        ));
+        assert!(is_indirect_reference(
+            "document.getElementById('key')",
+            false,
+            true
+        ));
         assert!(is_indirect_reference("env[\"API_KEY\"]", false, true));
         assert!(is_indirect_reference("creds.api_key", false, true));
         assert!(is_indirect_reference("redis.password", false, true));
@@ -474,8 +489,20 @@ mod tests {
         assert!(!has_gitleaks_stopword("MegaTopSecretKey!2026#999"));
 
         assert!(is_local_dummy_db_uri("winappdbg", "winappdbg", "localhost"));
-        assert!(is_local_dummy_db_uri("postgres", "postgres", "127.0.0.1:5432"));
-        assert!(!is_local_dummy_db_uri("admin", "S3cr3tP@ss99", "db.internal:5432"));
-        assert!(!is_local_dummy_db_uri("admin", "ProdDbP@ss2026!", "127.0.0.1:5432"));
+        assert!(is_local_dummy_db_uri(
+            "postgres",
+            "postgres",
+            "127.0.0.1:5432"
+        ));
+        assert!(!is_local_dummy_db_uri(
+            "admin",
+            "S3cr3tP@ss99",
+            "db.internal:5432"
+        ));
+        assert!(!is_local_dummy_db_uri(
+            "admin",
+            "ProdDbP@ss2026!",
+            "127.0.0.1:5432"
+        ));
     }
 }

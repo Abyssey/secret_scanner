@@ -1,6 +1,6 @@
-# secret_scanner (`local-secret-audit`)
+# Secret Scanner (`secret-scanner` `v2.6.0`)
 
-PC에 남아 있는 비밀번호 메모, `.env` 설정, 암호화 파일을 빠르게 찾아내는 오프라인·읽기 전용 로컬 보안 점검 도구입니다. 긴급 보안 공지(계정 비밀번호·인증키 재발급 및 패스워드 파일 삭제) 대응용으로 Rust로 작성했습니다.
+PC에 남아 있는 비밀번호 메모, `.env` 설정, 암호화 파일을 빠르게 찾아내는 오프라인·읽기 전용 로컬 비밀번호 점검 도구입니다. 긴급 보안 공지(계정 비밀번호·인증키 재발급 및 패스워드 파일 삭제) 대응용으로 Rust로 작성했습니다.
 
 - **외부 통신 0%**: `connect` / `HTTP` / `TLS` / `DNS` 코드 자체를 포함하지 않아 비행기 모드나 랜선을 뽑은 상태에서도 똑같이 작동합니다.
 - **자동 삭제·수정 0%**: 파일을 수정하거나 지우는 API가 없습니다. 점검 뒤 파일이나 폴더를 열어 직접 확인하고 삭제합니다.
@@ -14,10 +14,10 @@ PC에 남아 있는 비밀번호 메모, `.env` 설정, 암호화 파일을 빠�
 
 | 운영체제 | 다운로드 파일 | 용도 |
 | :--- | :--- | :--- |
-| **Windows 10 / 11 (64-bit)** | [**`local-secret-audit.exe` 바로 받기**](https://github.com/Abyssey/secret_scanner/releases/latest/download/local-secret-audit.exe) | 일반 PC · 더블클릭 실행 |
-| **macOS (Apple Silicon M1~M4)** | [**`local-secret-audit-macos-arm64` 받기**](https://github.com/Abyssey/secret_scanner/releases/latest/download/local-secret-audit-macos-arm64) | 맥북 M 시리즈 터미널 실행 |
-| **macOS (Intel)** | [**`local-secret-audit-macos-x86_64` 받기**](https://github.com/Abyssey/secret_scanner/releases/latest/download/local-secret-audit-macos-x86_64) | 구형 Intel Mac 터미널 실행 |
-| **Linux / WSL2 (x86_64)** | [**`local-secret-audit-linux-x86_64` 받기**](https://github.com/Abyssey/secret_scanner/releases/latest/download/local-secret-audit-linux-x86_64) | Linux · WSL2 CLI/웹 UI 점검 |
+| **Windows 10 / 11 (64-bit)** | [**`secret-scanner.exe` 바로 받기**](https://github.com/Abyssey/secret_scanner/releases/latest/download/secret-scanner.exe) | 일반 PC · 더블클릭 실행 |
+| **macOS (Apple Silicon M1~M4)** | [**`secret-scanner-macos-arm64` 받기**](https://github.com/Abyssey/secret_scanner/releases/latest/download/secret-scanner-macos-arm64) | 맥북 M 시리즈 터미널 실행 |
+| **macOS (Intel)** | [**`secret-scanner-macos-x86_64` 받기**](https://github.com/Abyssey/secret_scanner/releases/latest/download/secret-scanner-macos-x86_64) | 구형 Intel Mac 터미널 실행 |
+| **Linux / WSL2 (x86_64)** | [**`secret-scanner-linux-x86_64` 받기**](https://github.com/Abyssey/secret_scanner/releases/latest/download/secret-scanner-linux-x86_64) | Linux · WSL2 CLI/웹 UI 점검 |
 | **릴리스 전체 / 무결성 해시** | [GitHub Releases 최신 버전](https://github.com/Abyssey/secret_scanner/releases/latest) · [`SHA256SUMS.txt`](https://github.com/Abyssey/secret_scanner/releases/latest/download/SHA256SUMS.txt) | 전체 배포 파일 및 SHA-256 검증 |
 
 ---
@@ -26,7 +26,7 @@ PC에 남아 있는 비밀번호 메모, `.env` 설정, 암호화 파일을 빠�
 
 ### Windows 사용자
 
-1. 위 표에서 [**`local-secret-audit.exe`**](https://github.com/Abyssey/secret_scanner/releases/latest/download/local-secret-audit.exe)를 내려받아 **더블클릭**합니다.
+1. 위 표에서 [**`secret-scanner.exe`**](https://github.com/Abyssey/secret_scanner/releases/latest/download/secret-scanner.exe)를 내려받아 **더블클릭**합니다.
 2. 처음 실행할 때 `Windows의 PC 보호(SmartScreen)` 파란 경고 창이 뜨면 **`추가 정보`** → **`실행`**을 누릅니다. *(코드 서명이 없는 단독 실행 파일에 뜨는 기본 안내입니다. 불안하면 Wi-Fi를 끄거나 랜선을 뽑은 상태로 실행해도 됩니다.)*
 3. 기본 브라우저의 일반 창(새 탭)에 로컬 점검 화면(`http://127.0.0.1`)이 열리면 검사 범위를 선택하고 **`전체 검사 시작`**(`Enter`)을 누릅니다.
    - **`전체 검사`** *(기본값)*: 연결된 로컬 고정 드라이브(`C:\`, `D:\`, `E:\` 등) 전체를 검사합니다.
@@ -44,23 +44,23 @@ PC에 남아 있는 비밀번호 메모, `.env` 설정, 암호화 파일을 빠�
 
 ```bash
 # macOS (Apple Silicon 예시, 다운로드 폴더 기준)
-chmod +x ~/Downloads/local-secret-audit-macos-arm64
-xattr -d com.apple.quarantine ~/Downloads/local-secret-audit-macos-arm64 2>/dev/null || true
-~/Downloads/local-secret-audit-macos-arm64
+chmod +x ~/Downloads/secret-scanner-macos-arm64
+xattr -d com.apple.quarantine ~/Downloads/secret-scanner-macos-arm64 2>/dev/null || true
+~/Downloads/secret-scanner-macos-arm64
 
 # Linux / WSL2 (WSL2에서 실행 시 마운트된 Windows 드라이브(/mnt/c, /mnt/d 등) + 리눅스 홈 동시 점검)
-chmod +x ./local-secret-audit-linux-x86_64
-./local-secret-audit-linux-x86_64
+chmod +x ./secret-scanner-linux-x86_64
+./secret-scanner-linux-x86_64
 ```
 
 ### 오프라인 동작·무결성(SHA-256) 직접 확인
 
 - 초기 화면 카드 좌측 하단의 **`오프라인 검증`** 버튼을 누르면 실행 파일 스스로 계산한 실시간 64자리 **SHA-256 해시**를 확인할 수 있습니다.
-- PowerShell 해시 대조: `Get-FileHash .\local-secret-audit.exe -Algorithm SHA256`
+- PowerShell 해시 대조: `Get-FileHash .\secret-scanner.exe -Algorithm SHA256`
 
 ---
 
-## 3. 무엇을 어떻게 찾나요? (`v2.5.3`)
+## 3. 무엇을 어떻게 찾나요? (`v2.6.0`)
 
 - **문서 · 메모 · 앱 DB · 이메일 · 휴지통**
   - 일반 텍스트·표(`.txt`, `.md`, `.csv`, `.tsv`: UTF-8·UTF-16·한국 Windows CP949/EUC-KR 자동 해독), Office(`.xlsx`, `.docx`, `.pptx` 및 구형 `.xls`, `.doc`, `.ppt`), 한글(`.hwp`, `.hwpx`), PDF, `.zip` 내부 파일, 이메일(`.eml`, `.msg`)을 디스크에 쓰지 않고 메모리에서만 읽습니다.
@@ -80,7 +80,7 @@ chmod +x ./local-secret-audit-linux-x86_64
   - **편집·삭제 자동 재확인**: 파일 삭제뿐 아니라 문서·설정·스티커 메모(`notes.sdk_*.db-wal` 포함)에서 비밀번호만 편집해 제거한 뒤 창으로 돌아와도 변경 파일만 다시 읽어 자동 정리됩니다.
   - **오탐 제어**: 6개 언어(JS/TS/Python/Rust/Go/Bash) 구문·스코프 필터로 주석·타입·테스트 코드를 걸러내며, 벤더명·게임명 하드코딩 없이 만료된 단기 JWT, 진단 로그 노이즈, 자격증명 없는 URI, `Dockerfile`, 락파일, 자리표시자를 범용 보안 규칙으로 제외합니다.
   - **탐색기 연동**: Windows 로컬 경로뿐 아니라 WSL UNC 경로(`\\wsl.localhost\...`·긴 경로 `\\?\UNC\...`)도 Win32 Shell COM(`SHOpenFolderAndSelectItems`)으로 정확히 선택해 엽니다.
-  - **빠른 스캔과 경량 바이너리**: Win32 `FindFirstFileExW` 병렬 순회, OS·빌드 폴더 가지치기, OneDrive 미동기화 파일·바이너리 사전 스킵, SIMD 바이트 프리필터로 로컬 고정 드라이브(`C:\`+`D:\`, 약 1만 개 대상 파일)를 **약 1.6~3.9초**에 끝냅니다. UI와 오프라인 `Pretendard` 폰트를 내장한 단일 실행 파일 크기는 **약 3.9~4.3 MiB**입니다.
+  - **빠른 스캔·낮은 메모리 점유·경량 바이너리**: Win32 `FindFirstFileExW` 병렬 순회, OS·빌드 폴더 가지치기, OneDrive 미동기화 파일·바이너리 헤더 사전 스킵(`4 KiB` 선검사), `Arc` 기반 룰 팩 공유, 어리나 제한·사전 스냅샷 드롭 기반 힙 반환으로 Linux warm `wsl-env`(`1,377개` 파일) **69~72 ms**, Windows `.exe` `전체 검사`(`10,598개` 파일) **5,304 ms**, 웹 서버 20회 연속 스캔 시에도 `RssAnon ~7.0 MB`를 안정적으로 유지합니다. UI와 오프라인 `Pretendard` 폰트를 내장한 단일 실행 파일 크기는 **약 3.95~4.29 MiB**입니다.
 
 ---
 
@@ -90,7 +90,7 @@ chmod +x ./local-secret-audit-linux-x86_64
 
 `gitleaks`는 Git 저장소와 소스코드 안의 API 키를 찾는 데 특화된 도구입니다. 임직원 PC의 로컬 파일을 정리하는 용도와는 다루는 범위가 다릅니다.
 
-| 구분 | `gitleaks` | `local-secret-audit` (본 도구) |
+| 구분 | `gitleaks` | `Secret Scanner` (`secret-scanner`) |
 | :--- | :--- | :--- |
 | **문서 · 앱 DB 검사** | Office, 한글(`.hwp`), PDF, ZIP, 스티커 메모(`notes.sdk_*.db`·`plum.sqlite-wal`·`.snt`), 메모장 임시탭을 바이너리로 보고 건너뜀 | 외부 프로그램 없이 메모리 내에서 직접 파싱·검사 |
 | **암호화 파일 탐지** | 미지원 | 비밀번호가 걸린 압축·문서·금고 파일 헤더를 식별해 경고 |
@@ -98,11 +98,11 @@ chmod +x ./local-secret-audit-linux-x86_64
 | **로컬 PC 운영 안전성** | 드라이브 전체 실행 시 OneDrive 자동 다운로드·시스템 폴더 병목 우려 | OneDrive 자리표시자 보호, OS 폴더 가지치기, 탐색기 즉시 열기, 오프라인 해시 검증 |
 | **과거 Git 커밋 히스토리** | **강점** (`.git/objects` 과거 커밋에 지워진 키 추적) | 현재 디스크의 파일과 `.git/config` 위주 점검 (`.git/objects` 제외) |
 
-개발 저장소의 과거 커밋 이력은 `gitleaks`로, 로컬 PC에 남아 있는 문서·메모·설정·암호화 파일 정리는 `local-secret-audit`으로 함께 점검하는 구성을 권장합니다.
+개발 저장소의 과거 커밋 이력은 `gitleaks`로, 로컬 PC에 남아 있는 문서·메모·설정·암호화 파일 정리는 `Secret Scanner`로 함께 점검하는 구성을 권장합니다.
 
 ### 전체 검사가 몇 초 만에 끝나는데 제대로 검사하는 게 맞나요?
 
-맞습니다. `C:\`, `D:\` 고정 드라이브 전체를 대상으로 `Windows`·`Program Files`·`node_modules`·브라우저 캐시처럼 수십만 개의 무관한 시스템/빌드 폴더만 상위에서 건너뛰고, 문서·설정·`AppData` 주요 앱(스티커 메모·메모장·DB/원격 툴·AI CLI 자격증명)을 병렬 탐색합니다. 영상·설치파일·OneDrive 미동기화 파일은 파일을 열기 전에 메타데이터 단계에서 걸러내고, 일반 텍스트는 SIMD 바이트 프리필터로 빠르게 선별하기 때문에 실제 PC 기준 약 1만 개 대상 파일이 `1.6~3.9초` 만에 완료됩니다.
+맞습니다. `C:\`, `D:\` 고정 드라이브 전체를 대상으로 `Windows`·`Program Files`·`node_modules`·브라우저 캐시처럼 수십만 개의 무관한 시스템/빌드 폴더만 상위에서 건너뛰고, 문서·설정·`AppData` 주요 앱(스티커 메모·메모장·DB/원격 툴·AI CLI 자격증명)을 병렬 탐색합니다. 영상·설치파일·OneDrive 미동기화 파일은 파일을 열기 전에 메타데이터/4 KiB 헤더 단계에서 걸러내고, 일반 텍스트는 `Arc` 공유 룰 팩과 SIMD 바이트 프리필터로 빠르게 선별하기 때문에 실제 PC(`10,598개` 대상 파일)도 몇 초 만에 완료됩니다.
 
 ---
 
@@ -110,16 +110,16 @@ chmod +x ./local-secret-audit-linux-x86_64
 
 ```bash
 # 헤드리스 CLI 전체 검사 / WSL·개발 설정 검사 (+ 사내 키워드)
-./dist/local-secret-audit --cli --preset full --keyword "사내포털,그룹웨어"
-./dist/local-secret-audit --cli --preset wsl-env
+./dist/secret-scanner --cli --preset full --keyword "사내포털,그룹웨어"
+./dist/secret-scanner --cli --preset wsl-env
 
 # 추측성 메모(`문자열 / 문자열` 등) + 개발 테스트 코드까지 포함해 점검
-./dist/local-secret-audit --cli --preset full --wide-memo --include-tests
+./dist/secret-scanner --cli --preset full --wide-memo --include-tests
 
 # 특정 폴더 점검 + 사내 TOML 룰 팩 적용 + 마스킹된 JSON 출력
-./dist/local-secret-audit --cli --path /path/to/check --rules ./corp_rules.toml --json
+./dist/secret-scanner --cli --path /path/to/check --rules ./corp_rules.toml --json
 
-# Astryx UI 빌드·검증 + 단위/통합/보안감사 테스트 + Clippy + Linux/Windows 릴리스 빌드 + 심볼 감사
+# Astryx UI 빌드·검증 + 아키텍처/통합/보안감사 테스트 + Clippy + Linux/Windows 릴리스 빌드 + 심볼 감사
 ./scripts/build-release.sh
 ```
 

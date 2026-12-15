@@ -1,7 +1,7 @@
 {
-  "name": "local-secret-audit-ui",
+  "name": "secret-scanner-ui",
   "private": true,
-  "version": "0.1.0",
+  "version": "2.6.0",
   "type": "module",
   "scripts": {
     "dev": "vite",

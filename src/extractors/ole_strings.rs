@@ -59,10 +59,11 @@ pub fn for_each_ole_office_section(
         if let Ok(stream) = comp.open_stream(&sp) {
             let mut raw = Zeroizing::new(Vec::new());
             let mut limited = stream.take(MAX_OLE_STREAM_BYTES);
-            if read_bounded_into_zeroizing(&mut limited, &mut raw, MAX_OLE_STREAM_BYTES as usize).is_ok() {
+            if read_bounded_into_zeroizing(&mut limited, &mut raw, MAX_OLE_STREAM_BYTES as usize)
+                .is_ok()
+            {
                 let carved = Zeroizing::new(carve_printable_strings(&raw));
-                if !carved.trim().is_empty()
-                    && !on_section(format!("구형Office({label})"), carved)
+                if !carved.trim().is_empty() && !on_section(format!("구형Office({label})"), carved)
                 {
                     break;
                 }
@@ -200,6 +201,96 @@ pub fn extract_legacy_sticky_notes_snt(bytes: &[u8]) -> Vec<(String, String)> {
     sections
 }
 
+fn flush_rtf_hex(hex_buf: &mut Vec<u8>, out: &mut String) {
+    if hex_buf.is_empty() {
+        return;
+    }
+    let (cow, _, _) = encoding_rs::EUC_KR.decode(hex_buf);
+    out.push_str(&cow);
+    hex_buf.clear();
+}
+
+fn is_rtf_skip_group_start(group_inner: &[u8]) -> bool {
+    group_inner.starts_with(b"\\*")
+        || group_inner.starts_with(b"\\fonttbl")
+        || group_inner.starts_with(b"\\colortbl")
+        || group_inner.starts_with(b"\\stylesheet")
+        || group_inner.starts_with(b"\\info")
+        || group_inner.starts_with(b"\\pict")
+}
+
+fn decode_rtf_control_word(raw: &[u8], i: &mut usize, out: &mut String) {
+    let word_start = *i;
+    while *i < raw.len() && raw[*i].is_ascii_alphabetic() {
+        *i += 1;
+    }
+    let word = &raw[word_start..*i];
+    let num_start = *i;
+    if *i < raw.len() && (raw[*i] == b'-' || raw[*i].is_ascii_digit()) {
+        *i += 1;
+        while *i < raw.len() && raw[*i].is_ascii_digit() {
+            *i += 1;
+        }
+    }
+    let num_slice = &raw[num_start..*i];
+    if *i < raw.len() && raw[*i] == b' ' {
+        *i += 1;
+    }
+    match word {
+        b"par" | b"line" => out.push('\n'),
+        b"tab" => out.push('\t'),
+        b"u" => {
+            if let Ok(ns) = std::str::from_utf8(num_slice)
+                && let Ok(signed) = ns.parse::<i32>()
+            {
+                let code = if signed < 0 {
+                    (signed + 65536) as u32
+                } else {
+                    signed as u32
+                };
+                if let Some(ch) = char::from_u32(code) {
+                    out.push(ch);
+                }
+                // Skip ANSI replacement fallback char (often `?` or `\'hh`)
+                if *i < raw.len() && raw[*i] == b'?' {
+                    *i += 1;
+                } else if *i + 3 < raw.len() && raw[*i] == b'\\' && raw[*i + 1] == b'\'' {
+                    *i += 4;
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn decode_rtf_escape(raw: &[u8], i: &mut usize, hex_buf: &mut Vec<u8>, out: &mut String) {
+    let next = raw[*i];
+    if next == b'\'' && *i + 2 < raw.len() {
+        if let Ok(hex_str) = std::str::from_utf8(&raw[*i + 1..*i + 3])
+            && let Ok(val) = u8::from_str_radix(hex_str, 16)
+        {
+            hex_buf.push(val);
+        }
+        *i += 3;
+        return;
+    }
+    flush_rtf_hex(hex_buf, out);
+    if matches!(next, b'\\' | b'{' | b'}') {
+        out.push(next as char);
+        *i += 1;
+    } else if next == b'~' {
+        out.push(' ');
+        *i += 1;
+    } else if next == b'\r' || next == b'\n' {
+        out.push('\n');
+        *i += 1;
+    } else if next.is_ascii_alphabetic() {
+        decode_rtf_control_word(raw, i, out);
+    } else {
+        *i += 1;
+    }
+}
+
 fn decode_rtf_to_text(raw: &[u8]) -> String {
     let mut out = String::new();
     let mut i = 0usize;
@@ -207,37 +298,21 @@ fn decode_rtf_to_text(raw: &[u8]) -> String {
     let mut skip_depth: Option<i32> = None;
     let mut hex_buf: Vec<u8> = Vec::new();
 
-    let flush_hex = |hex_buf: &mut Vec<u8>, out: &mut String| {
-        if hex_buf.is_empty() {
-            return;
-        }
-        let (cow, _, _) = encoding_rs::EUC_KR.decode(hex_buf);
-        out.push_str(&cow);
-        hex_buf.clear();
-    };
-
     while i < raw.len() {
-        let b = raw[i];
-        match b {
+        match raw[i] {
             b'{' => {
-                flush_hex(&mut hex_buf, &mut out);
+                flush_rtf_hex(&mut hex_buf, &mut out);
                 depth += 1;
                 if skip_depth.is_none()
-                    && i + 2 < raw.len()
-                    && raw[i + 1] == b'\\'
-                    && (raw[i + 2] == b'*'
-                        || raw[i + 1..].starts_with(b"\\fonttbl")
-                        || raw[i + 1..].starts_with(b"\\colortbl")
-                        || raw[i + 1..].starts_with(b"\\stylesheet")
-                        || raw[i + 1..].starts_with(b"\\info")
-                        || raw[i + 1..].starts_with(b"\\pict"))
+                    && i + 1 < raw.len()
+                    && is_rtf_skip_group_start(&raw[i + 1..])
                 {
                     skip_depth = Some(depth);
                 }
                 i += 1;
             }
             b'}' => {
-                flush_hex(&mut hex_buf, &mut out);
+                flush_rtf_hex(&mut hex_buf, &mut out);
                 if skip_depth == Some(depth) {
                     skip_depth = None;
                 }
@@ -253,78 +328,14 @@ fn decode_rtf_to_text(raw: &[u8]) -> String {
                     i += 1;
                     continue;
                 }
-                let next = raw[i];
-                if next == b'\'' && i + 2 < raw.len() {
-                    if let Ok(hex_str) = std::str::from_utf8(&raw[i + 1..i + 3])
-                        && let Ok(val) = u8::from_str_radix(hex_str, 16)
-                    {
-                        hex_buf.push(val);
-                    }
-                    i += 3;
-                    continue;
-                }
-                flush_hex(&mut hex_buf, &mut out);
-                if matches!(next, b'\\' | b'{' | b'}') {
-                    out.push(next as char);
-                    i += 1;
-                } else if next == b'~' {
-                    out.push(' ');
-                    i += 1;
-                } else if next == b'\r' || next == b'\n' {
-                    out.push('\n');
-                    i += 1;
-                } else if next.is_ascii_alphabetic() {
-                    let word_start = i;
-                    while i < raw.len() && raw[i].is_ascii_alphabetic() {
-                        i += 1;
-                    }
-                    let word = &raw[word_start..i];
-                    let num_start = i;
-                    if i < raw.len() && (raw[i] == b'-' || raw[i].is_ascii_digit()) {
-                        i += 1;
-                        while i < raw.len() && raw[i].is_ascii_digit() {
-                            i += 1;
-                        }
-                    }
-                    let num_slice = &raw[num_start..i];
-                    if i < raw.len() && raw[i] == b' ' {
-                        i += 1;
-                    }
-                    match word {
-                        b"par" | b"line" => out.push('\n'),
-                        b"tab" => out.push('\t'),
-                        b"u" => {
-                            if let Ok(ns) = std::str::from_utf8(num_slice)
-                                && let Ok(signed) = ns.parse::<i32>()
-                            {
-                                let code = if signed < 0 {
-                                    (signed + 65536) as u32
-                                } else {
-                                    signed as u32
-                                };
-                                if let Some(ch) = char::from_u32(code) {
-                                    out.push(ch);
-                                }
-                                // Skip ANSI replacement fallback char (often `?` or `\'hh`)
-                                if i < raw.len() && raw[i] == b'?' {
-                                    i += 1;
-                                } else if i + 3 < raw.len() && raw[i] == b'\\' && raw[i + 1] == b'\'' {
-                                    i += 4;
-                                }
-                            }
-                        }
-                        _ => {}
-                    }
-                } else {
-                    i += 1;
-                }
+                decode_rtf_escape(raw, &mut i, &mut hex_buf, &mut out);
             }
             b'\r' | b'\n' => {
                 i += 1;
             }
             other => {
                 if skip_depth.is_none() {
-                    flush_hex(&mut hex_buf, &mut out);
+                    flush_rtf_hex(&mut hex_buf, &mut out);
                     if other < 0x80 {
                         out.push(other as char);
                     }
@@ -333,7 +344,7 @@ fn decode_rtf_to_text(raw: &[u8]) -> String {
             }
         }
     }
-    flush_hex(&mut hex_buf, &mut out);
+    flush_rtf_hex(&mut hex_buf, &mut out);
     out
 }
 

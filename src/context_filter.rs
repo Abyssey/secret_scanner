@@ -49,32 +49,25 @@ pub struct CandidateContext<'a> {
 /// Unique high-frequency English ASCII letter bigrams used solely to estimate
 /// whether a candidate string resembles natural-language words or identifiers.
 pub const TOP_BIGRAMS: &[&str] = &[
-    "ac", "ad", "al", "am", "an", "ap", "ar", "as", "at", "au",
-    "ba", "be", "bl", "bo", "br", "bu", "by",
-    "ca", "ce", "ch", "ci", "cl", "co", "cr", "ct", "cu",
-    "da", "de", "di", "do", "dr", "du",
+    "ac", "ad", "al", "am", "an", "ap", "ar", "as", "at", "au", "ba", "be", "bl", "bo", "br", "bu",
+    "by", "ca", "ce", "ch", "ci", "cl", "co", "cr", "ct", "cu", "da", "de", "di", "do", "dr", "du",
     "ea", "ec", "ed", "ee", "ef", "el", "em", "en", "eo", "ep", "er", "es", "et", "eu", "ev", "ex",
-    "fa", "fe", "fi", "fl", "fo", "fr", "fu",
-    "ga", "ge", "gh", "gi", "gl", "go", "gr", "gu",
-    "ha", "he", "hi", "ho", "hu",
-    "ia", "ic", "id", "ie", "if", "ig", "il", "im", "in", "io", "ir", "is", "it", "iv",
-    "ke", "ki",
-    "la", "le", "li", "ll", "lo", "lu", "ly",
-    "ma", "me", "mi", "mo", "mp", "mu",
-    "na", "nc", "nd", "ne", "ng", "ni", "no", "ns", "nt", "nu",
-    "oa", "ob", "oc", "of", "og", "ol", "om", "on", "oo", "op", "or", "os", "ot", "ou", "ov", "ow",
-    "pa", "pe", "ph", "pl", "po", "pr", "ps", "pu",
-    "qu",
-    "ra", "rd", "re", "ri", "rk", "rl", "rm", "rn", "ro", "rr", "rs", "rt", "ru", "ry",
-    "sa", "sc", "se", "sh", "si", "sk", "sl", "sm", "so", "sp", "ss", "st", "su", "sy",
-    "ta", "te", "th", "ti", "to", "tr", "tt", "tu", "ty",
-    "ua", "ul", "um", "un", "up", "ur", "us", "ut",
-    "va", "ve", "vi", "vo",
-    "wa", "we", "wh", "wi", "wo",
+    "fa", "fe", "fi", "fl", "fo", "fr", "fu", "ga", "ge", "gh", "gi", "gl", "go", "gr", "gu", "ha",
+    "he", "hi", "ho", "hu", "ia", "ic", "id", "ie", "if", "ig", "il", "im", "in", "io", "ir", "is",
+    "it", "iv", "ke", "ki", "la", "le", "li", "ll", "lo", "lu", "ly", "ma", "me", "mi", "mo", "mp",
+    "mu", "na", "nc", "nd", "ne", "ng", "ni", "no", "ns", "nt", "nu", "oa", "ob", "oc", "of", "og",
+    "ol", "om", "on", "oo", "op", "or", "os", "ot", "ou", "ov", "ow", "pa", "pe", "ph", "pl", "po",
+    "pr", "ps", "pu", "qu", "ra", "rd", "re", "ri", "rk", "rl", "rm", "rn", "ro", "rr", "rs", "rt",
+    "ru", "ry", "sa", "sc", "se", "sh", "si", "sk", "sl", "sm", "so", "sp", "ss", "st", "su", "sy",
+    "ta", "te", "th", "ti", "to", "tr", "tt", "tu", "ty", "ua", "ul", "um", "un", "up", "ur", "us",
+    "ut", "va", "ve", "vi", "vo", "wa", "we", "wh", "wi", "wo",
 ];
 
 fn has_ascii_vowel(b: u8) -> bool {
-    matches!(b.to_ascii_lowercase(), b'a' | b'e' | b'i' | b'o' | b'u' | b'y')
+    matches!(
+        b.to_ascii_lowercase(),
+        b'a' | b'e' | b'i' | b'o' | b'u' | b'y'
+    )
 }
 
 /// Estimates how closely `value` resembles natural English prose or identifier words (`0.0..=1.0`).
@@ -260,7 +253,10 @@ pub fn is_likely_real_secret(ctx: &CandidateContext<'_>) -> bool {
                 return ctx.shannon_entropy >= 2.6 || has_digit && has_symbol;
             }
             if high_trust_surface || ctx.has_id_anchor || ctx.has_service_anchor {
-                return !(word_likeness >= 0.80 && !has_digit && !has_symbol && ctx.shannon_entropy < 3.1);
+                return !(word_likeness >= 0.80
+                    && !has_digit
+                    && !has_symbol
+                    && ctx.shannon_entropy < 3.1);
             }
             ctx.shannon_entropy >= 2.3 || (has_digit && has_symbol)
         }
@@ -323,7 +319,9 @@ mod tests {
 
     #[test]
     fn natural_language_identifier_blocks_code_names_but_keeps_passwords() {
-        assert!(is_natural_language_identifier("application_configuration_service"));
+        assert!(is_natural_language_identifier(
+            "application_configuration_service"
+        ));
         assert!(is_natural_language_identifier("GetUserAccountSettings"));
         assert!(is_natural_language_identifier("default-database-endpoint"));
         assert!(!is_natural_language_identifier("f14_bigdata1_741_pwd!"));

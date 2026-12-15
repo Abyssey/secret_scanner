@@ -1,3 +1,5 @@
+#![allow(clippy::too_many_lines, clippy::cognitive_complexity)]
+
 use std::fs;
 use std::io::{Cursor, Read, Write};
 use std::net::TcpStream;
@@ -9,16 +11,16 @@ use std::time::{Duration, Instant};
 use cfb::CompoundFile;
 use flate2::Compression;
 use flate2::write::ZlibEncoder;
-use local_secret_audit::context_filter::is_natural_language_identifier;
-use local_secret_audit::extractors::email::extract_msg_sections;
-use local_secret_audit::extractors::ooxml::extract_ooxml_sections;
-use local_secret_audit::fast_walk::walk_roots_parallel;
-use local_secret_audit::model::{FindingCategory, ScanPreset, ScanRequest, ScanStatus, Severity};
-use local_secret_audit::rule_pack::RulePack;
-use local_secret_audit::rules::{RuleEngine, base62_encode_6, sanitize_paired_id};
-use local_secret_audit::scanner::ScannerEngine;
-use local_secret_audit::targets::resolve_targets;
-use local_secret_audit::web::LocalWebServer;
+use secret_scanner::context_filter::is_natural_language_identifier;
+use secret_scanner::extractors::email::extract_msg_sections;
+use secret_scanner::extractors::ooxml::extract_ooxml_sections;
+use secret_scanner::fast_walk::walk_roots_parallel;
+use secret_scanner::model::{FindingCategory, ScanPreset, ScanRequest, ScanStatus, Severity};
+use secret_scanner::rule_pack::RulePack;
+use secret_scanner::rules::{RuleEngine, base62_encode_6, sanitize_paired_id};
+use secret_scanner::scanner::ScannerEngine;
+use secret_scanner::targets::resolve_targets;
+use secret_scanner::web::LocalWebServer;
 use zip::ZipWriter;
 use zip::write::SimpleFileOptions;
 
@@ -82,11 +84,23 @@ fn scans_env_vendor_keys_and_suppresses_invalid_and_placeholders() {
     assert_eq!(snap.status, ScanStatus::Completed);
     let rule_ids: Vec<&str> = snap.findings.iter().map(|f| f.rule_id.as_str()).collect();
     assert!(rule_ids.contains(&"file.env"), "got {rule_ids:?}");
-    assert!(rule_ids.contains(&"secret.aws_access_key"), "got {rule_ids:?}");
-    assert!(rule_ids.contains(&"secret.github_token"), "got {rule_ids:?}");
-    assert!(rule_ids.contains(&"secret.db_connection_uri"), "got {rule_ids:?}");
+    assert!(
+        rule_ids.contains(&"secret.aws_access_key"),
+        "got {rule_ids:?}"
+    );
+    assert!(
+        rule_ids.contains(&"secret.github_token"),
+        "got {rule_ids:?}"
+    );
+    assert!(
+        rule_ids.contains(&"secret.db_connection_uri"),
+        "got {rule_ids:?}"
+    );
     assert!(rule_ids.contains(&"secret.openai_key"), "got {rule_ids:?}");
-    assert!(!rule_ids.contains(&"secret.generic_en_password"), "placeholder should be ignored");
+    assert!(
+        !rule_ids.contains(&"secret.generic_en_password"),
+        "placeholder should be ignored"
+    );
 
     // Verify invalid CRC32 ghp_ token was NOT flagged
     let gh_count = snap
@@ -133,8 +147,11 @@ fn scans_cp949_korean_tabular_small_memos_and_recheck() {
     // 4. Unlabeled raw memo in Desktop (standalone strong token -> Layer C Medium)
     //    + weak unlabeled Desktop memo -> Layer E Info ManualReviewMemo with ZERO content leak
     let raw_secret = "blueSky99!";
-    fs::write(desktop.join("새 텍스트 문서.txt"), format!("{raw_secret}\n"))
-        .expect("write raw memo");
+    fs::write(
+        desktop.join("새 텍스트 문서.txt"),
+        format!("{raw_secret}\n"),
+    )
+    .expect("write raw memo");
     fs::write(desktop.join("메모_약한패턴.txt"), "사과나무 1234\n")
         .expect("write weak unlabeled memo");
 
@@ -158,13 +175,11 @@ fn scans_cp949_korean_tabular_small_memos_and_recheck() {
             .iter()
             .any(|f| f.path.ends_with("서버목록.txt") && f.rule_id == "doc.tabular_password_header")
     );
-    assert!(
-        snap.findings.iter().any(|f| {
-            f.path.ends_with("ops_note.txt")
-                && f.rule_id == "memo.adjacent_credential"
-                && f.severity == Severity::Medium
-        })
-    );
+    assert!(snap.findings.iter().any(|f| {
+        f.path.ends_with("ops_note.txt")
+            && f.rule_id == "memo.adjacent_credential"
+            && f.severity == Severity::Medium
+    }));
 
     assert!(
         snap.findings.iter().any(|f| {
@@ -270,7 +285,8 @@ fn scans_plaintext_ooxml_hwp_and_pdf_documents() {
             let mut zw = ZipWriter::new(Cursor::new(&mut buf));
             let opts = SimpleFileOptions::default();
             zw.start_file("META-INF/manifest.xml", opts).unwrap();
-            zw.write_all(br#"<?xml version="1.0"?><manifest/>"#).unwrap();
+            zw.write_all(br#"<?xml version="1.0"?><manifest/>"#)
+                .unwrap();
             zw.start_file("Contents/section0.xml", opts).unwrap();
             zw.write_all(
                 r#"<?xml version="1.0" encoding="UTF-8"?>
@@ -293,7 +309,10 @@ fn scans_plaintext_ooxml_hwp_and_pdf_documents() {
             let mut fh = vec![0u8; 256];
             fh[..17].copy_from_slice(b"HWP Document File");
             fh[36..40].copy_from_slice(&0u32.to_le_bytes()); // uncompressed, unencrypted
-            comp.create_stream("/FileHeader").unwrap().write_all(&fh).unwrap();
+            comp.create_stream("/FileHeader")
+                .unwrap()
+                .write_all(&fh)
+                .unwrap();
 
             comp.create_storage("/BodyText").unwrap();
             let text_utf16: Vec<u8> = "비밀번호: HwpPlain2026!\r"
@@ -316,7 +335,8 @@ fn scans_plaintext_ooxml_hwp_and_pdf_documents() {
     // 5. Plaintext .pdf with FlateDecode stream
     {
         let mut enc = ZlibEncoder::new(Vec::new(), Compression::default());
-        enc.write_all(b"BT (API_KEY=PdfS3cr3tKey2026) Tj ET").unwrap();
+        enc.write_all(b"BT (API_KEY=PdfS3cr3tKey2026) Tj ET")
+            .unwrap();
         let compressed = enc.finish().unwrap();
         let mut pdf = Vec::new();
         pdf.extend_from_slice(b"%PDF-1.4\n1 0 obj << /Length ");
@@ -345,7 +365,9 @@ fn scans_plaintext_ooxml_hwp_and_pdf_documents() {
         "doc.pdf",
     ] {
         assert!(
-            snap.findings.iter().any(|f| f.path.ends_with(expected_file)),
+            snap.findings
+                .iter()
+                .any(|f| f.path.ends_with(expected_file)),
             "expected finding in {expected_file}, got {:?}",
             snap.findings
         );
@@ -369,8 +391,14 @@ fn detects_all_encrypted_file_formats() {
         let mut buf = Cursor::new(Vec::new());
         {
             let mut comp = cfb::CompoundFile::create(&mut buf).unwrap();
-            comp.create_stream("/EncryptionInfo").unwrap().write_all(b"enc").unwrap();
-            comp.create_stream("/EncryptedPackage").unwrap().write_all(b"pkg").unwrap();
+            comp.create_stream("/EncryptionInfo")
+                .unwrap()
+                .write_all(b"enc")
+                .unwrap();
+            comp.create_stream("/EncryptedPackage")
+                .unwrap()
+                .write_all(b"pkg")
+                .unwrap();
             comp.flush().unwrap();
         }
         fs::write(dir.path.join("locked.xlsx"), buf.into_inner()).unwrap();
@@ -384,7 +412,10 @@ fn detects_all_encrypted_file_formats() {
             let mut fh = vec![0u8; 256];
             fh[..17].copy_from_slice(b"HWP Document File");
             fh[36..40].copy_from_slice(&0x03u32.to_le_bytes()); // compressed + encrypted
-            comp.create_stream("/FileHeader").unwrap().write_all(&fh).unwrap();
+            comp.create_stream("/FileHeader")
+                .unwrap()
+                .write_all(&fh)
+                .unwrap();
             comp.flush().unwrap();
         }
         fs::write(dir.path.join("locked.hwp"), buf.into_inner()).unwrap();
@@ -416,7 +447,8 @@ fn detects_all_encrypted_file_formats() {
         let mut buf = Vec::new();
         {
             let mut zw = ZipWriter::new(Cursor::new(&mut buf));
-            zw.start_file("secret.txt", SimpleFileOptions::default()).unwrap();
+            zw.start_file("secret.txt", SimpleFileOptions::default())
+                .unwrap();
             zw.write_all(b"hidden").unwrap();
             zw.finish().unwrap();
         }
@@ -469,8 +501,11 @@ fn detects_remote_db_tools_and_deduplicates_targets() {
     let sub = dir.path.join("sub");
     fs::create_dir_all(&sub).unwrap();
 
-    fs::write(dir.path.join("prod.xsh"), "[CONNECTION]\nHost=10.0.0.5\nPassword=XshPass!2026\n")
-        .unwrap();
+    fs::write(
+        dir.path.join("prod.xsh"),
+        "[CONNECTION]\nHost=10.0.0.5\nPassword=XshPass!2026\n",
+    )
+    .unwrap();
     fs::write(
         dir.path.join("sitemanager.xml"),
         "<FileZilla3><Servers><Server><Pass encoding=\"base64\">U2VjcmV0MTIz</Pass></Server></Servers></FileZilla3>",
@@ -506,7 +541,11 @@ fn detects_remote_db_tools_and_deduplicates_targets() {
     });
 
     assert!(snap.findings.iter().any(|f| f.path.ends_with("prod.xsh")));
-    assert!(snap.findings.iter().any(|f| f.path.ends_with("sitemanager.xml")));
+    assert!(
+        snap.findings
+            .iter()
+            .any(|f| f.path.ends_with("sitemanager.xml"))
+    );
     assert!(
         snap.findings
             .iter()
@@ -571,7 +610,9 @@ fn scans_unencrypted_zip_archive_legacy_xls_and_git_config_in_memory() {
     fs::create_dir_all(&git_dir).unwrap();
     fs::write(
         git_dir.join("config"),
-        format!("[remote \"origin\"]\n\turl = https://corpuser:{git_tok}@github.com/corp/repo.git\n"),
+        format!(
+            "[remote \"origin\"]\n\turl = https://corpuser:{git_tok}@github.com/corp/repo.git\n"
+        ),
     )
     .unwrap();
 
@@ -606,8 +647,8 @@ fn scans_unencrypted_zip_archive_legacy_xls_and_git_config_in_memory() {
     );
     assert!(
         snap.findings.iter().any(|f| {
-            f.path.ends_with(".git/config") || f.path.ends_with(".git\\config")
-                && f.rule_id == "secret.http_basic_auth_url"
+            f.path.ends_with(".git/config")
+                || f.path.ends_with(".git\\config") && f.rule_id == "secret.http_basic_auth_url"
         }),
         "expected Basic Auth token in .git/config"
     );
@@ -643,18 +684,18 @@ fn detects_all_five_unlabeled_memo_layers_and_avoids_false_positives() {
         format!("hong.gildong / {delimited_secret}\n"),
     )
     .expect("write delimited memo");
-    fs::write(desktop.join("새 메모.txt"), format!("{standalone_secret}\n"))
-        .expect("write standalone memo");
+    fs::write(
+        desktop.join("새 메모.txt"),
+        format!("{standalone_secret}\n"),
+    )
+    .expect("write standalone memo");
     fs::write(
         desktop.join("memo_custom.txt"),
         format!("우리회사포털 kim01 {custom_secret}\n"),
     )
     .expect("write custom keyword memo");
-    fs::write(
-        desktop.join("일반메모_검토용.txt"),
-        "사과나무 1234\n",
-    )
-    .expect("write weak review memo");
+    fs::write(desktop.join("일반메모_검토용.txt"), "사과나무 1234\n")
+        .expect("write weak review memo");
     fs::write(
         docs.join("normal_identifiers.txt"),
         "550e8400-e29b-41d4-a716-446655440000\n\
@@ -780,7 +821,11 @@ fn suppresses_real_world_lockfile_code_doc_and_dummy_false_positives() {
 
     fs::write(game_save.join("181.txt"), "call Preload(\"foo 1234\")\n").unwrap();
     fs::write(egg.join("SOURCES.txt"), "setup.py\nREADME.md\n").unwrap();
-    fs::write(downloads.join("READ ME.txt"), "1. Setup guide\n2. Close window\n").unwrap();
+    fs::write(
+        downloads.join("READ ME.txt"),
+        "1. Setup guide\n2. Close window\n",
+    )
+    .unwrap();
     fs::write(
         dir.path.join("render_metrics.txt"),
         "Viewport: 1440x900\npath: tests/scanner.rs:511\n",
@@ -821,7 +866,12 @@ fn suppresses_real_world_lockfile_code_doc_and_dummy_false_positives() {
         "expected only 1 actionable finding (file.env), got {actionable:#?}"
     );
     assert_eq!(actionable[0].rule_id, "file.env");
-    assert!(!snap.findings.iter().any(|f| f.path.ends_with("render_metrics.txt")));
+    assert!(
+        !snap
+            .findings
+            .iter()
+            .any(|f| f.path.ends_with("render_metrics.txt"))
+    );
 }
 
 #[test]
@@ -923,15 +973,23 @@ fn suppresses_dockerfile_test_templates_tableau_and_classifies_ai_cli_tokens() {
         "Real AWS key inside Dockerfile.prod must still be detected"
     );
     assert!(
-        !snap.findings.iter().any(|f| f.path.ends_with("test_internal_git.py")),
+        !snap
+            .findings
+            .iter()
+            .any(|f| f.path.ends_with("test_internal_git.py")),
         "f-string placeholder inside test_internal_git.py must not match"
     );
     assert!(
-        !snap.findings.iter().any(|f| f.path.ends_with("test_real_key.py")),
+        !snap
+            .findings
+            .iter()
+            .any(|f| f.path.ends_with("test_real_key.py")),
         "test_real_key.py must be skipped when include_test_files=false"
     );
     assert!(
-        snap.findings.iter().any(|f| f.path.ends_with("비밀번호.txt")),
+        snap.findings
+            .iter()
+            .any(|f| f.path.ends_with("비밀번호.txt")),
         ".txt document inside tests/ must NEVER be skipped"
     );
     assert!(
@@ -1043,10 +1101,15 @@ fn detects_2026_config_and_vpn_targets_while_skipping_toolchain_noise() {
     .unwrap();
 
     fs::create_dir_all(dir.path.join(".cursor")).unwrap();
-    let groq_tok = format!("{}{}", "gsk_", "AbCdEf0123456789GhIjKlMnOpQrStUvWxYz0123456789AbCdEf");
+    let groq_tok = format!(
+        "{}{}",
+        "gsk_", "AbCdEf0123456789GhIjKlMnOpQrStUvWxYz0123456789AbCdEf"
+    );
     fs::write(
         dir.path.join(".cursor/mcp.json"),
-        format!("{{\"mcpServers\":{{\"groq\":{{\"env\":{{\"GROQ_API_KEY\":\"{groq_tok}\"}}}}}}}}\n"),
+        format!(
+            "{{\"mcpServers\":{{\"groq\":{{\"env\":{{\"GROQ_API_KEY\":\"{groq_tok}\"}}}}}}}}\n"
+        ),
     )
     .unwrap();
 
@@ -1075,7 +1138,11 @@ fn detects_2026_config_and_vpn_targets_while_skipping_toolchain_noise() {
     });
 
     assert!(snap.findings.iter().any(|f| f.path.ends_with("hosts.yml")));
-    assert!(snap.findings.iter().any(|f| f.path.ends_with("rclone.conf")));
+    assert!(
+        snap.findings
+            .iter()
+            .any(|f| f.path.ends_with("rclone.conf"))
+    );
     assert!(
         snap.findings
             .iter()
@@ -1132,15 +1199,30 @@ fn suppresses_firebase_public_key_indirect_jsonl_ref_and_long_prose_txt() {
         include_wide_memo: true,
     });
 
-    assert!(!snap.findings.iter().any(|f| f.path.ends_with("transcript.jsonl")));
+    assert!(
+        !snap
+            .findings
+            .iter()
+            .any(|f| f.path.ends_with("transcript.jsonl"))
+    );
     assert!(!snap.findings.iter().any(|f| f.path.ends_with("tree.html")));
     assert!(!snap.findings.iter().any(|f| f.path.ends_with("판결문.txt")));
-    assert!(snap.findings.iter().any(|f| f.path.ends_with("일반메모.txt") && f.rule_id == "memo.manual_review"));
+    assert!(
+        snap.findings
+            .iter()
+            .any(|f| f.path.ends_with("일반메모.txt") && f.rule_id == "memo.manual_review")
+    );
     assert!(snap.findings.iter().any(|f| {
         f.path.replace('\\', "/").ends_with("/.codex/auth.json")
             && f.rule_id == "secret.ai_cli_session_token"
     }));
-    assert!(!snap.findings.iter().any(|f| f.path.ends_with("plugin-secrets.json") && f.rule_id == "file.password_filename"));
+    assert!(
+        !snap
+            .findings
+            .iter()
+            .any(|f| f.path.ends_with("plugin-secrets.json")
+                && f.rule_id == "file.password_filename")
+    );
 }
 
 #[test]
@@ -1157,7 +1239,10 @@ fn red_team_extractor_edge_cases_hwp_tab_biff8_odd_ooxml_pdf_kerning_zip_and_not
             for cu in "아이디\t암호\nhong_gd\tOddBiff!2026\n".encode_utf16() {
                 wb.extend_from_slice(&cu.to_le_bytes());
             }
-            comp.create_stream("/Workbook").unwrap().write_all(&wb).unwrap();
+            comp.create_stream("/Workbook")
+                .unwrap()
+                .write_all(&wb)
+                .unwrap();
             comp.flush().unwrap();
         }
         fs::write(dir.path.join("odd_biff8.xls"), buf.into_inner()).unwrap();
@@ -1171,7 +1256,10 @@ fn red_team_extractor_edge_cases_hwp_tab_biff8_odd_ooxml_pdf_kerning_zip_and_not
             let mut fh = vec![0u8; 256];
             fh[..17].copy_from_slice(b"HWP Document File");
             fh[36..40].copy_from_slice(&0u32.to_le_bytes());
-            comp.create_stream("/FileHeader").unwrap().write_all(&fh).unwrap();
+            comp.create_stream("/FileHeader")
+                .unwrap()
+                .write_all(&fh)
+                .unwrap();
 
             let prv_utf16: Vec<u8> = "<시스템><아이디><비밀번호>\r\n"
                 .encode_utf16()
@@ -1245,7 +1333,11 @@ fn red_team_extractor_edge_cases_hwp_tab_biff8_odd_ooxml_pdf_kerning_zip_and_not
     {
         let stream_src = format!(
             "BT [(API_KEY=)-10({})] TJ ET",
-            format!("-15({})", &pdf_aws[4..]).replacen("-15(", &format!("{}) -15 (", &pdf_aws[..4]), 1)
+            format!("-15({})", &pdf_aws[4..]).replacen(
+                "-15(",
+                &format!("{}) -15 (", &pdf_aws[..4]),
+                1
+            )
         );
         // Clean manual TJ array without awkward nesting: `[(API_KEY=) -15 (AK) -15 (IA...)] TJ`
         let tj = format!(
@@ -1373,8 +1465,18 @@ fn high_precision_integration_eliminates_speculative_fp_and_supports_wide_memo_t
         include_test_files: false,
         include_wide_memo: false,
     });
-    assert!(!default_snap.findings.iter().any(|f| f.path.ends_with("일반메모_노이즈.txt")));
-    assert!(!default_snap.findings.iter().any(|f| f.path.ends_with("추측메모.txt")));
+    assert!(
+        !default_snap
+            .findings
+            .iter()
+            .any(|f| f.path.ends_with("일반메모_노이즈.txt"))
+    );
+    assert!(
+        !default_snap
+            .findings
+            .iter()
+            .any(|f| f.path.ends_with("추측메모.txt"))
+    );
     assert_eq!(
         default_snap
             .findings
@@ -1392,7 +1494,12 @@ fn high_precision_integration_eliminates_speculative_fp_and_supports_wide_memo_t
         include_test_files: false,
         include_wide_memo: true,
     });
-    assert!(wide_snap.findings.iter().any(|f| f.path.ends_with("추측메모.txt")));
+    assert!(
+        wide_snap
+            .findings
+            .iter()
+            .any(|f| f.path.ends_with("추측메모.txt"))
+    );
     let wide_noise: Vec<_> = wide_snap
         .findings
         .iter()
@@ -1413,7 +1520,11 @@ fn detects_desktop_id_pw_pair_and_short_ko_memos_in_default_mode() {
     fs::write(desktop.join("새 텍스트 문서.txt"), "id : dty\npw : ww111\n").unwrap();
     fs::write(desktop.join("사내비번.txt"), "비번 : 4829\n").unwrap();
     fs::write(desktop.join("예시계정.txt"), "id : test\npw : 1234\n").unwrap();
-    fs::write(desktop.join("매뉴얼.txt"), "id : dty\npw : string\npw : 100px\n").unwrap();
+    fs::write(
+        desktop.join("매뉴얼.txt"),
+        "id : dty\npw : string\npw : 100px\n",
+    )
+    .unwrap();
 
     let scanner = ScannerEngine::new();
     let snap = scanner.run_blocking_scan(ScanRequest {
@@ -1466,7 +1577,11 @@ fn build_sqlite_leaf_page(page_size: usize, hdr_off: usize, text: &str) -> Vec<u
     let mut page = vec![0u8; page_size];
     if hdr_off == 100 {
         page[..16].copy_from_slice(b"SQLite format 3\0");
-        let ps_u16: u16 = if page_size == 65_536 { 1 } else { page_size as u16 };
+        let ps_u16: u16 = if page_size == 65_536 {
+            1
+        } else {
+            page_size as u16
+        };
         page[16..18].copy_from_slice(&ps_u16.to_be_bytes());
     }
     page[hdr_off] = 0x0D; // leaf table B-tree page
@@ -1521,7 +1636,10 @@ fn scans_outlook_msg_cfb_and_eml_emails_end_to_end() {
     let mut msg_buf = Cursor::new(Vec::new());
     {
         let mut comp = CompoundFile::create(&mut msg_buf).unwrap();
-        let subj: Vec<u8> = "계정 안내".encode_utf16().flat_map(u16::to_le_bytes).collect();
+        let subj: Vec<u8> = "계정 안내"
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect();
         let body: Vec<u8> = "초기 비번: MsgPass2026!"
             .encode_utf16()
             .flat_map(u16::to_le_bytes)
@@ -1651,7 +1769,7 @@ fn scans_sticky_notes_anchored_ip_account_pw_without_pw_keyword_in_default_mode(
     let benign_page = build_sqlite_leaf_page(
         4096,
         0,
-        "\\id=99990001 1. 데이터 학습\n\\id=99990002 2. 시각화 보드 만들기\n\\id=99990003 3. 버스 정류장 노선",
+        "\\id=99990001 1. 데이터 학습\n\\id=99990002 2. 시각화 보드 만들기\n\\id=99990003 3. 분기 일정 공유",
     );
     let mut wal = vec![0u8; 32 + (24 + 4096) * 2];
     wal[0..4].copy_from_slice(&0x377F_0682u32.to_be_bytes());
@@ -1814,16 +1932,40 @@ describe("auth", () => {
         include_wide_memo: false,
     });
 
-    let ts_hits: Vec<_> = snap.findings.iter().filter(|f| f.file_name == "service.ts").collect();
-    assert_eq!(ts_hits.len(), 1, "expected only realSecret in service.ts: {ts_hits:#?}");
+    let ts_hits: Vec<_> = snap
+        .findings
+        .iter()
+        .filter(|f| f.file_name == "service.ts")
+        .collect();
+    assert_eq!(
+        ts_hits.len(),
+        1,
+        "expected only realSecret in service.ts: {ts_hits:#?}"
+    );
     assert!(ts_hits[0].location.starts_with("6행"));
 
-    let py_hits: Vec<_> = snap.findings.iter().filter(|f| f.file_name == "worker.py").collect();
-    assert_eq!(py_hits.len(), 1, "expected only DB_PASSWORD in worker.py: {py_hits:#?}");
+    let py_hits: Vec<_> = snap
+        .findings
+        .iter()
+        .filter(|f| f.file_name == "worker.py")
+        .collect();
+    assert_eq!(
+        py_hits.len(),
+        1,
+        "expected only DB_PASSWORD in worker.py: {py_hits:#?}"
+    );
     assert!(py_hits[0].location.starts_with("3행"));
 
-    let sh_hits: Vec<_> = snap.findings.iter().filter(|f| f.file_name == "deploy.sh").collect();
-    assert_eq!(sh_hits.len(), 1, "expected only PROD_SECRET in deploy.sh: {sh_hits:#?}");
+    let sh_hits: Vec<_> = snap
+        .findings
+        .iter()
+        .filter(|f| f.file_name == "deploy.sh")
+        .collect();
+    assert_eq!(
+        sh_hits.len(),
+        1,
+        "expected only PROD_SECRET in deploy.sh: {sh_hits:#?}"
+    );
     assert!(sh_hits[0].location.starts_with("3행"));
 }
 
@@ -1876,7 +2018,10 @@ fn structured_config_skips_dotnet_public_key_and_catches_xml_appsettings() {
     });
 
     assert!(
-        !snap.findings.iter().any(|f| f.file_name == "SafeApp.config"),
+        !snap
+            .findings
+            .iter()
+            .any(|f| f.file_name == "SafeApp.config"),
         ".NET assembly PublicKeyToken config must have zero FPs: {:#?}",
         snap.findings
     );
@@ -1897,7 +2042,9 @@ fn structured_config_skips_dotnet_public_key_and_catches_xml_appsettings() {
 
 #[test]
 fn context_filter_precision_and_custom_toml_rule_pack_end_to_end() {
-    assert!(is_natural_language_identifier("user_authentication_session_manager"));
+    assert!(is_natural_language_identifier(
+        "user_authentication_session_manager"
+    ));
     assert!(!is_natural_language_identifier("prod_secret_99"));
     assert!(!is_natural_language_identifier("xK9mP2qR7vL4zB8nW3cT5yH"));
 
@@ -2036,7 +2183,10 @@ fn red_team_tabular_csv_col0_masking_rfc4180_multi_row_and_hwp_vertical() {
         let mut comp = CompoundFile::create(&mut hwp_buf).unwrap();
         let mut fh = vec![0u8; 256];
         fh[..17].copy_from_slice(b"HWP Document File");
-        comp.create_stream("/FileHeader").unwrap().write_all(&fh).unwrap();
+        comp.create_stream("/FileHeader")
+            .unwrap()
+            .write_all(&fh)
+            .unwrap();
         comp.create_storage("/BodyText").unwrap();
         let text_utf16: Vec<u8> = "아이디\r비밀번호\rvert_admin\rVertHwpPass#99\r"
             .encode_utf16()
@@ -2129,7 +2279,8 @@ fn red_team_stage2_strong_pw_id_pairing_promotion_and_rank_one() {
     )
     .unwrap();
 
-    let fake_jwt = "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJ1c2VyOTkifQ.sig9876543210abcdef";
+    let fake_jwt =
+        "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJ1c2VyOTkifQ.sig9876543210abcdef";
     fs::write(
         codex_dir.join("auth.json"),
         format!("{{\n  \"tokens\": {{\n    \"id_token\": \"{fake_jwt}\"\n  }}\n}}\n"),
@@ -2204,7 +2355,8 @@ fn red_team_unified_ai_cli_session_tokens() {
 
     let claude_oat = ["sk", "ant", "oat01", "TestOAuthAccess1234567890AbCdEfGh"].join("-");
     let claude_ort = ["sk", "ant", "ort01", "TestOAuthRefresh0987654321ZyXwVuTs"].join("-");
-    let fake_jwt = "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJ1c2VyNzcifQ.sig1122334455abcdef";
+    let fake_jwt =
+        "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJ1c2VyNzcifQ.sig1122334455abcdef";
 
     fs::write(
         claude_dir.join(".credentials.json"),
@@ -2271,12 +2423,24 @@ fn red_team_unified_ai_cli_session_tokens() {
             .findings
             .iter()
             .position(|f| f.path.replace('\\', "/").ends_with(rel_name))
-            .unwrap_or_else(|| panic!("Missing unified AI CLI finding for {rel_name}: {:#?}", snap.findings));
+            .unwrap_or_else(|| {
+                panic!(
+                    "Missing unified AI CLI finding for {rel_name}: {:#?}",
+                    snap.findings
+                )
+            });
         let hit = &snap.findings[hit_idx];
         assert_eq!(hit.rule_id, "secret.ai_cli_session_token", "for {rel_name}");
         assert_eq!(hit.severity, Severity::High, "for {rel_name}");
-        assert_eq!(hit.category, FindingCategory::CredentialFile, "for {rel_name}");
-        assert!(hit_idx > memo_idx, "{rel_name} (tier 1) must rank after ID/PW memo (tier 4)");
+        assert_eq!(
+            hit.category,
+            FindingCategory::CredentialFile,
+            "for {rel_name}"
+        );
+        assert!(
+            hit_idx > memo_idx,
+            "{rel_name} (tier 1) must rank after ID/PW memo (tier 4)"
+        );
         assert!(!hit.masked_match.contains(&claude_oat));
         assert!(!hit.masked_match.contains(&claude_ort));
     }
@@ -2463,8 +2627,8 @@ fn red_team_web_server_slowloris_and_max_conn_cap() {
         "POST /api/shutdown HTTP/1.1\r\n\
          Host: 127.0.0.1:{port}\r\n\
          Origin: http://127.0.0.1:{port}\r\n\
-         X-LSA-Client: local-ui\r\n\
-         Cookie: audit_sid={token}\r\n\
+         X-Secret-Scanner-Client: local-ui\r\n\
+         Cookie: ss_sid={token}\r\n\
          Content-Length: 2\r\n\
          \r\n\
          {{}}"
@@ -2687,7 +2851,10 @@ fn red_team_v241_recall_regressions_end_to_end() {
         if i > 0 {
             big_gcp.push(',');
         }
-        big_gcp.push_str(&format!("\"https://example.com/{i:03}/{}\"", "x".repeat(520)));
+        big_gcp.push_str(&format!(
+            "\"https://example.com/{i:03}/{}\"",
+            "x".repeat(520)
+        ));
     }
     big_gcp.push_str(
         "],\"gcp\":{\"type\":\"service_account\",\"private_key\":\"-----BEGIN PRIVATE KEY-----\\nMIIEvQIBADANBgkqhkiG9w0testbody\\n-----END PRIVATE KEY-----\\n\"}}",
@@ -2700,7 +2867,8 @@ fn red_team_v241_recall_regressions_end_to_end() {
         "{\n  \"username\": \"svc_admin\",\n  \"password\": \"JsonPairedPass!2026\"\n}\n",
     )
     .unwrap();
-    let fake_jwt = "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJ1c2VyMTIzNCJ9.sig9876543210abcd";
+    let fake_jwt =
+        "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJ1c2VyMTIzNCJ9.sig9876543210abcd";
     fs::write(
         dir.path.join(".codex/auth.json"),
         format!("{{\"tokens\":{{\"id_token\":\"{fake_jwt}\"}}}}"),
@@ -2791,9 +2959,12 @@ remediation = "Remove token."
         },
     );
     assert!(
-        kl_snap.findings.iter().any(|hit| hit.file_name == "db_cfg.json"
-            && hit.paired_id.as_deref() == Some("svc_admin")
-            && hit.severity == Severity::Critical),
+        kl_snap
+            .findings
+            .iter()
+            .any(|hit| hit.file_name == "db_cfg.json"
+                && hit.paired_id.as_deref() == Some("svc_admin")
+                && hit.severity == Severity::Critical),
         "Keywordless rule path must preserve structured paired_id Critical promotion"
     );
     assert!(
@@ -2858,7 +3029,9 @@ fn red_team_v241_wave2_end_to_end() {
     });
 
     assert!(
-        snap.findings.iter().any(|f| f.file_name == "lib.rs" && f.location.contains("7")),
+        snap.findings
+            .iter()
+            .any(|f| f.file_name == "lib.rs" && f.location.contains("7")),
         "Production secret below mid-file #[cfg(test)] mod must still be scanned"
     );
     assert!(
@@ -2894,7 +3067,10 @@ fn red_team_v241_wave2_end_to_end() {
         .iter()
         .find(|f| f.file_name == "event.json")
         .expect("event.json api_key must be detected");
-    assert_eq!(evt.paired_id, None, "JSON object \"id\" must not become paired_id");
+    assert_eq!(
+        evt.paired_id, None,
+        "JSON object \"id\" must not become paired_id"
+    );
     assert_ne!(
         evt.severity,
         Severity::Critical,
@@ -2915,7 +3091,11 @@ fn v242_vendor_agnostic_log_jwt_uri_and_template_precision() {
     let permanent_jwt = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJzdmMiLCJyb2xlIjoic2VydmljZV9yb2xlIn0.SigActiveLiveAbcDef012345";
 
     // 1. Expired JWT in system.yaml & export.html -> must produce 0 findings
-    fs::write(dir.path.join("system.yaml"), format!("token: {expired_jwt}\n")).unwrap();
+    fs::write(
+        dir.path.join("system.yaml"),
+        format!("token: {expired_jwt}\n"),
+    )
+    .unwrap();
     fs::write(
         dir.path.join("export.html"),
         format!("<html><body>\"{expired_jwt}\"</body></html>\n"),
@@ -2954,7 +3134,11 @@ fn v242_vendor_agnostic_log_jwt_uri_and_template_precision() {
         ),
     )
     .unwrap();
-    fs::write(logs_dir.join("passwords.txt"), "id : ops_admin\npw : OpsPass!99\n").unwrap();
+    fs::write(
+        logs_dir.join("passwords.txt"),
+        "id : ops_admin\npw : OpsPass!99\n",
+    )
+    .unwrap();
     fs::write(
         logs_dir.join("login.json"),
         format!(r#"{{"access_token":"{short_lived_id_jwt}"}}"#),
@@ -2987,7 +3171,11 @@ fn v242_vendor_agnostic_log_jwt_uri_and_template_precision() {
 
     // 4. Windows-style ProgramData/<Vendor>/Logs: ephemeral IPC noise filtered by content rules,
     //    while real CWE-532 server log leak in ProgramData/PostgreSQL/log/postgresql.log MUST be caught!
-    let pd_logs = dir.path.join("ProgramData").join("HardwareUtil").join("Logs");
+    let pd_logs = dir
+        .path
+        .join("ProgramData")
+        .join("HardwareUtil")
+        .join("Logs");
     fs::create_dir_all(&pd_logs).unwrap();
     fs::write(
         pd_logs.join("daemon.log"),
@@ -3094,9 +3282,17 @@ fn severity_first_ordering_separates_critical_high_medium_info() {
     .unwrap();
     // Critical (AWS key in .env, tier 2)
     let aws_key = ["AKIA", "9988776655443322"].concat();
-    fs::write(dir.path.join(".env"), format!("AWS_ACCESS_KEY_ID={aws_key}\n")).unwrap();
+    fs::write(
+        dir.path.join(".env"),
+        format!("AWS_ACCESS_KEY_ID={aws_key}\n"),
+    )
+    .unwrap();
     // High (unpaired password doc, tier 3)
-    fs::write(dir.path.join("ops_note.txt"), "서버 비밀번호: HighNote99!\n").unwrap();
+    fs::write(
+        dir.path.join("ops_note.txt"),
+        "서버 비밀번호: HighNote99!\n",
+    )
+    .unwrap();
     // High (AI CLI session token, tier 1)
     let live_jwt =
         "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJ1c2VyMTIzIn0.sigLiveToken99887766";
@@ -3222,7 +3418,11 @@ fn scans_new_sticky_notes_notes_sdk_db_wal_and_legacy_snt_end_to_end() {
     )
     .unwrap();
     let dq_db_path = onenote_cache.join("notes.sdk_double_quote.db");
-    fs::write(&dq_db_path, build_single_note_page(100, &double_encoded_value)).unwrap();
+    fs::write(
+        &dq_db_path,
+        build_single_note_page(100, &double_encoded_value),
+    )
+    .unwrap();
 
     // Companion `notes.sdk_9f8e7d6c.db-wal` holding an HTML note on page 2
     let html_note = "<p>id : wal_sdk_user</p><p>pw : <b>WalSdk&amp;Pass!2026</b></p>";
@@ -3290,7 +3490,12 @@ fn scans_new_sticky_notes_notes_sdk_db_wal_and_legacy_snt_end_to_end() {
         .iter()
         .filter(|f| f.file_name == "notes.sdk_9f8e7d6c.db")
         .collect();
-    assert_eq!(db_hits.len(), 1, "expected 1 JSON notes.sdk DB hit, got {:#?}", snap.findings);
+    assert_eq!(
+        db_hits.len(),
+        1,
+        "expected 1 JSON notes.sdk DB hit, got {:#?}",
+        snap.findings
+    );
     assert_eq!(db_hits[0].severity, Severity::Critical);
     assert_eq!(db_hits[0].paired_id.as_deref(), Some("NEW-SDK-01"));
 
@@ -3313,7 +3518,12 @@ fn scans_new_sticky_notes_notes_sdk_db_wal_and_legacy_snt_end_to_end() {
         .iter()
         .filter(|f| f.file_name == "notes.sdk_9f8e7d6c.db-wal")
         .collect();
-    assert_eq!(wal_hits.len(), 1, "expected 1 HTML notes.sdk WAL hit, got {:#?}", snap.findings);
+    assert_eq!(
+        wal_hits.len(),
+        1,
+        "expected 1 HTML notes.sdk WAL hit, got {:#?}",
+        snap.findings
+    );
     assert_eq!(wal_hits[0].severity, Severity::Critical);
     assert_eq!(wal_hits[0].paired_id.as_deref(), Some("wal_sdk_user"));
 
@@ -3322,7 +3532,12 @@ fn scans_new_sticky_notes_notes_sdk_db_wal_and_legacy_snt_end_to_end() {
         .iter()
         .filter(|f| f.file_name == "StickyNotes.snt")
         .collect();
-    assert_eq!(snt_hits.len(), 1, "expected 1 legacy StickyNotes.snt hit, got {:#?}", snap.findings);
+    assert_eq!(
+        snt_hits.len(),
+        1,
+        "expected 1 legacy StickyNotes.snt hit, got {:#?}",
+        snap.findings
+    );
     assert_eq!(snt_hits[0].severity, Severity::Critical);
     assert_eq!(snt_hits[0].paired_id.as_deref(), Some("snt_admin"));
 
@@ -3341,11 +3556,17 @@ fn scans_new_sticky_notes_notes_sdk_db_wal_and_legacy_snt_end_to_end() {
         include_wide_memo: false,
     });
     assert!(
-        single_snap.findings.iter().any(|f| f.file_name == "notes.sdk_9f8e7d6c.db"),
+        single_snap
+            .findings
+            .iter()
+            .any(|f| f.file_name == "notes.sdk_9f8e7d6c.db"),
         "single-file scan must detect base DB"
     );
     assert!(
-        single_snap.findings.iter().any(|f| f.file_name == "notes.sdk_9f8e7d6c.db-wal"),
+        single_snap
+            .findings
+            .iter()
+            .any(|f| f.file_name == "notes.sdk_9f8e7d6c.db-wal"),
         "single-file scan of .db must also include companion -wal"
     );
 }
@@ -3576,7 +3797,7 @@ fn post_scan_reclaims_worker_threads_and_regex_caches() {
     }
 
     #[cfg(target_os = "linux")]
-    fn count_lsa_scan_threads() -> usize {
+    fn count_ss_scan_threads() -> usize {
         let Ok(entries) = fs::read_dir("/proc/self/task") else {
             return 0;
         };
@@ -3584,16 +3805,16 @@ fn post_scan_reclaims_worker_threads_and_regex_caches() {
             .flatten()
             .filter(|e| {
                 fs::read_to_string(e.path().join("comm"))
-                    .is_ok_and(|c| c.trim().starts_with("lsa-scan-"))
+                    .is_ok_and(|c| c.trim().starts_with("ss-scan-"))
             })
             .count()
     }
 
     #[cfg(target_os = "linux")]
-    fn wait_for_zero_lsa_scan_threads(timeout: Duration) -> usize {
+    fn wait_for_zero_ss_scan_threads(timeout: Duration) -> usize {
         let deadline = std::time::Instant::now() + timeout;
         loop {
-            let count = count_lsa_scan_threads();
+            let count = count_ss_scan_threads();
             if count == 0 || std::time::Instant::now() >= deadline {
                 return count;
             }
@@ -3606,7 +3827,10 @@ fn post_scan_reclaims_worker_threads_and_regex_caches() {
     for i in 0..12 {
         fs::write(
             dir.path.join(format!("service_{i}.env")),
-            format!("INTERNAL_API_KEY=MemReclaimSharedKey_001122_{i}\nPORT={}\n", 3000 + i),
+            format!(
+                "INTERNAL_API_KEY=MemReclaimSharedKey_001122_{i}\nPORT={}\n",
+                3000 + i
+            ),
         )
         .unwrap();
         fs::write(
@@ -3629,7 +3853,11 @@ fn post_scan_reclaims_worker_threads_and_regex_caches() {
         zw.start_file("nested.env", opt).unwrap();
         std::io::Write::write_all(&mut zw, b"INTERNAL_API_KEY=ZipReclaimSecret_778899\n").unwrap();
         let zip_cur = zw.finish().unwrap();
-        fs::write(dir.path.join(format!("archive_{i}.zip")), zip_cur.into_inner()).unwrap();
+        fs::write(
+            dir.path.join(format!("archive_{i}.zip")),
+            zip_cur.into_inner(),
+        )
+        .unwrap();
     }
 
     let mut big_log = String::with_capacity(520 * 1024);
@@ -3654,8 +3882,11 @@ fn post_scan_reclaims_worker_threads_and_regex_caches() {
 
     let warmup = engine.run_blocking_scan(req.clone());
     assert!(engine.is_ephemeral_salt_zeroed());
-    assert!(!warmup.findings.is_empty(), "fixture scan must produce findings");
-    local_secret_audit::scanner::trim_process_heap();
+    assert!(
+        !warmup.findings.is_empty(),
+        "fixture scan must produce findings"
+    );
+    secret_scanner::scanner::trim_process_heap();
 
     let first = engine.run_blocking_scan(req.clone());
     assert!(engine.is_ephemeral_salt_zeroed());
@@ -3663,18 +3894,21 @@ fn post_scan_reclaims_worker_threads_and_regex_caches() {
 
     #[cfg(target_os = "linux")]
     assert_eq!(
-        wait_for_zero_lsa_scan_threads(Duration::from_secs(3)),
+        wait_for_zero_ss_scan_threads(Duration::from_secs(3)),
         0,
-        "all scoped lsa-scan-* worker threads must exit and join before scan returns"
+        "all scoped ss-scan-* worker threads must exit and join before scan returns"
     );
 
     #[cfg(target_os = "linux")]
-    let rss_after_1 = {
-        local_secret_audit::scanner::trim_process_heap();
+    let rss_after_2 = {
+        let second = engine.run_blocking_scan(req.clone());
+        assert!(engine.is_ephemeral_salt_zeroed());
+        assert_eq!(second.findings.len(), first.findings.len());
+        secret_scanner::scanner::trim_process_heap();
         read_proc_status_kb("RssAnon:").unwrap_or(0)
     };
 
-    for _ in 0..4 {
+    for _ in 0..8 {
         let again = engine.run_blocking_scan(req.clone());
         assert!(engine.is_ephemeral_salt_zeroed());
         assert_eq!(again.findings.len(), first.findings.len());
@@ -3683,13 +3917,13 @@ fn post_scan_reclaims_worker_threads_and_regex_caches() {
     #[cfg(target_os = "linux")]
     {
         assert_eq!(
-            wait_for_zero_lsa_scan_threads(Duration::from_secs(3)),
+            wait_for_zero_ss_scan_threads(Duration::from_secs(3)),
             0,
-            "all scoped lsa-scan-* worker threads must exit and join after repeated scans"
+            "all scoped ss-scan-* worker threads must exit and join after repeated scans"
         );
-        local_secret_audit::scanner::trim_process_heap();
-        let rss_after_5 = read_proc_status_kb("RssAnon:").unwrap_or(0);
-        if rss_after_5 > rss_after_1 + 8192 {
+        secret_scanner::scanner::trim_process_heap();
+        let rss_after_10 = read_proc_status_kb("RssAnon:").unwrap_or(0);
+        if rss_after_10 > rss_after_2 + 6144 {
             // Confirm under extra passes rather than failing on transient parallel test noise.
             for _ in 0..2 {
                 let extra = engine.run_blocking_scan(req.clone());
@@ -3697,15 +3931,15 @@ fn post_scan_reclaims_worker_threads_and_regex_caches() {
                 assert_eq!(extra.findings.len(), first.findings.len());
             }
             assert_eq!(
-                wait_for_zero_lsa_scan_threads(Duration::from_secs(3)),
+                wait_for_zero_ss_scan_threads(Duration::from_secs(3)),
                 0,
-                "all scoped lsa-scan-* worker threads must exit and join after extra passes"
+                "all scoped ss-scan-* worker threads must exit and join after extra passes"
             );
-            local_secret_audit::scanner::trim_process_heap();
-            let rss_after_7 = read_proc_status_kb("RssAnon:").unwrap_or(0);
+            secret_scanner::scanner::trim_process_heap();
+            let rss_after_12 = read_proc_status_kb("RssAnon:").unwrap_or(0);
             assert!(
-                rss_after_7 <= rss_after_5 + 2048 || rss_after_7 <= rss_after_1 + 12288,
-                "cumulative RssAnon grew across repeated scans: pass1={rss_after_1}KB, pass5={rss_after_5}KB, pass7={rss_after_7}KB"
+                rss_after_12 <= rss_after_10 + 2048 || rss_after_12 <= rss_after_2 + 12288,
+                "cumulative RssAnon grew across repeated scans: pass2={rss_after_2}KB, pass10={rss_after_10}KB, pass12={rss_after_12}KB"
             );
         }
     }
@@ -3716,4 +3950,83 @@ fn post_scan_reclaims_worker_threads_and_regex_caches() {
         "clear_secrets must drop all cached findings"
     );
     assert!(engine.is_ephemeral_salt_zeroed());
+}
+
+#[test]
+fn binary_header_prereject_skips_multimeg_binary_while_keeping_utf16le() {
+    let dir = TempDir::new("hdr_prereject");
+    let mut bin_blob = vec![0x7Fu8, b'E', b'L', b'F', 0x02, 0x01, 0x01, 0x00];
+    bin_blob.resize(2 * 1024 * 1024, 0u8);
+    // Embed an AWS key pattern far after the 4 KB NUL-bearing binary header; pre-reject must ignore it.
+    let marker = [
+        b"AWS_SECRET_ACCESS_KEY=".as_slice(),
+        b"Z9xY8wV7uT6sR5qP4oN3mL2kJ1iH0gF9eD8cB7aA".as_slice(),
+    ]
+    .concat();
+    let tail_off = bin_blob.len() - marker.len() - 64;
+    bin_blob[tail_off..tail_off + marker.len()].copy_from_slice(&marker);
+    fs::write(dir.path.join("opaque_asset"), &bin_blob).unwrap();
+
+    // 100 KB UTF-16LE BOM text file contains NUL bytes in ASCII ranges, must STILL be scanned.
+    let mut utf16 = vec![0xFFu8, 0xFE];
+    let pad_line = "INFO normal diagnostic line without secrets\r\n";
+    for _ in 0..1100 {
+        for cu in pad_line.encode_utf16() {
+            utf16.extend_from_slice(&cu.to_le_bytes());
+        }
+    }
+    let secret_line = "DB_PASSWORD=Utf16LargeSecret!2026\r\n";
+    for cu in secret_line.encode_utf16() {
+        utf16.extend_from_slice(&cu.to_le_bytes());
+    }
+    fs::write(dir.path.join("utf16_notes.txt"), &utf16).unwrap();
+
+    let engine = ScannerEngine::new();
+    let snap = engine.run_blocking_scan(ScanRequest {
+        preset: ScanPreset::CustomPaths,
+        custom_paths: vec![dir.path.to_string_lossy().to_string()],
+        include_encrypted: true,
+        custom_keywords: vec![],
+        include_test_files: false,
+        include_wide_memo: false,
+    });
+    assert_eq!(snap.findings.len(), 1, "expected only utf16_notes finding");
+    assert_eq!(snap.findings[0].file_name, "utf16_notes.txt");
+    assert!(snap.findings[0].masked_match.contains("Utf1****2026"));
+}
+
+#[test]
+fn local_web_server_responds_without_accept_polling_stall() {
+    use std::io::{Read as _, Write as _};
+    use std::net::TcpStream;
+
+    let engine = Arc::new(ScannerEngine::new());
+    let server = LocalWebServer::start(Arc::clone(&engine)).expect("start server");
+    let port = server.port();
+    let token = server.token().to_string();
+
+    // Wait briefly so the accept thread has entered wait_for_accept_ready()
+    std::thread::sleep(Duration::from_millis(60));
+
+    let started = std::time::Instant::now();
+    for _ in 0..5 {
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("connect loopback");
+        let req = format!(
+            "GET /api/scan/status HTTP/1.1\r\n\
+             Host: 127.0.0.1:{port}\r\n\
+             Cookie: ss_sid={token}\r\n\
+             X-Secret-Scanner-Client: local-ui\r\n\r\n"
+        );
+        stream.write_all(req.as_bytes()).unwrap();
+        let mut resp = String::new();
+        stream.read_to_string(&mut resp).unwrap();
+        assert!(resp.starts_with("HTTP/1.1 200 OK"));
+    }
+    let elapsed = started.elapsed();
+    // Previously 5 sequential requests guaranteed >= 125ms due to 25ms accept polling sleeps.
+    assert!(
+        elapsed < Duration::from_millis(90),
+        "5 loopback status requests took {elapsed:?} (accept polling stall detected)"
+    );
+    server.stop();
 }

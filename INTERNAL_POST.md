@@ -19,7 +19,7 @@
 
 #### 바로 받기
 
-- **Windows (64-bit, 설치 없이 바로 실행)**: https://github.com/Abyssey/secret_scanner/releases/latest/download/local-secret-audit.exe
+- **Windows (64-bit, 설치 없이 바로 실행)**: https://github.com/Abyssey/secret_scanner/releases/latest/download/secret-scanner.exe
 - **macOS · Linux · 무결성 해시(`SHA256SUMS.txt`) · 안전성 검증 문서**: https://github.com/Abyssey/secret_scanner/releases/latest · https://github.com/Abyssey/secret_scanner/blob/main/SAFETY_PROOF_SUMMARY.md
 
 #### 꼭 확인해 주세요

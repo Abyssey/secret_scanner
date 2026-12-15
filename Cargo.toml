@@ -1,6 +1,6 @@
 [package]
-name = "local-secret-audit"
-version = "2.5.3"
+name = "secret-scanner"
+version = "2.6.0"
 edition = "2024"
 description = "Offline, strictly read-only local credential, password memo, and encrypted-file scanner"
 license = "MIT"
@@ -32,3 +32,14 @@ lto = "fat"
 codegen-units = 1
 strip = "symbols"
 panic = "abort"
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "warn"
+
+[lints.clippy]
+too_many_lines = "warn"
+cognitive_complexity = "warn"
+too_many_arguments = "warn"
+type_complexity = "warn"
+redundant_clone = "warn"
+wildcard_imports = "warn"

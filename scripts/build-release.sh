@@ -36,7 +36,8 @@ echo "[4/7] Building Linux release binary..."
 cargo build --release
 
 mkdir -p dist
-cp target/release/local-secret-audit dist/local-secret-audit
+rm -f dist/secret-scanner dist/secret-scanner.exe dist/SHA256SUMS.txt
+cp target/release/secret-scanner dist/secret-scanner
 
 echo "[5/7] Cross-compiling Windows x86_64 .exe..."
 WIN_BUILT=0
@@ -46,7 +47,7 @@ if command -v zig >/dev/null 2>&1; then
      AR_x86_64_pc_windows_gnullvm="${ROOT_DIR}/scripts/zig-ar.sh" \
      CARGO_TARGET_X86_64_PC_WINDOWS_GNULLVM_LINKER="${ROOT_DIR}/scripts/zig-cc-win.sh" \
      cargo build --release --target x86_64-pc-windows-gnullvm; then
-    cp target/x86_64-pc-windows-gnullvm/release/local-secret-audit.exe dist/local-secret-audit.exe
+    cp target/x86_64-pc-windows-gnullvm/release/secret-scanner.exe dist/secret-scanner.exe
     WIN_BUILT=1
   fi
 fi
@@ -57,11 +58,11 @@ if [[ "${WIN_BUILT}" -eq 0 ]]; then
 fi
 
 echo "[6/7] Auditing compiled ELF & PE32+ binary import tables (zero outbound connect / zero file delete)..."
-if nm -D dist/local-secret-audit | grep -E " (connect|sendto|getaddrinfo|unlink|unlinkat|rmdir)(@|$)"; then
+if nm -D dist/secret-scanner | grep -E " (connect|sendto|getaddrinfo|unlink|unlinkat|rmdir)(@|$)"; then
   echo "SECURITY AUDIT FAILED: Linux ELF imports forbidden outbound/delete symbol!" >&2
   exit 1
 fi
-if objdump -p dist/local-secret-audit.exe | grep -E "^\s+[0-9a-f]+\s+<none>\s+[0-9a-f]+\s+(connect|WSAConnect|sendto|WSASendTo|getaddrinfo|GetAddrInfoW|WinHttpOpen|InternetOpenW|DeleteFileW|DeleteFileA|RemoveDirectoryW|CryptUnprotectData)$"; then
+if objdump -p dist/secret-scanner.exe | grep -E "^\s+[0-9a-f]+\s+<none>\s+[0-9a-f]+\s+(connect|WSAConnect|sendto|WSASendTo|getaddrinfo|GetAddrInfoW|WinHttpOpen|InternetOpenW|DeleteFileW|DeleteFileA|RemoveDirectoryW|CryptUnprotectData)$"; then
   echo "SECURITY AUDIT FAILED: Windows PE32+ imports forbidden outbound/delete/DPAPI symbol!" >&2
   exit 1
 fi
@@ -70,6 +71,6 @@ echo "  -> Verified: 0 outbound connect/DNS symbols and 0 file-delete/DPAPI symb
 echo "[7/7] Generating dist/SHA256SUMS.txt..."
 (
   cd dist
-  sha256sum local-secret-audit local-secret-audit.exe > SHA256SUMS.txt
+  sha256sum secret-scanner secret-scanner.exe > SHA256SUMS.txt
 )
 cat dist/SHA256SUMS.txt

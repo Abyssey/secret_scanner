@@ -28,6 +28,13 @@ export function VerifyBinaryDialog({
           <LayoutContent>
             <VStack gap={4}>
               <MetadataList label={{ position: "start", width: 120 }}>
+                <MetadataListItem label="버전">
+                  <Text type="body" hasTabularNumbers>
+                    {appInfo
+                      ? `Secret Scanner v${appInfo.version} (${appInfo.os}/${appInfo.arch})`
+                      : "-"}
+                  </Text>
+                </MetadataListItem>
                 <MetadataListItem label="외부 네트워크">
                   <Text type="body">
                     {proof && !proof.outbound_network_compiled

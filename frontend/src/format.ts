@@ -720,8 +720,9 @@ export function buildZeroSecretReceipt(params: {
   scopeLabel: string;
   snapshot: ScanSnapshot;
   binarySha256?: string;
+  version?: string;
 }): string {
-  const { scopeLabel, snapshot, binarySha256 } = params;
+  const { scopeLabel, snapshot, binarySha256, version } = params;
   const counts = computeTabCounts(snapshot.findings);
   const cleanedFiles = countCleanedFiles(snapshot.findings);
 
@@ -733,8 +734,12 @@ export function buildZeroSecretReceipt(params: {
     else if (f.severity === "high") unresolvedHighFiles.add(f.path);
   }
 
+  const header = version
+    ? `[Secret Scanner v${version} 점검 요약]`
+    : "[Secret Scanner 점검 요약]";
+
   const lines = [
-    "[로컬 보안 점검 요약]",
+    header,
     `점검 일시: ${RECEIPT_TIME_FMT.format(new Date())}`,
     `점검 범위: ${scopeLabel}`,
     `검사 파일: ${formatCount(snapshot.scanned_files)}개 (${(snapshot.elapsed_ms / 1000).toFixed(2)}초)`,

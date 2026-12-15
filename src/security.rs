@@ -58,6 +58,7 @@ fn snap_ceil_char(s: &str, mut idx: usize) -> usize {
     idx
 }
 
+#[cfg(test)]
 pub fn mask_context_line(line: &str, match_start: usize, match_end: usize) -> String {
     mask_context_line_with_spans(line, match_start, match_end, &[])
 }
@@ -144,11 +145,7 @@ pub fn validate_host_header(host: &str, port: u16) -> bool {
 }
 
 /// Validates `Origin` and `Sec-Fetch-Site` on state-changing requests to prevent CSRF.
-pub fn validate_same_origin(
-    origin: Option<&str>,
-    sec_fetch_site: Option<&str>,
-    port: u16,
-) -> bool {
+pub fn validate_same_origin(origin: Option<&str>, sec_fetch_site: Option<&str>, port: u16) -> bool {
     if let Some(site) = sec_fetch_site
         && !site.trim().eq_ignore_ascii_case("same-origin")
     {

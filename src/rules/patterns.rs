@@ -1,0 +1,288 @@
+use std::collections::BTreeMap;
+
+use aho_corasick::AhoCorasick;
+use regex::Regex;
+
+use crate::rule_pack::RulePack;
+
+use super::vendor::CompiledVendorRule;
+use super::{
+    B_AWS_ACCESS, B_AWS_SECRET, B_AZURE_KEY, B_DISCORD, B_EN, B_FILEZILLA, B_GCP_SA,
+    B_GITHUB_CLASSIC, B_JWT, B_KO, B_NPM_AUTH, B_PACK, B_PRIVATE_KEY, B_REMOTE_PASS, B_URI,
+    B_WIREGUARD,
+};
+
+const CORE_KEYWORD_SPECS: &[(&str, u64)] = &[
+    ("akia", B_AWS_ACCESS),
+    ("asia", B_AWS_ACCESS),
+    ("agpa", B_AWS_ACCESS),
+    ("aida", B_AWS_ACCESS),
+    ("aroa", B_AWS_ACCESS),
+    ("aipa", B_AWS_ACCESS),
+    ("anpa", B_AWS_ACCESS),
+    ("anva", B_AWS_ACCESS),
+    ("aws_secret", B_AWS_SECRET | B_EN),
+    ("aws-secret", B_AWS_SECRET | B_EN),
+    ("awssecret", B_AWS_SECRET | B_EN),
+    ("ghp_", B_GITHUB_CLASSIC),
+    ("gho_", B_GITHUB_CLASSIC),
+    ("ghu_", B_GITHUB_CLASSIC),
+    ("ghs_", B_GITHUB_CLASSIC),
+    ("ghr_", B_GITHUB_CLASSIC),
+    ("secret_", B_EN),
+    ("webhooks/", B_DISCORD),
+    ("_authtoken", B_NPM_AUTH | B_EN),
+    ("-----begin", B_PRIVATE_KEY),
+    ("putty-user-key-file", B_PRIVATE_KEY),
+    ("accountkey=", B_AZURE_KEY | B_EN),
+    ("://", B_URI),
+    ("<pass", B_FILEZILLA),
+    ("eyj", B_JWT),
+    ("password", B_EN | B_REMOTE_PASS),
+    ("passwd", B_EN),
+    ("pwd", B_EN),
+    ("_pass", B_EN),
+    ("-pass", B_EN),
+    ("dbpass", B_EN),
+    ("passphrase", B_EN),
+    ("secret", B_EN),
+    ("token", B_EN),
+    ("api_key", B_EN),
+    ("apikey", B_EN),
+    ("access_key", B_EN),
+    ("accesskey", B_EN),
+    ("private_key", B_EN | B_GCP_SA),
+    ("privatekey", B_EN | B_WIREGUARD),
+    ("master_key", B_EN),
+    ("masterkey", B_EN),
+    ("encryption_key", B_EN),
+    ("encryptionkey", B_EN),
+    ("signing_key", B_EN),
+    ("signingkey", B_EN),
+    ("service_role_key", B_EN),
+    ("service_key", B_EN),
+    ("auth_key", B_EN),
+    ("비밀번호", B_KO),
+    ("패스워드", B_KO),
+    ("비번", B_KO),
+    ("암호", B_KO),
+    ("인증키", B_KO),
+    ("접속키", B_KO),
+    ("시크릿", B_KO),
+    ("pw", B_KO | B_EN),
+    ("p/w", B_KO),
+    ("pass", B_EN),
+    ("service_account", B_GCP_SA),
+    ("private_key_id", B_GCP_SA),
+    ("connectionstring", B_EN),
+    ("connstr", B_EN),
+];
+
+const MEMO_KO_KEYWORDS: &[&str] = &[
+    "그룹웨어",
+    "사내포털",
+    "포털",
+    "인트라넷",
+    "웹메일",
+    "사내메일",
+    "메일",
+    "지라",
+    "컨플루언스",
+    "노션",
+    "슬랙",
+    "깃랩",
+    "깃허브",
+    "젠킨스",
+    "위키",
+    "방화벽",
+    "나스",
+    "원격",
+    "공유기",
+    "와이파이",
+    "도메인",
+    "호스팅",
+    "운영서버",
+    "개발서버",
+    "스테이징",
+    "테스트서버",
+    "서버",
+    "오라클",
+    "네이버",
+    "카카오",
+    "구글",
+    "아이디",
+    "로그인",
+    "비밀번호",
+    "패스워드",
+    "비번",
+    "암호",
+];
+
+pub(crate) struct CoreRegexes {
+    pub(crate) aws_access_key: Regex,
+    pub(crate) aws_secret_key: Regex,
+    pub(crate) github_classic: Regex,
+    pub(crate) discord_webhook: Regex,
+    pub(crate) npm_auth_token: Regex,
+    pub(crate) private_key_header: Regex,
+    pub(crate) putty_header: Regex,
+    pub(crate) wireguard_private_key: Regex,
+    pub(crate) azure_account_key: Regex,
+    pub(crate) db_uri: Regex,
+    pub(crate) http_basic_auth_url: Regex,
+    pub(crate) jwt_token: Regex,
+    pub(crate) generic_en_assign: Regex,
+    pub(crate) generic_ko_assign: Regex,
+    pub(crate) explicit_id_assign: Regex,
+    pub(crate) explicit_pw_assign: Regex,
+    pub(crate) xshell_pass: Regex,
+    pub(crate) filezilla_pass: Regex,
+    pub(crate) winscp_pass: Regex,
+    pub(crate) table_account_hdr: Regex,
+    pub(crate) table_password_hdr: Regex,
+    pub(crate) memo_ipv4: Regex,
+    pub(crate) memo_email: Regex,
+    pub(crate) memo_account: Regex,
+    pub(crate) memo_id_assign: Regex,
+    pub(crate) memo_service_en: Regex,
+    pub(crate) memo_service_ko: AhoCorasick,
+    pub(crate) uuid_re: Regex,
+    pub(crate) semver_re: Regex,
+}
+
+pub(crate) fn compile_core_regexes() -> CoreRegexes {
+    CoreRegexes {
+        aws_access_key: Regex::new(
+            r"\b((?:AKIA|ASIA|AGPA|AIDA|AROA|AIPA|ANPA|ANVA)[0-9A-Z]{16})\b",
+        )
+        .unwrap(),
+        aws_secret_key: Regex::new(
+            r#"(?i)(?:aws[_-]?secret[_-]?(?:access[_-]?)?key)["']?\s*[:=]\s*["']?([A-Za-z0-9/+=]{40})(?:["'\s,;]|$)"#,
+        )
+        .unwrap(),
+        github_classic: Regex::new(r"\b(gh[pousr]_[A-Za-z0-9]{36})\b").unwrap(),
+        discord_webhook: Regex::new(
+            r"(?i)discord(?:app)?\.com/api/webhooks/\d+/([A-Za-z0-9_\-]{50,})",
+        )
+        .unwrap(),
+        npm_auth_token: Regex::new(r"//[^\s]+/:_authToken=([A-Za-z0-9._\-]{16,})").unwrap(),
+        private_key_header: Regex::new(
+            r"(-----BEGIN (?:RSA |EC |OPENSSH |DSA |PGP |ENCRYPTED )?PRIVATE KEY-----)",
+        )
+        .unwrap(),
+        putty_header: Regex::new(r"(PuTTY-User-Key-File-[23]:)").unwrap(),
+        wireguard_private_key: Regex::new(
+            r"(?i)^\s*PrivateKey\s*=\s*([A-Za-z0-9+/]{42,43}=)\s*$",
+        )
+        .unwrap(),
+        azure_account_key: Regex::new(r"(?i)AccountKey=([A-Za-z0-9+/=]{40,})").unwrap(),
+        db_uri: Regex::new(
+            r#"(?i)\b(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|redis|rediss|amqps?|mssql|oracle|jdbc:[a-z0-9]+)://([^\s:/@'"]*):([^\s/@'"]{3,})@([^\s/'"]+)"#,
+        )
+        .unwrap(),
+        http_basic_auth_url: Regex::new(
+            r#"(?i)\bhttps?://([^\s:/@'"]+):([^\s/@'"]{6,})@(\[[0-9a-fA-F:]+\]|[A-Za-z0-9.\-]+)"#,
+        )
+        .unwrap(),
+        jwt_token: Regex::new(
+            r"\b(eyJ[A-Za-z0-9_\-]{10,}\.eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,})\b",
+        )
+        .unwrap(),
+        generic_en_assign: Regex::new(
+            r#"(?i)(?:^|[\s"'(\[{,;])((?:(?:[A-Za-z0-9.\-]*[_.\-])?(?:password|passwd|pwd|passphrase)|[A-Za-z0-9.\-]+[_.\-](?:pass|pw)|(?:[A-Za-z0-9.\-]*[_.\-])?(?:secret|secret_?key|client_?secret|app_?secret|jwt_?secret|session_?secret|auth_?secret|webhook_?secret|signing_?secret|cookie_?secret|api_?key|access_?key|private_?key|master_?key|encryption_?key|signing_?key|service_?role_?key|service_?key|auth_?key|(?:auth|oauth|access|refresh|api|bot|bearer|private|session|webhook|signing|vault|pat|npm|github|gitlab|slack|vercel|cloudflare|supabase|sentry)_?token|token)|pw|pass|(?-i:[a-z][A-Za-z0-9]{0,32}(?:Password|Passwd|Pwd|Pw|Passphrase|SecretKey|ClientSecret|ApiKey|AccessKey|PrivateKey|EncryptionKey|MasterKey|SigningKey|AuthKey|AuthToken|AccessToken|RefreshToken|ApiToken|PrivateToken|BotToken|BearerToken|Secret))))(?:\\?["'])?\s*[:=]\s*(?:\\?(["']))?([^\s"'#,;}\]]{6,})["']?"#,
+        )
+        .unwrap(),
+        generic_ko_assign: Regex::new(
+            r#"(?:(?:비밀번호|패스워드|초기비번|관리자비번|접속암호|접속비번|비번)(?:\([^)\r\n]{1,16}\))?(?:\s*[:=]\s*|(?:은|는)?\s+)|(?:^|[\s,/|(\[-])(?:암호|인증키|접속키|시크릿키?)(?:\([^)\r\n]{1,16}\))?\s*[:=]\s*|(?:^|[\s"'(\[{,;|/])[Pp]/?[Ww](?:\([^)\r\n]{1,16}\))?\s*[:=]\s*)["'(\[]?([^\s"',;|`·()\[\]{}]{4,})["')\]]?"#,
+        )
+        .unwrap(),
+        explicit_id_assign: Regex::new(
+            r#"(?i)(?:^|[\s"'(\[{,;|/·\-•*])(?:아이디|계정명?|로그인\s*id|사용자\s*id|사용자명|사번|i/?d|(?:[A-Za-z0-9_]+_)?user(?:_?id|_?name|name)?|(?:[A-Za-z0-9_]+_)?login(?:_?id)?|(?:[A-Za-z0-9_]+_)?account(?:_?(?:id|name))?)(?:\([^)\r\n]{1,16}\))?["']?\s*[:=]\s*["']?([^\s"',;|`()\[\]{}]{2,64})["']?"#,
+        )
+        .unwrap(),
+        explicit_pw_assign: Regex::new(
+            r#"(?i)(?:^|[\s"'(\[{,;|/·\-•*])(?:비밀번호|패스워드|초기비번|관리자비번|접속비번|접속암호|비번|암호|p/?w|pwd|passwd|password|passphrase|pass|user_?pw)(?:\([^)\r\n]{1,16}\))?\s*[:=]\s*["']?([^\s"',;|`()\[\]{}]{3,64})["']?"#,
+        )
+        .unwrap(),
+        xshell_pass: Regex::new(r"(?i)^Password=([^\r\n]{4,})").unwrap(),
+        filezilla_pass: Regex::new(
+            r#"(?i)<Pass(?:\s+encoding="[^"]*")?>([^<]{4,})</Pass>"#,
+        )
+        .unwrap(),
+        winscp_pass: Regex::new(r"(?i)^Password=([0-9A-Fa-f]{12,})").unwrap(),
+        table_account_hdr: Regex::new(
+            r"(?i)^(?:아이디|계정|계정명|사용자|사용자명|사용자id|로그인id|사번|id|user|userid|user_id|username|user_name|account|login|login_id)$",
+        )
+        .unwrap(),
+        table_password_hdr: Regex::new(
+            r"(?i)^(?:비밀번호|패스워드|비번|초기비번|접속암호|접속비번|현재비번|변경비번|암호|p/w|pw|password|passwd|pwd|pass|user_pw)$",
+        )
+        .unwrap(),
+        memo_ipv4: Regex::new(
+            r"\b(?:25[0-5]|2[0-4]\d|1?\d?\d)(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}\b",
+        )
+        .unwrap(),
+        memo_email: Regex::new(
+            r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}",
+        )
+        .unwrap(),
+        memo_account: Regex::new(
+            r"(?i)(?:^|[\s,/|])(?:root|admin|administrator|sa|sys|oracle|postgres|mysql|ubuntu|ec2-user|관리자|계정|어드민)(?:$|[\s:/|,=])",
+        )
+        .unwrap(),
+        memo_id_assign: Regex::new(r"(?i)\b(?:id|user(?:name)?|login)\s*[:=]").unwrap(),
+        memo_service_en: Regex::new(
+            r"(?i)\b(?:erp|vpn|gw|jira|confluence|notion|slack|gitlab|github|jenkins|wiki|nas|rdp|ssh|ftp|sftp|wifi|wi-fi|was|aws|gcp|azure|portal|intranet|webmail|login)\b",
+        )
+        .unwrap(),
+        memo_service_ko: AhoCorasick::builder()
+            .build(MEMO_KO_KEYWORDS)
+            .expect("valid Korean workplace service keywords"),
+        uuid_re: Regex::new(
+            r"(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        )
+        .unwrap(),
+        semver_re: Regex::new(
+            r"(?i)^v?\d+\.\d+(?:\.\d+)?(?:-[0-9a-z.\-]+)?(?:\+[0-9a-z.\-]+)?$",
+        )
+        .unwrap(),
+    }
+}
+
+pub(crate) fn build_prefilter(
+    vendor_rules: &[CompiledVendorRule],
+    pack: &RulePack,
+) -> (AhoCorasick, Vec<u64>, Vec<u64>) {
+    let mut kw_map: BTreeMap<String, (u64, u64)> = BTreeMap::new();
+    for &(k, m) in CORE_KEYWORD_SPECS {
+        let entry = kw_map.entry(k.to_ascii_lowercase()).or_insert((0, 0));
+        entry.0 |= m;
+    }
+    for vr in vendor_rules {
+        for kw in vr.spec.keywords {
+            let entry = kw_map.entry(kw.to_ascii_lowercase()).or_insert((0, 0));
+            entry.0 |= vr.bit;
+        }
+    }
+    let many_pack_rules = pack.rules.len() > 64;
+    for (rule_idx, rule) in pack.rules.iter().enumerate() {
+        let pack_bit = if many_pack_rules {
+            u64::MAX
+        } else {
+            1u64 << rule_idx
+        };
+        for kw in &rule.keywords {
+            let entry = kw_map.entry(kw.clone()).or_insert((0, 0));
+            entry.0 |= B_PACK;
+            entry.1 |= pack_bit;
+        }
+    }
+    let keywords: Vec<String> = kw_map.keys().cloned().collect();
+    let prefilter_masks: Vec<u64> = kw_map.values().map(|&(m, _)| m).collect();
+    let prefilter_pack_masks: Vec<u64> = kw_map.values().map(|&(_, pm)| pm).collect();
+    let prefilter = AhoCorasick::builder()
+        .ascii_case_insensitive(true)
+        .build(&keywords)
+        .expect("valid prefilter keywords");
+    (prefilter, prefilter_masks, prefilter_pack_masks)
+}

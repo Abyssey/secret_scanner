@@ -7,12 +7,14 @@ import { Text } from "@astryxdesign/core/Text";
 import { TopNav } from "@astryxdesign/core/TopNav";
 
 interface ScannerTopNavProps {
+  version?: string;
   effectiveDark: boolean;
   onToggleTheme: () => void;
   onRequestShutdown: () => void;
 }
 
 export function ScannerTopNav({
+  version,
   effectiveDark,
   onToggleTheme,
   onRequestShutdown,
@@ -24,8 +26,13 @@ export function ScannerTopNav({
         <HStack gap={2} vAlign="center">
           <Icon icon={ShieldCheckIcon} color="accent" />
           <Text type="large" weight="semibold">
-            로컬 보안 점검
+            Secret Scanner
           </Text>
+          {version ? (
+            <Text type="supporting" color="secondary" hasTabularNumbers>
+              {`v${version}`}
+            </Text>
+          ) : null}
         </HStack>
       }
       endContent={

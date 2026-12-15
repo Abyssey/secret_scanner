@@ -421,126 +421,144 @@ fn is_rar_encrypted(bytes: &[u8]) -> bool {
     }
     // RAR5 signature: 52 61 72 21 1A 07 01 00
     if bytes.get(6..8) == Some(&[0x01, 0x00]) {
-        let mut pos = 8usize;
-        for _ in 0..8 {
-            if pos + 4 >= bytes.len() {
-                break;
-            }
-            pos += 4; // header CRC32
-            let Some((hdr_size_u64, sz_len)) = read_rar5_vint(&bytes[pos..]) else {
-                break;
-            };
-            pos += sz_len;
-            let Ok(hdr_size) = usize::try_from(hdr_size_u64) else {
-                break;
-            };
-            let Some(hdr_end) = pos.checked_add(hdr_size) else {
-                break;
-            };
-            if hdr_end > bytes.len() {
-                break;
-            }
-            let Some((hdr_type, ty_len)) = read_rar5_vint(&bytes[pos..hdr_end]) else {
-                break;
-            };
-            let mut hpos = pos + ty_len;
-            // Header type 4 == HEAD_CRYPT (archive header encryption)
-            if hdr_type == 4 {
-                return true;
-            }
-            let Some((hdr_flags, fl_len)) = read_rar5_vint(&bytes[hpos..hdr_end]) else {
-                break;
-            };
-            hpos += fl_len;
-
-            let extra_size = if (hdr_flags & 0x01) != 0 {
-                let Some((es, el)) = read_rar5_vint(&bytes[hpos..hdr_end]) else {
-                    break;
-                };
-                hpos += el;
-                usize::try_from(es).unwrap_or(0)
-            } else {
-                0
-            };
-            let data_size = if (hdr_flags & 0x02) != 0 {
-                let Some((ds, _)) = read_rar5_vint(&bytes[hpos..hdr_end]) else {
-                    break;
-                };
-                usize::try_from(ds).unwrap_or(0)
-            } else {
-                0
-            };
-
-            // HEAD_FILE (type 2): inspect extra area for FHEXTRA_CRYPT (record type 1)
-            if hdr_type == 2 && extra_size > 0 && extra_size <= hdr_end - hpos {
-                let mut epos = hdr_end - extra_size;
-                while epos < hdr_end {
-                    let Some((rec_sz_u64, rsl)) = read_rar5_vint(&bytes[epos..hdr_end]) else {
-                        break;
-                    };
-                    epos += rsl;
-                    let Ok(rec_sz) = usize::try_from(rec_sz_u64) else {
-                        break;
-                    };
-                    let Some(rec_end) = epos.checked_add(rec_sz) else {
-                        break;
-                    };
-                    if rec_end > hdr_end {
-                        break;
-                    }
-                    if let Some((rec_type, _)) = read_rar5_vint(&bytes[epos..rec_end])
-                        && rec_type == 1
-                    {
-                        return true;
-                    }
-                    epos = rec_end;
-                }
-            }
-
-            let Some(next_pos) = hdr_end.checked_add(data_size) else {
-                break;
-            };
-            if next_pos <= pos {
-                break;
-            }
-            pos = next_pos;
-        }
-        return false;
+        return is_rar5_encrypted(bytes);
     }
     // RAR4 signature: 52 61 72 21 1A 07 00
     if bytes.get(6) == Some(&0x00) && bytes.len() >= 20 {
-        // Archive header starts at offset 7: CRC(2) + TYPE(1=0x73) + FLAGS(2)
-        if bytes[9] == 0x73 {
-            let flags = u16::from_le_bytes([bytes[10], bytes[11]]);
-            if (flags & 0x0080) != 0 {
-                return true;
-            }
+        return is_rar4_encrypted(bytes);
+    }
+    false
+}
+
+fn is_rar5_encrypted(bytes: &[u8]) -> bool {
+    let mut pos = 8usize;
+    for _ in 0..8 {
+        if pos + 4 >= bytes.len() {
+            break;
         }
-        // Scan first few block headers for File Header (0x74) with LHD_PASSWORD (0x0004)
-        let mut pos = 7usize;
-        for _ in 0..8 {
-            if pos + 7 > bytes.len() {
+        pos += 4; // header CRC32
+        let Some((hdr_size_u64, sz_len)) = read_rar5_vint(&bytes[pos..]) else {
+            break;
+        };
+        pos += sz_len;
+        let Ok(hdr_size) = usize::try_from(hdr_size_u64) else {
+            break;
+        };
+        let Some(hdr_end) = pos.checked_add(hdr_size) else {
+            break;
+        };
+        if hdr_end > bytes.len() {
+            break;
+        }
+        let Some((hdr_type, ty_len)) = read_rar5_vint(&bytes[pos..hdr_end]) else {
+            break;
+        };
+        if hdr_type == 4 {
+            // Header type 4 == HEAD_CRYPT (archive header encryption)
+            return true;
+        }
+        let mut hpos = pos + ty_len;
+        let Some((hdr_flags, fl_len)) = read_rar5_vint(&bytes[hpos..hdr_end]) else {
+            break;
+        };
+        hpos += fl_len;
+
+        let extra_size = if (hdr_flags & 0x01) != 0 {
+            let Some((es, el)) = read_rar5_vint(&bytes[hpos..hdr_end]) else {
                 break;
-            }
-            let htype = bytes[pos + 2];
-            let flags = u16::from_le_bytes([bytes[pos + 3], bytes[pos + 4]]);
-            let hsize = u16::from_le_bytes([bytes[pos + 5], bytes[pos + 6]]) as usize;
-            if htype == 0x74 && (flags & 0x0004) != 0 {
-                return true;
-            }
-            if hsize < 7 {
+            };
+            hpos += el;
+            usize::try_from(es).unwrap_or(0)
+        } else {
+            0
+        };
+        let data_size = if (hdr_flags & 0x02) != 0 {
+            let Some((ds, _)) = read_rar5_vint(&bytes[hpos..hdr_end]) else {
                 break;
-            }
-            pos = pos.saturating_add(hsize);
-            if htype == 0x74 && pos + 4 <= bytes.len() {
-                let pack_size = u32::from_le_bytes([
-                    bytes[pos - hsize + 7],
-                    bytes[pos - hsize + 8],
-                    bytes[pos - hsize + 9],
-                    bytes[pos - hsize + 10],
-                ]) as usize;
-                pos = pos.saturating_add(pack_size);
-            }
+            };
+            usize::try_from(ds).unwrap_or(0)
+        } else {
+            0
+        };
+
+        // HEAD_FILE (type 2): inspect extra area for FHEXTRA_CRYPT (record type 1)
+        if hdr_type == 2
+            && extra_size > 0
+            && extra_size <= hdr_end - hpos
+            && has_rar5_file_crypt_extra(&bytes[hdr_end - extra_size..hdr_end])
+        {
+            return true;
+        }
+
+        let Some(next_pos) = hdr_end.checked_add(data_size) else {
+            break;
+        };
+        if next_pos <= pos {
+            break;
+        }
+        pos = next_pos;
+    }
+    false
+}
+
+fn has_rar5_file_crypt_extra(extra: &[u8]) -> bool {
+    let mut epos = 0usize;
+    while epos < extra.len() {
+        let Some((rec_sz_u64, rsl)) = read_rar5_vint(&extra[epos..]) else {
+            break;
+        };
+        epos += rsl;
+        let Ok(rec_sz) = usize::try_from(rec_sz_u64) else {
+            break;
+        };
+        let Some(rec_end) = epos.checked_add(rec_sz) else {
+            break;
+        };
+        if rec_end > extra.len() {
+            break;
+        }
+        if let Some((rec_type, _)) = read_rar5_vint(&extra[epos..rec_end])
+            && rec_type == 1
+        {
+            return true;
+        }
+        epos = rec_end;
+    }
+    false
+}
+
+fn is_rar4_encrypted(bytes: &[u8]) -> bool {
+    // Archive header starts at offset 7: CRC(2) + TYPE(1=0x73) + FLAGS(2)
+    if bytes[9] == 0x73 {
+        let flags = u16::from_le_bytes([bytes[10], bytes[11]]);
+        if (flags & 0x0080) != 0 {
+            return true;
+        }
+    }
+    // Scan first few block headers for File Header (0x74) with LHD_PASSWORD (0x0004)
+    let mut pos = 7usize;
+    for _ in 0..8 {
+        if pos + 7 > bytes.len() {
+            break;
+        }
+        let htype = bytes[pos + 2];
+        let flags = u16::from_le_bytes([bytes[pos + 3], bytes[pos + 4]]);
+        let hsize = u16::from_le_bytes([bytes[pos + 5], bytes[pos + 6]]) as usize;
+        if htype == 0x74 && (flags & 0x0004) != 0 {
+            return true;
+        }
+        if hsize < 7 {
+            break;
+        }
+        pos = pos.saturating_add(hsize);
+        if htype == 0x74 && pos + 4 <= bytes.len() {
+            let pack_size = u32::from_le_bytes([
+                bytes[pos - hsize + 7],
+                bytes[pos - hsize + 8],
+                bytes[pos - hsize + 9],
+                bytes[pos - hsize + 10],
+            ]) as usize;
+            pos = pos.saturating_add(pack_size);
         }
     }
     false

@@ -11,7 +11,7 @@ async function requestJson<T>(
     credentials: "same-origin",
     headers: {
       "Content-Type": "application/json",
-      "X-LSA-Client": "local-ui",
+      "X-Secret-Scanner-Client": "local-ui",
     },
     signal,
   };

@@ -133,7 +133,8 @@ fn parse_xlsx_shared_strings<R: Read>(reader: R) -> Vec<String> {
     let mut current = String::new();
 
     loop {
-        if strings.len() >= MAX_SHARED_STRINGS_COUNT || total_bytes >= MAX_SHARED_STRING_TOTAL_BYTES {
+        if strings.len() >= MAX_SHARED_STRINGS_COUNT || total_bytes >= MAX_SHARED_STRING_TOTAL_BYTES
+        {
             break;
         }
         match xml.read_event_into(&mut buf) {
@@ -426,7 +427,8 @@ fn parse_text_nodes<R: Read>(
                 let local = local_name(qname.as_ref());
                 if local == text_tag {
                     in_text = false;
-                } else if tab_tags.contains(&local) && !out.ends_with('\t') && !out.ends_with('\n') {
+                } else if tab_tags.contains(&local) && !out.ends_with('\t') && !out.ends_with('\n')
+                {
                     out.push('\t');
                 } else if newline_tags.contains(&local) && !out.ends_with('\n') {
                     out.push('\n');

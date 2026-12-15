@@ -368,6 +368,7 @@ export function App() {
         scopeLabel,
         snapshot: snapshotRef.current,
         binarySha256: appInfo?.safety_proof.binary_sha256,
+        version: appInfo?.version,
       });
       try {
         await navigator.clipboard.writeText(receipt);
@@ -379,7 +380,7 @@ export function App() {
         showToast({ type: "error", body: "클립보드 복사 실패", uniqueID: "copy-receipt" });
       }
     },
-    [appInfo?.safety_proof.binary_sha256, showToast],
+    [appInfo?.safety_proof.binary_sha256, appInfo?.version, showToast],
   );
 
   const handleConfirmShutdown = async () => {
@@ -463,6 +464,7 @@ export function App() {
     <AppShell
       topNav={
         <ScannerTopNav
+          version={appInfo?.version}
           effectiveDark={effectiveDark}
           onToggleTheme={toggleColorMode}
           onRequestShutdown={() => setIsShutdownOpen(true)}

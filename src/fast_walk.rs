@@ -56,6 +56,18 @@ pub fn walk_roots_parallel<F>(
 ) where
     F: Fn(&Path, FastFileMeta) + Sync,
 {
+    walk_roots_parallel_with_cleanup(roots, cancel_check, on_file, &|| {});
+}
+
+pub(crate) fn walk_roots_parallel_with_cleanup<F, C>(
+    roots: &[PathBuf],
+    cancel_check: &(dyn Fn() -> bool + Sync),
+    on_file: &F,
+    on_thread_exit: &C,
+) where
+    F: Fn(&Path, FastFileMeta) + Sync,
+    C: Fn() + Sync,
+{
     if roots.is_empty() {
         return;
     }
@@ -95,45 +107,19 @@ pub fn walk_roots_parallel<F>(
     };
 
     let mut join_handles: Vec<std::thread::JoinHandle<()>> = Vec::new();
-    let build_scoped_pool = |threads: Option<usize>,
-                             handles: &mut Vec<std::thread::JoinHandle<()>>| {
-        let mut builder = rayon::ThreadPoolBuilder::new()
-            .thread_name(|idx| format!("lsa-scan-{idx}"));
-        if let Some(n) = threads {
-            builder = builder.num_threads(n);
-        }
-        builder
-            .spawn_handler(|thread| {
-                let mut b = std::thread::Builder::new();
-                if let Some(name) = thread.name() {
-                    b = b.name(name.to_owned());
-                }
-                if let Some(stack_size) = thread.stack_size() {
-                    b = b.stack_size(stack_size);
-                }
-                let handle = b.spawn(move || thread.run())?;
-                handles.push(handle);
-                Ok(())
-            })
-            .build()
-    };
-
     let desired_threads = has_unc_root.then_some(UNC_IO_THREADS);
-    let pool_res = build_scoped_pool(desired_threads, &mut join_handles).or_else(|_| {
+    let pool_res = build_scoped_scan_pool(desired_threads, &mut join_handles).or_else(|_| {
         for handle in join_handles.drain(..) {
             let _ = handle.join();
         }
-        build_scoped_pool(Some(1), &mut join_handles)
+        build_scoped_scan_pool(Some(1), &mut join_handles)
     });
 
     if let Ok(pool) = pool_res {
         pool.install(run_walk);
         // Synchronously release & zeroize TLS scratch/parser buffers on all worker threads
         // before dropping the pool and joining every OS thread handle (`pthread_join`).
-        pool.broadcast(|_| {
-            crate::extractors::release_thread_local_scratch();
-            crate::ast_filter::release_thread_local_parser();
-        });
+        pool.broadcast(|_| on_thread_exit());
         drop(pool);
         for handle in join_handles {
             let _ = handle.join();
@@ -143,11 +129,32 @@ pub fn walk_roots_parallel<F>(
             let _ = handle.join();
         }
         run_walk();
-        rayon::broadcast(|_| {
-            crate::extractors::release_thread_local_scratch();
-            crate::ast_filter::release_thread_local_parser();
-        });
+        rayon::broadcast(|_| on_thread_exit());
     }
+}
+
+fn build_scoped_scan_pool(
+    threads: Option<usize>,
+    handles: &mut Vec<std::thread::JoinHandle<()>>,
+) -> Result<rayon::ThreadPool, rayon::ThreadPoolBuildError> {
+    let mut builder = rayon::ThreadPoolBuilder::new().thread_name(|idx| format!("ss-scan-{idx}"));
+    if let Some(n) = threads {
+        builder = builder.num_threads(n);
+    }
+    builder
+        .spawn_handler(|thread| {
+            let mut b = std::thread::Builder::new();
+            if let Some(name) = thread.name() {
+                b = b.name(name.to_owned());
+            }
+            if let Some(stack_size) = thread.stack_size() {
+                b = b.stack_size(stack_size);
+            }
+            let handle = b.spawn(move || thread.run())?;
+            handles.push(handle);
+            Ok(())
+        })
+        .build()
 }
 
 fn meta_from_std(meta: &std::fs::Metadata) -> FastFileMeta {
@@ -260,8 +267,10 @@ pub(super) fn encode_win32_search_pattern_units(units: &[u16]) -> Vec<u16> {
         && trimmed[1] == b'\\' as u16
         && (trimmed[2] == b'?' as u16 || trimmed[2] == b'.' as u16)
         && trimmed[3] == b'\\' as u16;
-    let is_unc =
-        !is_verbatim && trimmed.len() >= 2 && trimmed[0] == b'\\' as u16 && trimmed[1] == b'\\' as u16;
+    let is_unc = !is_verbatim
+        && trimmed.len() >= 2
+        && trimmed[0] == b'\\' as u16
+        && trimmed[1] == b'\\' as u16;
 
     let mut out = Vec::with_capacity(trimmed.len() + 9);
     if trimmed.len() >= 220 {
@@ -506,7 +515,8 @@ mod win32_walk {
                         let meta = FastFileMeta {
                             size_bytes,
                             modified_epoch: filetime_to_unix_secs(data.ft_last_write_time),
-                            is_cloud_placeholder: (data.dw_file_attributes & CLOUD_PLACEHOLDER_MASK)
+                            is_cloud_placeholder: (data.dw_file_attributes
+                                & CLOUD_PLACEHOLDER_MASK)
                                 != 0,
                         };
                         files.push((child_path, meta));
@@ -574,9 +584,10 @@ mod tests {
         assert!(long_unc_str.starts_with(r"\\?\UNC\wsl.localhost\Ubuntu\home\"));
         assert!(long_unc_str.ends_with(r"\*"));
 
-        let verbatim_unc: Vec<u16> = format!(r"\\?\UNC\wsl.localhost\Ubuntu\home\{}", "a".repeat(220))
-            .encode_utf16()
-            .collect();
+        let verbatim_unc: Vec<u16> =
+            format!(r"\\?\UNC\wsl.localhost\Ubuntu\home\{}", "a".repeat(220))
+                .encode_utf16()
+                .collect();
         let verbatim_out = encode_win32_search_pattern_units(&verbatim_unc);
         let verbatim_str = String::from_utf16_lossy(&verbatim_out[..verbatim_out.len() - 1]);
         assert!(verbatim_str.starts_with(r"\\?\UNC\wsl.localhost\"));
@@ -590,9 +601,15 @@ mod tests {
         assert!(long_str.starts_with(r"\\?\C:\Users\"));
         assert!(long_str.ends_with(r"\*"));
 
-        assert!(is_windows_unc_path(Path::new(r"\\wsl.localhost\Ubuntu\home")));
-        assert!(is_windows_unc_path(Path::new(r"\\?\UNC\wsl.localhost\Ubuntu\home")));
-        assert!(is_windows_unc_path(Path::new(r"\\?\unc\wsl.localhost\Ubuntu\home")));
+        assert!(is_windows_unc_path(Path::new(
+            r"\\wsl.localhost\Ubuntu\home"
+        )));
+        assert!(is_windows_unc_path(Path::new(
+            r"\\?\UNC\wsl.localhost\Ubuntu\home"
+        )));
+        assert!(is_windows_unc_path(Path::new(
+            r"\\?\unc\wsl.localhost\Ubuntu\home"
+        )));
         assert!(!is_windows_unc_path(Path::new(r"\\?\C:\Users\User")));
         assert!(!is_windows_unc_path(Path::new(r"C:\Users\User")));
         assert!(!is_windows_unc_path(Path::new("/home/user")));

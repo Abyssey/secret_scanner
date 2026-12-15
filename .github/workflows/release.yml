@@ -47,16 +47,6 @@ jobs:
             bin_name: local-secret-audit.exe
             asset_name: local-secret-audit.exe
             extra_asset: local-secret-audit-windows-x86_64.exe
-          - os: macos-latest
-            target: aarch64-apple-darwin
-            bin_name: local-secret-audit
-            asset_name: local-secret-audit-macos-arm64
-            extra_asset: ""
-          - os: macos-latest
-            target: x86_64-apple-darwin
-            bin_name: local-secret-audit
-            asset_name: local-secret-audit-macos-x86_64
-            extra_asset: ""
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
             bin_name: local-secret-audit
@@ -94,8 +84,35 @@ jobs:
           name: bin-${{ matrix.target }}
           path: release-out/*
 
+  build-macos:
+    needs: test
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: frontend-dist
+          path: frontend/dist
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build macOS arm64 and x86_64 release binaries
+        shell: bash
+        run: |
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          cargo build --release --target aarch64-apple-darwin
+          cargo build --release --target x86_64-apple-darwin
+      - name: Package macOS release binaries
+        shell: bash
+        run: |
+          mkdir -p release-out
+          cp "target/aarch64-apple-darwin/release/local-secret-audit" "release-out/local-secret-audit-macos-arm64"
+          cp "target/x86_64-apple-darwin/release/local-secret-audit" "release-out/local-secret-audit-macos-x86_64"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bin-macos
+          path: release-out/*
+
   release:
-    needs: build
+    needs: [build, build-macos]
     runs-on: ubuntu-latest
     if: startsWith(github.ref, 'refs/tags/v')
     steps:

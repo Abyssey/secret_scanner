@@ -1,24 +1,7 @@
-# 사내 게시판 공유용 초안
 
-### 추천 제목 (택 1)
-
-- `[공유] PC에 남은 비밀번호 파일 1차 점검용 오프라인 도구`
-- `[참고] 로컬 비밀번호 메모·설정 파일 1차 확인 보조 도구`
-
----
-
-### 본문
-
-큰 도움이 될지 모르겠으나, PC에 남아 있을지 모를 계정 정보로 2차 피해가 번지는 것을 막는 데 조금이나마 보탬이 되고자 개인 PC 점검용 작은 도구를 만들어 공유합니다.
+PC에 남아 있을지 모를 계정 정보로 2차 피해가 번지는 것을 막는 데 조금이나마 보탬이 되고자 개인 PC 점검용 작은 도구를 만들어 공유합니다.
 
 ![PC 비밀번호 파일 1차 점검 안내 포스터](docs/poster.png)
-
-*(게시판 작성 시 `docs/poster.png` 이미지를 첨부해 주세요.)*
-
-#### 바로 받기
-
-- **Windows (64-bit, 설치 없이 바로 실행)**: https://github.com/Abyssey/secret_scanner/releases/latest/download/secret-scanner.exe
-- **macOS · Linux · 무결성 해시(`SHA256SUMS.txt`) · 안전성 검증 문서**: https://github.com/Abyssey/secret_scanner/releases/latest · https://github.com/Abyssey/secret_scanner/blob/main/SAFETY_PROOF_SUMMARY.md
 
 #### 꼭 확인해 주세요
 

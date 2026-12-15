@@ -68,9 +68,12 @@
 - **실측 PC 스캔 검증 (`v2.5.0`)**:
   - **Windows `.exe` `전체 검사` (Native NTFS `C:\`+`D:\`)**: `9,974개` 대상 파일(스킵 `231개`) **`3,669 ms`**(`3.67초`) 완료. 총 `21개` 파일(`49건`), `Windows 스티커 메모`(`plum.sqlite-wal`) **5건**, `google-ads.yaml` 및 `.zip` 백업 내 OAuth 시크릿 오탐 없이 정상 식별
 - **공식 GitHub Releases `v2.5.3` 바이너리 크기 · SHA-256 ([`SHA256SUMS.txt`](https://github.com/Abyssey/secret_scanner/releases/download/v2.5.3/SHA256SUMS.txt))**:
-  - 아래 해시는 릴리스 태그 푸시 직전 로컬 WSL2 크로스 빌드 기준이며, GitHub Actions 릴리스 완료 즉시 공식 배포 해시로 동기화됩니다.
+  - Windows (`local-secret-audit.exe` / `local-secret-audit-windows-x86_64.exe`): `3,955,712 B` (`3.77 MiB`) · Linux (`local-secret-audit-linux-x86_64`): `4,463,096 B` (`4.26 MiB`) · macOS Apple Silicon (`arm64`): `3,878,384 B` (`3.70 MiB`) · macOS Intel (`x86_64`): `4,047,096 B` (`3.86 MiB`)
 
 ```text
-6192acab0d142c476b84fe08ba9834c9da12a0703bf305f8d4bf51458ec73fd8  local-secret-audit
-94eb479625bd92857f93d2d1faffac92aa019d6db745f8d19e30ba33d3098ae5  local-secret-audit.exe
+ff3dc9a6be6be97be40f2ced83d17b712a9f633835150346768c1d6a58234e7f  local-secret-audit.exe
+ff3dc9a6be6be97be40f2ced83d17b712a9f633835150346768c1d6a58234e7f  local-secret-audit-windows-x86_64.exe
+25df24b1e278a75ef89cef90decf4de4ec4ba811fa001c3e1b6f4595238804bc  local-secret-audit-macos-arm64
+52eefff161c38bbf7e75f788c48c615869ebf4fb922d429e20bfeedc9a4595cf  local-secret-audit-macos-x86_64
+6d7452286c2b083dbb91a33bfcfaf9b1cdf8524d6f40066ab196409096e1cd4c  local-secret-audit-linux-x86_64
 ```

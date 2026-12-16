@@ -1,15 +1,19 @@
 use std::collections::HashMap;
-use std::io::{ErrorKind, Read, Write};
+use std::io::{Cursor, ErrorKind, IoSlice, Read, Write};
 use std::net::TcpStream;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use flate2::read::GzDecoder;
+use memchr::memmem;
 use serde::Serialize;
 use zeroize::Zeroizing;
 
 pub(crate) const MAX_HEADER_BYTES: usize = 16 * 1024;
 pub(crate) const MAX_BODY_BYTES: usize = 64 * 1024;
 const HTTP_REQUEST_DEADLINE: Duration = Duration::from_secs(10);
+const KEEP_ALIVE_IDLE_TIMEOUT: Duration = Duration::from_secs(2);
+const KEEP_ALIVE_IDLE_SLICE: Duration = Duration::from_millis(250);
 
 pub(crate) type HttpError = (&'static str, String);
 
@@ -36,44 +40,134 @@ impl Drop for ParsedRequest {
     }
 }
 
-pub(crate) fn read_http_request(stream: &mut TcpStream) -> Result<ParsedRequest, HttpError> {
+pub(crate) fn wants_keep_alive(headers: &HashMap<String, String>) -> bool {
+    let Some(val) = headers.get("connection") else {
+        return false;
+    };
+    let mut has_keep_alive = false;
+    for token in val.split(',') {
+        let trimmed = token.trim();
+        if trimmed.eq_ignore_ascii_case("close") {
+            return false;
+        }
+        if trimmed.eq_ignore_ascii_case("keep-alive") {
+            has_keep_alive = true;
+        }
+    }
+    has_keep_alive
+}
+
+pub(crate) fn read_http_request_next(
+    stream: &mut TcpStream,
+    raw: &mut Zeroizing<Vec<u8>>,
+    chunk: &mut Zeroizing<[u8; 2048]>,
+    shutdown: &AtomicBool,
+    is_followup: bool,
+) -> Result<Option<ParsedRequest>, HttpError> {
+    if is_followup && raw.is_empty() && !wait_followup_first_bytes(stream, raw, chunk, shutdown) {
+        return Ok(None);
+    }
     let deadline = Instant::now() + HTTP_REQUEST_DEADLINE;
-    let mut chunk = Zeroizing::new([0u8; 2048]);
-    let (raw, header_end) = read_request_head(stream, deadline, &mut chunk)?;
-    let head = parse_request_head(&raw[..header_end])?;
+    let header_end = match read_request_head_buf(stream, deadline, raw, chunk) {
+        Ok(pos) => pos,
+        Err(err) => {
+            raw.fill(0);
+            raw.clear();
+            return Err(err);
+        }
+    };
+    let head = match parse_request_head(&raw[..header_end]) {
+        Ok(h) => h,
+        Err(err) => {
+            raw.fill(0);
+            raw.clear();
+            return Err(err);
+        }
+    };
     let content_len: usize = head
         .headers
         .get("content-length")
         .and_then(|s| s.parse::<usize>().ok())
         .unwrap_or(0);
     if content_len > MAX_BODY_BYTES {
+        raw.fill(0);
+        raw.clear();
         return Err((
             "413 Payload Too Large",
             "요청 본문이 너무 큽니다.".to_string(),
         ));
     }
-    let body = read_request_body(
-        stream,
-        deadline,
-        &raw[header_end + 4..],
-        content_len,
-        &mut chunk,
-    )?;
-    Ok(ParsedRequest {
+    let body_start = header_end + 4;
+    let body = if raw.len() >= body_start + content_len {
+        let consumed = body_start + content_len;
+        let out = Zeroizing::new(raw[body_start..consumed].to_vec());
+        let leftover = raw.len() - consumed;
+        if leftover > 0 {
+            raw.copy_within(consumed.., 0);
+            raw[leftover..].fill(0);
+            raw.truncate(leftover);
+        } else {
+            raw.fill(0);
+            raw.clear();
+        }
+        out
+    } else {
+        let out = read_request_body(stream, deadline, &raw[body_start..], content_len, chunk);
+        raw.fill(0);
+        raw.clear();
+        out?
+    };
+    Ok(Some(ParsedRequest {
         method: head.method,
         target: head.target,
         headers: head.headers,
         body,
-    })
+    }))
 }
 
-fn read_request_head(
+fn wait_followup_first_bytes(
+    stream: &mut TcpStream,
+    raw: &mut Zeroizing<Vec<u8>>,
+    chunk: &mut Zeroizing<[u8; 2048]>,
+    shutdown: &AtomicBool,
+) -> bool {
+    let idle_deadline = Instant::now() + KEEP_ALIVE_IDLE_TIMEOUT;
+    loop {
+        if shutdown.load(Ordering::Relaxed) {
+            return false;
+        }
+        let Some(remaining) = idle_deadline.checked_duration_since(Instant::now()) else {
+            return false;
+        };
+        let _ = stream.set_read_timeout(Some(remaining.min(KEEP_ALIVE_IDLE_SLICE)));
+        match stream.read(chunk.as_mut_slice()) {
+            Ok(0) => return false,
+            Ok(n) => {
+                raw.extend_from_slice(&chunk[..n]);
+                return true;
+            }
+            Err(e) if matches!(e.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock) => continue,
+            Err(_) => return false,
+        }
+    }
+}
+
+fn read_request_head_buf(
     stream: &mut TcpStream,
     deadline: Instant,
+    raw: &mut Zeroizing<Vec<u8>>,
     chunk: &mut Zeroizing<[u8; 2048]>,
-) -> Result<(Zeroizing<Vec<u8>>, usize), HttpError> {
-    let mut raw = Zeroizing::new(Vec::with_capacity(2048));
+) -> Result<usize, HttpError> {
     loop {
+        if let Some(pos) = find_header_end(raw) {
+            return Ok(pos);
+        }
+        if raw.len() > MAX_HEADER_BYTES {
+            return Err((
+                "431 Request Header Fields Too Large",
+                "요청 헤더가 너무 큽니다.".to_string(),
+            ));
+        }
         let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
             return Err((
                 "408 Request Timeout",
@@ -83,18 +177,7 @@ fn read_request_head(
         let _ = stream.set_read_timeout(Some(remaining.min(Duration::from_secs(5))));
         match stream.read(chunk.as_mut_slice()) {
             Ok(0) => return Err(("400 Bad Request", "빈 요청입니다.".to_string())),
-            Ok(n) => {
-                raw.extend_from_slice(&chunk[..n]);
-                if let Some(pos) = find_header_end(&raw) {
-                    return Ok((raw, pos));
-                }
-                if raw.len() > MAX_HEADER_BYTES {
-                    return Err((
-                        "431 Request Header Fields Too Large",
-                        "요청 헤더가 너무 큽니다.".to_string(),
-                    ));
-                }
-            }
+            Ok(n) => raw.extend_from_slice(&chunk[..n]),
             Err(e) if matches!(e.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock) => {
                 return Err((
                     "408 Request Timeout",
@@ -169,7 +252,7 @@ fn read_request_body(
 }
 
 fn find_header_end(buf: &[u8]) -> Option<usize> {
-    buf.windows(4).position(|w| w == b"\r\n\r\n")
+    memmem::find(buf, b"\r\n\r\n")
 }
 
 pub(crate) fn split_target(target: &str) -> (&str, &str) {
@@ -202,7 +285,7 @@ pub(crate) fn extract_cookie<'a>(cookie_header: Option<&'a str>, name: &str) -> 
     None
 }
 
-fn accepts_gzip_encoding(accept_encoding: Option<&str>) -> bool {
+pub(crate) fn accepts_gzip_encoding(accept_encoding: Option<&str>) -> bool {
     let Some(header) = accept_encoding else {
         return false;
     };
@@ -235,9 +318,18 @@ pub(crate) fn send_gzipped_asset(
     content_type: &str,
     gz_bytes: &[u8],
     set_cookie: Option<&str>,
+    keep_alive: bool,
 ) {
     if accepts_gzip_encoding(accept_encoding) {
-        send_response_raw(stream, "200 OK", content_type, gz_bytes, set_cookie, true);
+        send_response_raw(
+            stream,
+            "200 OK",
+            content_type,
+            gz_bytes,
+            set_cookie,
+            true,
+            keep_alive,
+        );
         return;
     }
     let mut plain = Vec::new();
@@ -249,10 +341,19 @@ pub(crate) fn send_gzipped_asset(
             "text/plain; charset=utf-8",
             b"",
             None,
+            keep_alive,
         );
         return;
     }
-    send_response_raw(stream, "200 OK", content_type, &plain, set_cookie, false);
+    send_response_raw(
+        stream,
+        "200 OK",
+        content_type,
+        &plain,
+        set_cookie,
+        false,
+        keep_alive,
+    );
 }
 
 pub(crate) fn send_json<T: Serialize>(
@@ -261,6 +362,16 @@ pub(crate) fn send_json<T: Serialize>(
     payload: &T,
     set_cookie: Option<&str>,
 ) {
+    send_json_ka(stream, status, payload, set_cookie, false);
+}
+
+pub(crate) fn send_json_ka<T: Serialize>(
+    stream: &mut TcpStream,
+    status: &str,
+    payload: &T,
+    set_cookie: Option<&str>,
+    keep_alive: bool,
+) {
     let bytes = serde_json::to_vec(payload).unwrap_or_else(|_| b"{}".to_vec());
     send_response(
         stream,
@@ -268,6 +379,7 @@ pub(crate) fn send_json<T: Serialize>(
         "application/json; charset=utf-8",
         &bytes,
         set_cookie,
+        keep_alive,
     );
 }
 
@@ -277,27 +389,59 @@ pub(crate) fn send_response(
     content_type: &str,
     body: &[u8],
     set_cookie: Option<&str>,
+    keep_alive: bool,
 ) {
-    send_response_raw(stream, status, content_type, body, set_cookie, false);
+    send_response_raw(
+        stream,
+        status,
+        content_type,
+        body,
+        set_cookie,
+        false,
+        keep_alive,
+    );
 }
 
-fn send_response_raw(
+pub(crate) fn send_raw_bytes(
     stream: &mut TcpStream,
     status: &str,
     content_type: &str,
     body: &[u8],
     set_cookie: Option<&str>,
     is_gzip: bool,
+    keep_alive: bool,
 ) {
+    send_response_raw(
+        stream,
+        status,
+        content_type,
+        body,
+        set_cookie,
+        is_gzip,
+        keep_alive,
+    );
+}
+
+fn write_response_head<W: Write>(
+    out: &mut W,
+    status: &str,
+    content_type: &str,
+    body_len: usize,
+    set_cookie: Option<&str>,
+    is_gzip: bool,
+    keep_alive: bool,
+) -> std::io::Result<()> {
     let encoding_hdr = if is_gzip {
         "Content-Encoding: gzip\r\nVary: Accept-Encoding\r\n"
     } else {
         "Vary: Accept-Encoding\r\n"
     };
-    let mut header = format!(
+    let conn_hdr = if keep_alive { "keep-alive" } else { "close" };
+    write!(
+        out,
         "HTTP/1.1 {status}\r\n\
          Content-Type: {content_type}\r\n\
-         Content-Length: {}\r\n\
+         Content-Length: {body_len}\r\n\
          {encoding_hdr}\
          Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; font-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'\r\n\
          Cross-Origin-Opener-Policy: same-origin\r\n\
@@ -308,15 +452,85 @@ fn send_response_raw(
          Referrer-Policy: no-referrer\r\n\
          Cache-Control: no-store, no-cache, must-revalidate\r\n\
          Pragma: no-cache\r\n\
-         Connection: close\r\n",
-        body.len()
-    );
+         Connection: {conn_hdr}\r\n",
+    )?;
     if let Some(cookie) = set_cookie {
-        header.push_str(&format!("Set-Cookie: {cookie}\r\n"));
+        write!(out, "Set-Cookie: {cookie}\r\n")?;
     }
-    header.push_str("\r\n");
+    out.write_all(b"\r\n")
+}
 
-    let _ = stream.write_all(header.as_bytes());
-    let _ = stream.write_all(body);
-    let _ = stream.flush();
+fn send_response_raw(
+    stream: &mut TcpStream,
+    status: &str,
+    content_type: &str,
+    body: &[u8],
+    set_cookie: Option<&str>,
+    is_gzip: bool,
+    keep_alive: bool,
+) {
+    let mut stack_buf = [0u8; 1280];
+    let mut cur = Cursor::new(&mut stack_buf[..]);
+    if write_response_head(
+        &mut cur,
+        status,
+        content_type,
+        body.len(),
+        set_cookie,
+        is_gzip,
+        keep_alive,
+    )
+    .is_ok()
+    {
+        let head_len = cur.position() as usize;
+        write_all_vectored(stream, &stack_buf[..head_len], body);
+        return;
+    }
+    let mut heap_head = Vec::with_capacity(1536);
+    if write_response_head(
+        &mut heap_head,
+        status,
+        content_type,
+        body.len(),
+        set_cookie,
+        is_gzip,
+        keep_alive,
+    )
+    .is_ok()
+    {
+        write_all_vectored(stream, &heap_head, body);
+    }
+}
+
+fn write_all_vectored(stream: &mut TcpStream, head: &[u8], body: &[u8]) {
+    if body.is_empty() {
+        let _ = stream.write_all(head);
+        return;
+    }
+    let mut h_off = 0usize;
+    let mut b_off = 0usize;
+    while h_off < head.len() || b_off < body.len() {
+        let res = if h_off < head.len() && b_off < body.len() {
+            let bufs = [IoSlice::new(&head[h_off..]), IoSlice::new(&body[b_off..])];
+            stream.write_vectored(&bufs)
+        } else if h_off < head.len() {
+            stream.write(&head[h_off..])
+        } else {
+            stream.write(&body[b_off..])
+        };
+        match res {
+            Ok(0) => return,
+            Ok(n) => {
+                let h_rem = head.len() - h_off;
+                if n <= h_rem {
+                    h_off += n;
+                } else {
+                    h_off = head.len();
+                    b_off += n - h_rem;
+                }
+            }
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(_) => return,
+        }
+    }
 }

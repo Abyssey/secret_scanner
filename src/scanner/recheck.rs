@@ -12,7 +12,9 @@ use crate::fast_walk::FastFileMeta;
 use crate::model::{Finding, ScanSnapshot, ScanStatus};
 use crate::rules::RuleEngine;
 
-use super::{LastScanOptions, ScannerEngine, release_worker_tls, trim_process_heap};
+use super::{
+    CachedSnapshot, LastScanOptions, ScannerEngine, release_worker_tls, trim_process_heap,
+};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct SingleStamp {
@@ -27,7 +29,6 @@ pub(super) struct FileStamp {
 }
 
 enum PathRecheck {
-    Unchanged,
     Deleted,
     Rescanned {
         present_counts: HashMap<(String, String), usize>,
@@ -49,10 +50,15 @@ impl ScannerEngine {
     }
 
     pub fn recheck_removed_arc(&self) -> Arc<ScanSnapshot> {
+        Arc::clone(self.recheck_removed_cached().snapshot())
+    }
+
+    pub fn recheck_removed_cached(&self) -> Arc<CachedSnapshot> {
         let seq_before = self.run_seq.load(Ordering::SeqCst);
-        let current = self.snapshot_arc();
+        let current_cached = self.snapshot_cached();
+        let current = current_cached.snapshot();
         if current.status == ScanStatus::Running || current.findings.is_empty() {
-            return current;
+            return current_cached;
         }
 
         let opts = self.last_options.lock().ok().and_then(|g| g.clone());
@@ -60,14 +66,13 @@ impl ScannerEngine {
             .file_stamps
             .lock()
             .ok()
-            .map(|g| g.clone())
-            .unwrap_or_default();
+            .map(|g| Arc::clone(&*g))
+            .unwrap_or_else(|| Arc::new(HashMap::new()));
 
-        let (unique_paths, was_all_removed) = collect_unique_finding_paths(&current.findings);
+        let unique_paths = collect_unique_finding_paths(&current.findings);
         let mut batch = evaluate_recheck_paths(
             &self.rules,
-            unique_paths,
-            &was_all_removed,
+            &unique_paths,
             opts.as_ref(),
             &cached_stamps,
         );
@@ -77,82 +82,157 @@ impl ScannerEngine {
             trim_process_heap();
         }
         if !batch.any_effective_change {
-            return current;
+            return current_cached;
         }
 
         let mut guard = self.state.write().expect("state lock");
-        // Guard against TOCTOU if a new scan replaced the snapshot while we statted/rescanned paths.
-        if self.run_seq.load(Ordering::SeqCst) != seq_before || !Arc::ptr_eq(&guard, &current) {
+        if self.run_seq.load(Ordering::SeqCst) != seq_before
+            || !Arc::ptr_eq(&guard, &current_cached)
+        {
             return Arc::clone(&guard);
         }
 
-        let mut updated = (**guard).clone();
+        let mut updated = (**current).clone();
         apply_recheck_outcomes(&mut updated.findings, &mut batch.outcomes);
         recompute_active_reuse_counts(&mut updated.findings);
         update_cached_file_stamps(&self.file_stamps, batch.outcomes);
 
-        let arc_snap = Arc::new(updated);
-        *guard = Arc::clone(&arc_snap);
-        arc_snap
+        let next_cached = CachedSnapshot::new(updated);
+        *guard = Arc::clone(&next_cached);
+        next_cached
     }
 }
 
-fn collect_unique_finding_paths(findings: &[Finding]) -> (Vec<String>, HashMap<&str, bool>) {
-    let mut unique_paths: Vec<String> = Vec::new();
-    let mut seen_paths: HashSet<&str> = HashSet::new();
-    let mut was_all_removed: HashMap<&str, bool> = HashMap::new();
+fn collect_unique_finding_paths(findings: &[Finding]) -> Vec<(&str, bool)> {
+    let mut unique_paths: Vec<(&str, bool)> = Vec::new();
+    let mut path_slot: HashMap<&str, usize> = HashMap::new();
     for f in findings {
-        let entry = was_all_removed.entry(f.path.as_str()).or_insert(true);
-        *entry = *entry && f.removed;
-        if seen_paths.insert(f.path.as_str()) {
-            unique_paths.push(f.path.clone());
+        if let Some(&slot) = path_slot.get(f.path.as_str()) {
+            unique_paths[slot].1 = unique_paths[slot].1 && f.removed;
+        } else {
+            let slot = unique_paths.len();
+            path_slot.insert(f.path.as_str(), slot);
+            unique_paths.push((f.path.as_str(), f.removed));
         }
     }
-    (unique_paths, was_all_removed)
+    unique_paths
+}
+
+fn probe_single_recheck_path(
+    rules: &RuleEngine,
+    recheck_rules: &mut Option<RuleEngine>,
+    path_str: &str,
+    was_all_removed: bool,
+    opts: Option<&LastScanOptions>,
+    cached_stamps: &HashMap<PathBuf, FileStamp>,
+) -> Option<(String, PathRecheck, bool, bool)> {
+    let p = Path::new(path_str);
+    let Ok(meta) = std::fs::metadata(p) else {
+        return Some((path_str.to_string(), PathRecheck::Deleted, false, !was_all_removed));
+    };
+
+    let modified_dur = meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok());
+    let modified_epoch = modified_dur.map(|d| d.as_secs());
+    let modified_nanos = modified_dur.map(|d| d.as_nanos());
+    let primary = SingleStamp {
+        size_bytes: meta.len(),
+        modified_nanos,
+    };
+    let companion = is_target_note_sqlite(p)
+        .then(|| companion_sqlite_path(p).and_then(|cp| read_single_stamp(&cp)))
+        .flatten();
+    let new_stamp = FileStamp { primary, companion };
+
+    if cached_stamps.get(p) == Some(&new_stamp) {
+        return None;
+    }
+
+    let o = opts?;
+    let fast_meta = FastFileMeta {
+        size_bytes: meta.len(),
+        modified_epoch,
+        modified_nanos,
+        is_cloud_placeholder: false,
+    };
+    let rules_ref = recheck_rules.get_or_insert_with(|| rules.fresh_scan_instance());
+    let outcome = rescan_modified_file(p, new_stamp, fast_meta, rules_ref, o);
+    Some((path_str.to_string(), outcome, true, true))
 }
 
 fn evaluate_recheck_paths(
     rules: &RuleEngine,
-    unique_paths: Vec<String>,
-    was_all_removed: &HashMap<&str, bool>,
+    unique_paths: &[(&str, bool)],
     opts: Option<&LastScanOptions>,
     cached_stamps: &HashMap<PathBuf, FileStamp>,
 ) -> RecheckBatch {
-    let mut outcomes: HashMap<String, PathRecheck> = HashMap::with_capacity(unique_paths.len());
+    let mut outcomes: HashMap<String, PathRecheck> = HashMap::new();
     let mut any_rescanned = false;
     let mut any_effective_change = false;
-    let mut recheck_rules: Option<RuleEngine> = None;
 
-    for path_str in unique_paths {
-        let p = Path::new(&path_str);
-        if !p.exists() {
-            if !was_all_removed
-                .get(path_str.as_str())
-                .copied()
-                .unwrap_or(false)
-            {
-                any_effective_change = true;
+    if unique_paths.len() < 32 {
+        let mut recheck_rules: Option<RuleEngine> = None;
+        for &(path_str, was_all_removed) in unique_paths {
+            if let Some((k, outcome, rescanned, eff)) = probe_single_recheck_path(
+                rules,
+                &mut recheck_rules,
+                path_str,
+                was_all_removed,
+                opts,
+                cached_stamps,
+            ) {
+                any_rescanned |= rescanned;
+                any_effective_change |= eff;
+                outcomes.insert(k, outcome);
             }
-            outcomes.insert(path_str, PathRecheck::Deleted);
-            continue;
         }
+        return RecheckBatch {
+            outcomes,
+            any_rescanned,
+            any_effective_change,
+        };
+    }
 
-        let new_stamp = read_file_stamp(p);
-        if let Some(st) = new_stamp
-            && cached_stamps.get(p) == Some(&st)
-        {
-            outcomes.insert(path_str, PathRecheck::Unchanged);
-            continue;
+    let workers = std::thread::available_parallelism()
+        .map_or(4, |n| n.get().clamp(2, 8))
+        .min(unique_paths.len());
+    let chunk_size = unique_paths.len().div_ceil(workers);
+    let results: Mutex<Vec<(String, PathRecheck, bool, bool)>> = Mutex::new(Vec::new());
+
+    std::thread::scope(|s| {
+        for chunk in unique_paths.chunks(chunk_size) {
+            let results_ref = &results;
+            s.spawn(move || {
+                let mut recheck_rules: Option<RuleEngine> = None;
+                let mut local = Vec::new();
+                for &(path_str, was_all_removed) in chunk {
+                    if let Some(hit) = probe_single_recheck_path(
+                        rules,
+                        &mut recheck_rules,
+                        path_str,
+                        was_all_removed,
+                        opts,
+                        cached_stamps,
+                    ) {
+                        local.push(hit);
+                    }
+                }
+                if recheck_rules.is_some() {
+                    release_worker_tls();
+                }
+                if !local.is_empty()
+                    && let Ok(mut guard) = results_ref.lock()
+                {
+                    guard.extend(local);
+                }
+            });
         }
+    });
 
-        if let (Some(st), Some(meta), Some(o)) = (new_stamp, fast_meta_for_recheck(p), opts) {
-            any_rescanned = true;
-            any_effective_change = true;
-            let rules_ref = recheck_rules.get_or_insert_with(|| rules.fresh_scan_instance());
-            let outcome = rescan_modified_file(p, st, meta, rules_ref, o);
-            outcomes.insert(path_str, outcome);
-        } else {
-            outcomes.insert(path_str, PathRecheck::Unchanged);
+    if let Ok(items) = results.into_inner() {
+        for (k, outcome, rescanned, eff) in items {
+            any_rescanned |= rescanned;
+            any_effective_change |= eff;
+            outcomes.insert(k, outcome);
         }
     }
 
@@ -218,51 +298,60 @@ fn apply_recheck_outcomes(findings: &mut [Finding], outcomes: &mut HashMap<Strin
                     f.removed = true;
                 }
             }
-            Some(PathRecheck::Unchanged) | None => {}
+            None => {}
         }
     }
 }
 
 fn recompute_active_reuse_counts(findings: &mut [Finding]) {
-    let mut active_group_paths: HashMap<String, HashSet<String>> = HashMap::new();
-    for f in findings.iter() {
-        if !f.removed
-            && let Some(ref rg) = f.reuse_group
-        {
-            active_group_paths
-                .entry(rg.clone())
-                .or_default()
-                .insert(f.path.clone());
+    let mut counts: HashMap<String, usize> = HashMap::new();
+    {
+        let mut active_group_paths: HashMap<&str, HashSet<&str>> = HashMap::new();
+        for f in findings.iter() {
+            if !f.removed
+                && let Some(ref rg) = f.reuse_group
+            {
+                active_group_paths
+                    .entry(rg.as_str())
+                    .or_default()
+                    .insert(f.path.as_str());
+            }
+        }
+        for (rg, set) in active_group_paths {
+            counts.insert(rg.to_string(), set.len());
         }
     }
     for f in findings {
         if let Some(ref rg) = f.reuse_group {
-            f.reuse_file_count = active_group_paths.get(rg).map_or(0, HashSet::len);
+            f.reuse_file_count = counts.get(rg).copied().unwrap_or(0);
         }
     }
 }
 
 fn update_cached_file_stamps(
-    file_stamps: &Mutex<HashMap<PathBuf, FileStamp>>,
+    file_stamps: &Mutex<Arc<HashMap<PathBuf, FileStamp>>>,
     outcomes: HashMap<String, PathRecheck>,
 ) {
+    if outcomes.is_empty() {
+        return;
+    }
     if let Ok(mut stamp_guard) = file_stamps.lock() {
+        let next_map = Arc::make_mut(&mut *stamp_guard);
         for (path_str, outcome) in outcomes {
             let p = PathBuf::from(path_str);
             match outcome {
                 PathRecheck::Deleted => {
-                    stamp_guard.remove(&p);
+                    next_map.remove(&p);
                 }
                 PathRecheck::Rescanned { new_stamp, .. } => {
-                    stamp_guard.insert(p, new_stamp);
+                    next_map.insert(p, new_stamp);
                 }
-                PathRecheck::Unchanged => {}
             }
         }
-        if stamp_guard.is_empty()
-            || stamp_guard.capacity() > stamp_guard.len().saturating_mul(4).max(32)
+        if next_map.is_empty()
+            || next_map.capacity() > next_map.len().saturating_mul(4).max(32)
         {
-            stamp_guard.shrink_to_fit();
+            next_map.shrink_to_fit();
         }
     }
 }
@@ -280,24 +369,24 @@ fn read_single_stamp(path: &Path) -> Option<SingleStamp> {
     })
 }
 
-pub(super) fn read_file_stamp(path: &Path) -> Option<FileStamp> {
-    let primary = read_single_stamp(path)?;
+pub(super) fn stamp_from_meta(path: &Path, meta: FastFileMeta) -> Option<FileStamp> {
+    if meta.modified_nanos.is_none() && meta.size_bytes == 0 {
+        return read_file_stamp(path);
+    }
+    let primary = SingleStamp {
+        size_bytes: meta.size_bytes,
+        modified_nanos: meta.modified_nanos,
+    };
     let companion = is_target_note_sqlite(path)
         .then(|| companion_sqlite_path(path).and_then(|cp| read_single_stamp(&cp)))
         .flatten();
     Some(FileStamp { primary, companion })
 }
 
-fn fast_meta_for_recheck(path: &Path) -> Option<FastFileMeta> {
-    let meta = std::fs::metadata(path).ok()?;
-    let modified_epoch = meta
-        .modified()
-        .ok()
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map(|d| d.as_secs());
-    Some(FastFileMeta {
-        size_bytes: meta.len(),
-        modified_epoch,
-        is_cloud_placeholder: false,
-    })
+pub(super) fn read_file_stamp(path: &Path) -> Option<FileStamp> {
+    let primary = read_single_stamp(path)?;
+    let companion = is_target_note_sqlite(path)
+        .then(|| companion_sqlite_path(path).and_then(|cp| read_single_stamp(&cp)))
+        .flatten();
+    Some(FileStamp { primary, companion })
 }

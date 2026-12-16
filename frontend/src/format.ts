@@ -1,10 +1,12 @@
 import type {
+  FileGroup,
+  FileIconKind,
   Finding,
   FindingCategory,
-  FileGroup,
   ResultsTab,
   ScanSnapshot,
   Severity,
+  SeverityFilter,
   SeveritySection,
 } from "./types";
 
@@ -175,20 +177,8 @@ export function computeTabCounts(
     }
   }
 
-  let critical = 0;
-  let warning = 0;
-  for (const sev of fileMaxSeverity.values()) {
-    if (sev === "critical") {
-      critical += 1;
-    } else {
-      warning += 1;
-    }
-  }
-
   return {
     unresolved: fileMaxSeverity.size,
-    critical,
-    warning,
     documents: docFiles.size,
     pii: piiFiles.size,
     configs: configFiles.size,
@@ -210,7 +200,6 @@ export function groupFindings(
 ): FileGroup[] {
   const q = query.trim().toLowerCase();
   const activeFilesMap = new Map<string, string>();
-  const fileMaxSeverity = collectFileMaxSeverity(findings);
 
   for (const f of findings) {
     if (isResolvedFinding(f)) {
@@ -232,20 +221,6 @@ export function groupFindings(
       continue;
     }
     if (tab === "unresolved" && f.category === "manual_review_memo") {
-      continue;
-    }
-    if (
-      tab === "critical" &&
-      (f.category === "manual_review_memo" ||
-        fileMaxSeverity.get(f.path) !== "critical")
-    ) {
-      continue;
-    }
-    if (
-      tab === "warning" &&
-      (f.category === "manual_review_memo" ||
-        fileMaxSeverity.get(f.path) === "critical")
-    ) {
       continue;
     }
     if (tab === "documents" && !isDocumentCategory(f.category)) {
@@ -401,6 +376,92 @@ export function groupBySeveritySection(
     });
   }
   return sections;
+}
+
+export function computeSeverityFilterCounts(
+  groups: readonly FileGroup[],
+): Record<SeverityFilter, number> {
+  let critical = 0;
+  let warning = 0;
+  for (const group of groups) {
+    if (group.maxSeverity === "critical") {
+      critical += 1;
+    } else {
+      warning += 1;
+    }
+  }
+  return {
+    all: groups.length,
+    critical,
+    warning,
+  };
+}
+
+export function filterGroupsBySeverity(
+  groups: readonly FileGroup[],
+  filter: SeverityFilter,
+): FileGroup[] {
+  if (filter === "all") {
+    return groups.slice();
+  }
+  if (filter === "critical") {
+    return groups.filter((g) => g.maxSeverity === "critical");
+  }
+  return groups.filter((g) => g.maxSeverity !== "critical");
+}
+
+export function resolveFileIconKind(group: FileGroup): FileIconKind {
+  if (isAppNoteDatabasePath(group.path, group.fileName)) {
+    return "sticky_note";
+  }
+  if (group.isEncryptedOnly) {
+    return "lock";
+  }
+  if (group.items.some((i) => i.category === "private_key_cert")) {
+    return "key";
+  }
+  const lower = group.fileName.toLowerCase();
+  const dot = lower.lastIndexOf(".");
+  const ext = dot >= 0 ? lower.slice(dot + 1) : "";
+  if (ext === "xlsx" || ext === "xls" || ext === "csv" || ext === "tsv") {
+    return "table";
+  }
+  if (ext === "zip" || ext === "7z" || ext === "rar" || ext === "tar" || ext === "gz") {
+    return "archive";
+  }
+  if (ext === "log") {
+    return "log";
+  }
+  if (
+    lower.startsWith(".env") ||
+    [
+      "env",
+      "yaml",
+      "yml",
+      "json",
+      "toml",
+      "xml",
+      "ini",
+      "conf",
+      "cfg",
+      "properties",
+      "sh",
+      "py",
+      "ts",
+      "tsx",
+      "js",
+      "jsx",
+      "rs",
+      "go",
+      "sql",
+    ].includes(ext) ||
+    group.items.some(
+      (i) => i.category === "credential_file" || i.category === "remote_db_tool",
+    )
+  ) {
+    return "code";
+  }
+  return "document";
 }
 
 export function isAppNoteDatabasePath(path: string, fileName: string): boolean {

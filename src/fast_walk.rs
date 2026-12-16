@@ -46,6 +46,7 @@ fn is_unc_root_for_runtime(path: &Path) -> bool {
 pub struct FastFileMeta {
     pub size_bytes: u64,
     pub modified_epoch: Option<u64>,
+    pub modified_nanos: Option<u128>,
     pub is_cloud_placeholder: bool,
 }
 
@@ -159,11 +160,9 @@ fn build_scoped_scan_pool(
 
 fn meta_from_std(meta: &std::fs::Metadata) -> FastFileMeta {
     use std::time::UNIX_EPOCH;
-    let modified_epoch = meta
-        .modified()
-        .ok()
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map(|d| d.as_secs());
+    let modified_dur = meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok());
+    let modified_epoch = modified_dur.map(|d| d.as_secs());
+    let modified_nanos = modified_dur.map(|d| d.as_nanos());
 
     #[cfg(windows)]
     let is_cloud_placeholder = {
@@ -176,6 +175,7 @@ fn meta_from_std(meta: &std::fs::Metadata) -> FastFileMeta {
     FastFileMeta {
         size_bytes: meta.len(),
         modified_epoch,
+        modified_nanos,
         is_cloud_placeholder,
     }
 }
@@ -446,11 +446,11 @@ mod win32_walk {
         }
     }
 
-    fn filetime_to_unix_secs(ft: FileTime) -> Option<u64> {
+    fn filetime_to_unix_nanos(ft: FileTime) -> Option<u128> {
         let intervals = ((ft.dw_high_date_time as u64) << 32) | (ft.dw_low_date_time as u64);
         intervals
             .checked_sub(WINDOWS_TO_UNIX_EPOCH_100NS)
-            .map(|d| d / 10_000_000)
+            .map(|d| (d as u128) * 100)
     }
 
     pub(super) fn encode_win32_search_pattern(dir: &Path) -> Vec<u16> {
@@ -512,9 +512,11 @@ mod win32_walk {
                     } else {
                         let size_bytes =
                             ((data.n_file_size_high as u64) << 32) | (data.n_file_size_low as u64);
+                        let modified_nanos = filetime_to_unix_nanos(data.ft_last_write_time);
                         let meta = FastFileMeta {
                             size_bytes,
-                            modified_epoch: filetime_to_unix_secs(data.ft_last_write_time),
+                            modified_epoch: modified_nanos.map(|ns| (ns / 1_000_000_000) as u64),
+                            modified_nanos,
                             is_cloud_placeholder: (data.dw_file_attributes
                                 & CLOUD_PLACEHOLDER_MASK)
                                 != 0,

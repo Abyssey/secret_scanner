@@ -15,17 +15,19 @@ use super::validators::{format_location, snap_ceil_char, snap_floor_char};
 pub(super) const CONFIDENCE_THRESHOLD: i32 = 75;
 pub(super) const MAX_PII_HITS_PER_RULE: usize = 8;
 
-pub(super) fn scan_text_pii(
+pub(super) fn scan_text_pii_with_bits(
     m: &PiiMatchers,
     text: &str,
     opts: &TextScanOptions<'_>,
     prep: &PreparedTextContext,
+    precomputed_digit_bits: Option<u8>,
     out: &mut Vec<RawFinding>,
 ) {
     if text.is_empty() || out.len() >= 64 {
         return;
     }
-    let digit_bits = scan_digit_pii_candidate_bits(text.as_bytes());
+    let digit_bits =
+        precomputed_digit_bits.unwrap_or_else(|| scan_digit_pii_candidate_bits(text.as_bytes()));
     let (kw_hints, windows) = PiiKeywordWindows::from_text(m, text);
     if digit_bits == 0 && kw_hints == 0 {
         return;

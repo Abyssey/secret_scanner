@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 
 use aho_corasick::{AhoCorasick, AhoCorasickBuilder};
@@ -117,12 +118,40 @@ pub(crate) fn compile_pii_matchers() -> PiiMatchers {
     }
 }
 
-fn pii_prefilter_ac() -> &'static AhoCorasick {
-    static AC: OnceLock<AhoCorasick> = OnceLock::new();
+const PRE_TRACK_A: u8 = 1 << 0;
+const PRE_PROFILE: u8 = 1 << 1;
+const PRE_TAB_ID: u8 = 1 << 2;
+const PRE_TAB_SEC: u8 = 1 << 3;
+const PRE_CARD_WORD: u8 = 1 << 4;
+const PRE_TAB_PAIR: u8 = PRE_TAB_ID | PRE_TAB_SEC;
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct PiiPrecheckResult {
+    pub(crate) digit_bits: u8,
+    pub(crate) has_track_a: bool,
+    pub(crate) has_profile_token: bool,
+    pub(crate) has_tabular_pair: bool,
+    pub(crate) tabular_known: bool,
+}
+
+impl PiiPrecheckResult {
+    pub(crate) fn any_for_surface(self, check_tabular_headers: bool) -> bool {
+        self.digit_bits != 0
+            || self.has_track_a
+            || self.has_profile_token
+            || (check_tabular_headers && self.has_tabular_pair)
+    }
+}
+
+struct UnifiedPiiPrecheck {
+    ac: AhoCorasick,
+    masks: Box<[u8]>,
+}
+
+fn unified_pii_precheck() -> &'static UnifiedPiiPrecheck {
+    static AC: OnceLock<UnifiedPiiPrecheck> = OnceLock::new();
     AC.get_or_init(|| {
-        // Track A entity/document keywords + specific table/profile tokens (table headers alone
-        // without identity+secondary pairs are filtered separately by `has_tabular_or_profile_header_pair`).
-        const PATS: &[&str] = &[
+        const TRACK_A_PATS: &[&str] = &[
             "주민", "외국인등록", "생년월일", "원천징수", "연말정산", "jumin", "resident", "rrn",
             "카드", "결제", "유효기간", "cvv", "cvc",
             "계좌", "은행", "뱅크", "예금주", "통장", "우체국", "새마을금고", "신협", "수협",
@@ -132,15 +161,53 @@ fn pii_prefilter_ac() -> &'static AhoCorasick {
             "인천-", "대구-", "광주-", "대전-", "울산-", "강원-", "충북-", "충남-", "전북-", "전남-",
             "경북-", "경남-", "제주-",
             "건강보험", "보험증",
-            // High-specificity table/profile identity tokens (must pair with a secondary field inside tabular gate)
+        ];
+        const PROFILE_PATS: &[&str] = &[
             "성명", "성 명", "사원명", "직원명", "임직원", "가입자", "지원자", "이력서", "인사카드",
             "fullname", "full_name", "employeename", "employee_name", "staffname", "staff_name",
             "사번", "직번", "empno", "emp_no", "employeeid", "employee_id", "staffid", "staff_id",
         ];
-        AhoCorasickBuilder::new()
+        const TAB_ID_PATS: &[&str] = &[
+            "성명", "성 명", "이름", "사원명", "직원명", "임직원명", "대상자", "가입자",
+            "지원자", "사번", "사원번호", "직번", "fullname", "full_name", "employeename",
+            "employee_name", "staffname", "staff_name", "empno", "emp_no", "employeeid",
+            "employee_id", "staffid", "staff_id",
+        ];
+        const TAB_SEC_PATS: &[&str] = &[
+            "휴대폰", "휴대전화", "핸드폰", "연락처", "전화번호", "모바일", "mobile",
+            "cellphone", "cell_phone", "phonenumber", "phone_number", "주민번호", "주민등록",
+            "외국인등록", "생년월일", "생 년 월 일", "출생일", "계좌", "여권번호", "운전면허",
+            "면허번호", "건강보험", "급여", "연봉", "기본급", "실수령액", "지급액", "인사평가",
+            "고과", "평가등급", "주소", "거주지", "병역", "가족", "학력", "경력",
+        ];
+
+        let mut merged: HashMap<&'static str, u8> = HashMap::with_capacity(128);
+        for &p in TRACK_A_PATS {
+            *merged.entry(p).or_insert(0) |= PRE_TRACK_A;
+        }
+        for &p in PROFILE_PATS {
+            *merged.entry(p).or_insert(0) |= PRE_PROFILE;
+        }
+        for &p in TAB_ID_PATS {
+            *merged.entry(p).or_insert(0) |= PRE_TAB_ID;
+        }
+        for &p in TAB_SEC_PATS {
+            *merged.entry(p).or_insert(0) |= PRE_TAB_SEC;
+        }
+        *merged.entry("card").or_insert(0) |= PRE_CARD_WORD;
+
+        let mut entries: Vec<(&'static str, u8)> = merged.into_iter().collect();
+        entries.sort_unstable_by(|a, b| a.0.cmp(b.0));
+        let pats: Vec<&str> = entries.iter().map(|&(p, _)| p).collect();
+        let masks: Vec<u8> = entries.iter().map(|&(_, m)| m).collect();
+        let ac = AhoCorasickBuilder::new()
             .ascii_case_insensitive(true)
-            .build(PATS)
-            .expect("valid unified PII prefilter AhoCorasick")
+            .build(&pats)
+            .expect("valid unified PII prefilter AhoCorasick");
+        UnifiedPiiPrecheck {
+            ac,
+            masks: masks.into_boxed_slice(),
+        }
     })
 }
 
@@ -208,47 +275,56 @@ fn max_contiguous_digit_run(bytes: &[u8]) -> usize {
     best
 }
 
-fn slice_matches_card_digit_shape(bytes: &[u8]) -> bool {
-    has_card_digit_shape(bytes)
-}
+pub(crate) fn scan_pii_prefilter_bytes_for_surface(
+    bytes: &[u8],
+    check_tabular_headers: bool,
+) -> PiiPrecheckResult {
+    let digit_bits = scan_digit_pii_candidate_bits(bytes);
+    let table = unified_pii_precheck();
+    let mut seen = 0u8;
+    let mut card_hit = false;
+    let mut card_checked_until = 0usize;
 
-fn english_card_prefilter_candidate(bytes: &[u8]) -> bool {
-    static CARD_AC: OnceLock<AhoCorasick> = OnceLock::new();
-    let ac = CARD_AC.get_or_init(|| {
-        AhoCorasickBuilder::new()
-            .ascii_case_insensitive(true)
-            .build(["card"])
-            .expect("valid card keyword AhoCorasick")
-    });
-    let mut checked_until = 0usize;
-    for mat in ac.find_iter(bytes) {
-        let ws = mat.start().saturating_sub(KW_WINDOW_RADIUS);
-        let we = mat.end().saturating_add(KW_WINDOW_RADIUS).min(bytes.len());
-        if we <= checked_until {
-            continue;
+    let mut broke_early_without_tabular = false;
+    for mat in table.ac.find_overlapping_iter(bytes) {
+        let mask = table.masks[mat.pattern().as_usize()];
+        seen |= mask;
+        if (mask & PRE_CARD_WORD) != 0 && (seen & PRE_TRACK_A) == 0 && !card_hit {
+            let ws = mat.start().saturating_sub(KW_WINDOW_RADIUS);
+            let we = mat.end().saturating_add(KW_WINDOW_RADIUS).min(bytes.len());
+            if we > card_checked_until {
+                let scan_start = ws.max(card_checked_until.saturating_sub(24));
+                if has_card_digit_shape(&bytes[scan_start..we]) {
+                    card_hit = true;
+                } else {
+                    card_checked_until = we;
+                }
+            }
         }
-        let scan_start = ws.max(checked_until.saturating_sub(24));
-        if slice_matches_card_digit_shape(&bytes[scan_start..we]) {
-            return true;
+        let has_track = (seen & PRE_TRACK_A) != 0 || card_hit;
+        let has_tab = (seen & PRE_TAB_PAIR) == PRE_TAB_PAIR;
+        if has_track && (!check_tabular_headers || has_tab) {
+            broke_early_without_tabular = !has_tab;
+            break;
         }
-        checked_until = we;
     }
-    false
+
+    PiiPrecheckResult {
+        digit_bits,
+        has_track_a: (seen & PRE_TRACK_A) != 0 || card_hit,
+        has_profile_token: (seen & PRE_PROFILE) != 0,
+        has_tabular_pair: (seen & PRE_TAB_PAIR) == PRE_TAB_PAIR,
+        tabular_known: !broke_early_without_tabular,
+    }
 }
 
-/// Fast SIMD prefilter combining structured digit-shape candidates with unified Track A/B PII
-/// keywords so UTF-8 plaintext/CSV documents never bypass PII or employee roster inspection while
-/// ignoring common web/code English tokens (`bank`, `.card`, `driver`, `mobile`) and prose without
-/// a matching table/profile identity+contact pair.
 pub fn has_pii_prefilter_bytes(bytes: &[u8]) -> bool {
     has_pii_prefilter_bytes_for_surface(bytes, true)
 }
 
 pub fn has_pii_prefilter_bytes_for_surface(bytes: &[u8], check_tabular_headers: bool) -> bool {
-    scan_digit_pii_candidate_bits(bytes) != 0
-        || pii_prefilter_ac().is_match(bytes)
-        || (check_tabular_headers && super::pii_tabular::has_tabular_or_profile_header_pair(bytes))
-        || english_card_prefilter_candidate(bytes)
+    scan_pii_prefilter_bytes_for_surface(bytes, check_tabular_headers)
+        .any_for_surface(check_tabular_headers)
 }
 
 /// Ultra-fast SIMD `memchr('-', bytes)` byte pre-check so unlabeled RRNs/FRNs and formatted payment

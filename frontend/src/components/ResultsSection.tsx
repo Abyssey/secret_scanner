@@ -1,43 +1,75 @@
 import { useDeferredValue, useMemo, useRef } from "react";
 import {
+  ArchiveBoxIcon,
   ClipboardDocumentCheckIcon,
+  ClipboardDocumentIcon,
+  CodeBracketIcon,
+  CommandLineIcon,
+  DocumentTextIcon,
+  KeyIcon,
+  LockClosedIcon,
   ShieldCheckIcon,
+  TableCellsIcon,
 } from "@heroicons/react/24/outline";
 import { Badge } from "@astryxdesign/core/Badge";
 import { Banner } from "@astryxdesign/core/Banner";
 import { Button } from "@astryxdesign/core/Button";
+import { Card } from "@astryxdesign/core/Card";
 import { Center } from "@astryxdesign/core/Center";
 import { EmptyState } from "@astryxdesign/core/EmptyState";
 import { Icon } from "@astryxdesign/core/Icon";
+import { InputGroup, InputGroupText } from "@astryxdesign/core/InputGroup";
+import { Kbd } from "@astryxdesign/core/Kbd";
 import {
   HStack,
   Layout,
   LayoutContent,
   LayoutHeader,
   LayoutPanel,
-  StackItem,
   VStack,
 } from "@astryxdesign/core/Layout";
 import { List, ListItem } from "@astryxdesign/core/List";
 import { ResizeHandle, useResizable } from "@astryxdesign/core/Resizable";
+import {
+  SegmentedControl,
+  SegmentedControlItem,
+} from "@astryxdesign/core/SegmentedControl";
 import { StatusDot } from "@astryxdesign/core/StatusDot";
 import { Text } from "@astryxdesign/core/Text";
 import { TextInput } from "@astryxdesign/core/TextInput";
 import { Token } from "@astryxdesign/core/Token";
 import { useHotkeys } from "@astryxdesign/core/hooks";
 import {
-  SEVERITY_LABELS,
   compactParentPath,
+  computeSeverityFilterCounts,
   computeTabCounts,
   countCleanedFiles,
+  filterGroupsBySeverity,
   formatCount,
   groupBySeveritySection,
   groupFindings,
-  statusDotVariant,
+  resolveFileIconKind,
   summarizeGroupReason,
 } from "@/format";
-import type { ResultsTab, ScanPreset, ScanSnapshot } from "@/types";
+import type {
+  FileIconKind,
+  ResultsTab,
+  ScanPreset,
+  ScanSnapshot,
+  SeverityFilter,
+} from "@/types";
 import { FileDetailInspector } from "./FileDetailInspector";
+
+const FILE_ICON_MAP: Record<FileIconKind, typeof DocumentTextIcon> = {
+  sticky_note: ClipboardDocumentIcon,
+  document: DocumentTextIcon,
+  table: TableCellsIcon,
+  archive: ArchiveBoxIcon,
+  log: CommandLineIcon,
+  code: CodeBracketIcon,
+  key: KeyIcon,
+  lock: LockClosedIcon,
+};
 
 interface ResultsSectionProps {
   snapshot: ScanSnapshot;
@@ -46,6 +78,8 @@ interface ResultsSectionProps {
   os: string;
   tab: ResultsTab;
   onTabChange: (tab: ResultsTab) => void;
+  severityFilter: SeverityFilter;
+  onSeverityFilterChange: (next: SeverityFilter) => void;
   query: string;
   onQueryChange: (q: string) => void;
   selectedPath: string | null;
@@ -65,6 +99,8 @@ export function ResultsSection({
   isWsl,
   os,
   tab,
+  severityFilter,
+  onSeverityFilterChange,
   query,
   onQueryChange,
   selectedPath,
@@ -79,9 +115,9 @@ export function ResultsSection({
   const searchRef = useRef<HTMLInputElement>(null);
 
   const leftPane = useResizable({
-    defaultSize: 368,
-    minSize: 320,
-    maxSize: 460,
+    defaultSize: 392,
+    minSize: 336,
+    maxSize: 480,
     collapsible: false,
   });
 
@@ -104,15 +140,18 @@ export function ResultsSection({
     () => countCleanedFiles(snapshot.findings),
     [snapshot.findings],
   );
-  const { groups, severitySections, orderedGroups } = useMemo(() => {
-    const grouped = groupFindings(snapshot.findings, tab, deferredQuery);
-    const bySeverity = groupBySeveritySection(grouped);
+  const { groups, severityCounts, severitySections, orderedGroups } = useMemo(() => {
+    const categoryGroups = groupFindings(snapshot.findings, tab, deferredQuery);
+    const countsBySeverity = computeSeverityFilterCounts(categoryGroups);
+    const filtered = filterGroupsBySeverity(categoryGroups, severityFilter);
+    const bySeverity = groupBySeveritySection(filtered);
     return {
-      groups: grouped,
+      groups: filtered,
+      severityCounts: countsBySeverity,
       severitySections: bySeverity,
       orderedGroups: bySeverity.flatMap((section) => section.groups),
     };
-  }, [snapshot.findings, tab, deferredQuery]);
+  }, [snapshot.findings, tab, deferredQuery, severityFilter]);
   const activeGroup = useMemo(
     () =>
       orderedGroups.find((g) => g.path === selectedPath) ??
@@ -164,6 +203,7 @@ export function ResultsSection({
     counts.unresolved === 0 &&
     !deferredQuery.trim() &&
     tab === "unresolved" &&
+    severityFilter === "all" &&
     !snapshot.error_message;
   const allClearDescriptionBase =
     cleanedFileCount > 0
@@ -175,12 +215,12 @@ export function ResultsSection({
       : allClearDescriptionBase;
 
   const emptyDescription =
-    tab === "encrypted"
-      ? "암호화된 파일이 탐지되지 않았습니다. 비밀번호로 잠긴 파일은 유출 시 오프라인 크래킹 표적이 되므로 별도 관리가 필요합니다."
-      : tab === "pii"
-        ? "탐지된 개인정보·임직원 명부 파일이 없습니다."
-        : tab === "critical" || tab === "warning"
-          ? "해당 등급의 탐지 항목이 없습니다."
+    severityFilter !== "all"
+      ? "선택한 위험도 조건에 해당하는 파일이 없습니다."
+      : tab === "encrypted"
+        ? "암호화된 파일이 탐지되지 않았습니다. 비밀번호로 잠긴 파일은 유출 시 오프라인 크래킹 표적이 되므로 별도 관리가 필요합니다."
+        : tab === "pii"
+          ? "탐지된 개인정보·임직원 명부 파일이 없습니다."
           : tab === "unresolved" && counts.documents > 0
             ? "좌측 사이드바의 '문서·메모' 항목에서 일반 메모 내역도 함께 확인해 보세요."
             : "다른 필터를 선택하거나 검색어를 지워 보세요.";
@@ -210,6 +250,7 @@ export function ResultsSection({
               isScrollable={false}
               padding={0}
               label="탐지된 파일 목록"
+              data-scanner-role="list-pane"
             >
               <Layout
                 height="fill"
@@ -219,68 +260,95 @@ export function ResultsSection({
                     hasDivider={false}
                     padding={3}
                     paddingBlockEnd={2}
-                    data-scanner-role="search-header"
                   >
-                    <TextInput
-                      ref={searchRef}
-                      type="search"
-                      size="sm"
-                      label="파일 검색"
-                      isLabelHidden
-                      startIcon="search"
-                      hasClear
-                      width="100%"
-                      placeholder="파일·경로·규칙 검색 (/)"
-                      value={query}
-                      onChange={onQueryChange}
-                      onKeyDown={(e) => {
-                        if (e.key === "Escape") {
-                          e.preventDefault();
-                          if (query) {
-                            onQueryChange("");
-                          } else {
-                            searchRef.current?.blur();
-                          }
+                    <VStack gap={2} width="100%">
+                      <HStack data-scanner-role="search-pill" width="100%">
+                        <InputGroup label="파일 검색" isLabelHidden size="sm">
+                          <TextInput
+                            ref={searchRef}
+                            type="search"
+                            size="sm"
+                            label="파일 검색"
+                            isLabelHidden
+                            startIcon="search"
+                            hasClear
+                            width="100%"
+                            placeholder="파일·경로·규칙 검색"
+                            value={query}
+                            onChange={onQueryChange}
+                            onKeyDown={(e) => {
+                              if (e.key === "Escape") {
+                                e.preventDefault();
+                                if (query) {
+                                  onQueryChange("");
+                                } else {
+                                  searchRef.current?.blur();
+                                }
+                              }
+                            }}
+                            autoComplete="off"
+                            hasSpellCheck={false}
+                          />
+                          {!query ? (
+                            <InputGroupText>
+                              <Kbd keys="/" />
+                            </InputGroupText>
+                          ) : null}
+                        </InputGroup>
+                      </HStack>
+                      <SegmentedControl
+                        value={severityFilter}
+                        onChange={(next) =>
+                          onSeverityFilterChange(next as SeverityFilter)
                         }
-                      }}
-                      autoComplete="off"
-                      hasSpellCheck={false}
-                    />
+                        label="심각도 필터"
+                        size="sm"
+                        layout="fill"
+                      >
+                        <SegmentedControlItem
+                          value="all"
+                          label={`전체 ${formatCount(severityCounts.all)}`}
+                        />
+                        <SegmentedControlItem
+                          value="critical"
+                          label={`긴급 ${formatCount(severityCounts.critical)}`}
+                        />
+                        <SegmentedControlItem
+                          value="warning"
+                          label={`주의 ${formatCount(severityCounts.warning)}`}
+                        />
+                      </SegmentedControl>
+                    </VStack>
                   </LayoutHeader>
                 }
                 content={
-                  <LayoutContent isScrollable padding={2} label="파일 목록">
+                  <LayoutContent
+                    isScrollable
+                    padding={3}
+                    label="파일 목록"
+                  >
                     {severitySections.length > 0 ? (
                       <VStack
-                        key={tab}
-                        gap={4}
-                        paddingBlockEnd={2}
+                        key={`${tab}:${severityFilter}`}
+                        gap={5}
+                        paddingBlockEnd={3}
                         data-results-role="list-enter"
                       >
                         {severitySections.map((section) => {
                           const bandDotVariant =
                             section.severity === "critical"
                               ? "error"
-                              : section.severity === "high" || section.severity === "medium"
+                              : section.severity === "high" ||
+                                  section.severity === "medium"
                                 ? "warning"
                                 : "accent";
-                          const bandTokenColor =
-                            section.severity === "critical"
-                              ? "red"
-                              : section.severity === "high"
-                                ? "orange"
-                                : section.severity === "medium"
-                                  ? "yellow"
-                                  : "blue";
 
                           return (
-                            <VStack key={section.severity} gap={1.5}>
+                            <VStack key={section.severity} gap={2}>
                               <HStack
-                                data-severity-band={section.severity}
                                 hAlign="between"
                                 vAlign="center"
-                                paddingInline={2}
-                                paddingBlock={1.5}
+                                paddingInline={1}
                               >
                                 <HStack gap={1.5} vAlign="center">
                                   <StatusDot
@@ -298,77 +366,114 @@ export function ResultsSection({
                                     {section.hint}
                                   </Text>
                                 </HStack>
-                                <Token
-                                  size="sm"
-                                  color={bandTokenColor}
-                                  label={formatCount(section.groups.length)}
-                                />
+                                <Text
+                                  type="supporting"
+                                  color="secondary"
+                                  hasTabularNumbers
+                                >
+                                  {formatCount(section.groups.length)}
+                                </Text>
                               </HStack>
-                              <List
-                                edge="padded"
-                                hasDividers={section.groups.length > 1}
-                                density="balanced"
+                              <Card
+                                padding={0}
+                                data-scanner-role="inset-group-card"
                               >
-                                {section.groups.map((group) => {
-                                  const isSelected = activeGroup?.path === group.path;
-                                  const rowDescription =
-                                    group.hasPairedId && !group.removed
-                                      ? `ID: ${group.pairedIds[0]}${
-                                          group.pairedIds.length > 1
-                                            ? ` 외 ${formatCount(group.pairedIds.length - 1)}`
-                                            : ""
-                                        } · ${compactParentPath(group.path)}`
-                                      : `${compactParentPath(group.path)} · ${summarizeGroupReason(group)}`;
+                                <List
+                                  edge="bleed"
+                                  hasDividers={false}
+                                  density="balanced"
+                                >
+                                  {section.groups.map((group) => {
+                                    const isSelected =
+                                      activeGroup?.path === group.path;
+                                    const rowDescription =
+                                      group.hasPairedId && !group.removed
+                                        ? `ID: ${group.pairedIds[0]}${
+                                            group.pairedIds.length > 1
+                                              ? ` 외 ${formatCount(group.pairedIds.length - 1)}`
+                                              : ""
+                                          } · ${compactParentPath(group.path)}`
+                                        : `${compactParentPath(group.path)} · ${summarizeGroupReason(group)}`;
+                                    const fileIcon =
+                                      FILE_ICON_MAP[
+                                        resolveFileIconKind(group)
+                                      ];
 
-                                  return (
-                                    <ListItem
-                                      key={group.path}
-                                      itemKey={group.path}
-                                      isSelected={isSelected}
-                                      align="first-line"
-                                      onClick={() => onSelectPath(group.path)}
-                                      label={
-                                        <HStack gap={1.5} vAlign="center">
-                                          <StackItem size="static">
-                                            <StatusDot
-                                              variant={statusDotVariant(group)}
-                                              label={SEVERITY_LABELS[group.maxSeverity]}
+                                    return (
+                                      <ListItem
+                                        key={group.path}
+                                        itemKey={group.path}
+                                        isSelected={isSelected}
+                                        align="center"
+                                        onClick={() => onSelectPath(group.path)}
+                                        startContent={
+                                          <HStack
+                                            data-scanner-role="file-icon-tile"
+                                            hAlign="center"
+                                            vAlign="center"
+                                          >
+                                            <Icon
+                                              icon={fileIcon}
+                                              size="sm"
+                                              color={isSelected ? "inherit" : "secondary"}
                                             />
-                                          </StackItem>
-                                          <StackItem size="fill">
-                                            <Text type="label" weight="semibold" maxLines={1}>
-                                              {group.displayTitle}
-                                            </Text>
-                                          </StackItem>
-                                        </HStack>
-                                      }
-                                      description={
-                                        <Text
-                                          type="supporting"
-                                          color={isSelected ? "primary" : "secondary"}
-                                          maxLines={1}
-                                        >
-                                          {rowDescription}
-                                        </Text>
-                                      }
-                                      endContent={
-                                        group.removed ? (
-                                          <Token size="sm" color="green" label="정리됨" />
-                                        ) : group.hasPairedId ? (
-                                          <Token size="sm" color="red" label="ID/PW" />
-                                        ) : group.hasPersonalInfo ? (
-                                          <Token size="sm" color="purple" label="개인정보" />
-                                        ) : group.items.length > 1 ? (
-                                          <Badge
-                                            variant="neutral"
-                                            label={formatCount(group.items.length)}
-                                          />
-                                        ) : undefined
-                                      }
-                                    />
-                                  );
-                                })}
-                              </List>
+                                          </HStack>
+                                        }
+                                        label={
+                                          <Text
+                                            type="label"
+                                            weight="semibold"
+                                            maxLines={1}
+                                          >
+                                            {group.displayTitle}
+                                          </Text>
+                                        }
+                                        description={
+                                          <Text
+                                            type="supporting"
+                                            color={
+                                              isSelected
+                                                ? "primary"
+                                                : "secondary"
+                                            }
+                                            maxLines={1}
+                                          >
+                                            {rowDescription}
+                                          </Text>
+                                        }
+                                        endContent={
+                                          group.removed ? (
+                                            <Token
+                                              size="sm"
+                                              color="green"
+                                              label="정리됨"
+                                            />
+                                          ) : group.hasPairedId ? (
+                                            <Token
+                                              size="sm"
+                                              color="red"
+                                              label="ID/PW"
+                                            />
+                                          ) : group.hasPersonalInfo ? (
+                                            <Token
+                                              size="sm"
+                                              color="purple"
+                                              label="개인정보"
+                                            />
+                                          ) : group.items.length > 1 ? (
+                                            <Badge
+                                              variant="neutral"
+                                              label={formatCount(
+                                                group.items.length,
+                                              )}
+                                            />
+                                          ) : undefined
+                                        }
+                                      />
+                                    );
+                                  })}
+                                </List>
+                              </Card>
                             </VStack>
                           );
                         })}

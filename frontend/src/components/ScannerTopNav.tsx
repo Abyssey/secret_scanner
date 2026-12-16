@@ -52,7 +52,9 @@ export function ScannerTopNav({
               onClick={onToggleTheme}
             />
           </StackItem>
-          <Button variant="destructive" size="sm" label="종료" onClick={onRequestShutdown} />
+          <StackItem size="static" data-scanner-role="top-nav-exit">
+            <Button variant="destructive" size="sm" label="종료" onClick={onRequestShutdown} />
+          </StackItem>
         </HStack>
       }
     />

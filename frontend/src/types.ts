@@ -117,9 +117,19 @@ export interface SeveritySection {
 
 export type ResultsTab =
   | "unresolved"
-  | "critical"
-  | "warning"
   | "documents"
   | "pii"
   | "configs"
   | "encrypted";
+
+export type SeverityFilter = "all" | "critical" | "warning";
+
+export type FileIconKind =
+  | "sticky_note"
+  | "document"
+  | "table"
+  | "archive"
+  | "log"
+  | "code"
+  | "key"
+  | "lock";

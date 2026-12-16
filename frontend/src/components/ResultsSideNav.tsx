@@ -16,7 +16,6 @@ import {
   SideNavItem,
   SideNavSection,
 } from "@astryxdesign/core/SideNav";
-import { StatusDot } from "@astryxdesign/core/StatusDot";
 import { Text } from "@astryxdesign/core/Text";
 import { Token } from "@astryxdesign/core/Token";
 import { formatCount } from "@/format";
@@ -54,9 +53,11 @@ export function ResultsSideNav({
   ];
 
   const countLabel = (count: number) => (
-    <Text type="supporting" color="secondary" hasTabularNumbers>
-      {formatCount(count)}
-    </Text>
+    <HStack data-scanner-role="nav-count" data-empty={count === 0 ? "true" : "false"}>
+      <Text type="supporting" color="secondary" hasTabularNumbers>
+        {formatCount(count)}
+      </Text>
+    </HStack>
   );
 
   return (
@@ -64,7 +65,7 @@ export function ResultsSideNav({
       resizable={{ defaultWidth: 236, minWidth: 216, maxWidth: 300 }}
       collapsible={false}
       header={
-        <VStack gap={2} paddingInline={2} paddingBlockStart={2}>
+        <VStack gap={2} paddingInline={2} paddingBlockStart={3}>
           <VStack gap={1}>
             <HStack hAlign="between" vAlign="center" gap={2} wrap="wrap">
               <Text type="label" weight="semibold" hasTabularNumbers>
@@ -125,27 +126,13 @@ export function ResultsSideNav({
         </VStack>
       }
     >
-      <SideNavSection title="심각도별 보기" isHeaderHidden>
+      <SideNavSection title="전체 보기" isHeaderHidden>
         <SideNavItem
           label="전체"
           icon={ShieldCheckIcon}
           isSelected={tab === "unresolved"}
           onClick={() => onTabChange("unresolved")}
           endContent={countLabel(counts.unresolved)}
-        />
-        <SideNavItem
-          label="긴급"
-          icon={<StatusDot variant="error" label="긴급" />}
-          isSelected={tab === "critical"}
-          onClick={() => onTabChange("critical")}
-          endContent={countLabel(counts.critical)}
-        />
-        <SideNavItem
-          label="주의"
-          icon={<StatusDot variant="warning" label="주의" />}
-          isSelected={tab === "warning"}
-          onClick={() => onTabChange("warning")}
-          endContent={countLabel(counts.warning)}
         />
       </SideNavSection>
 

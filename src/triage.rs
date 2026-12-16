@@ -77,53 +77,81 @@ pub(crate) fn finding_priority_tier(
 /// - `2`: User documents, memos, spreadsheets, PDFs, HWP, and password-protected files
 /// - `1`: Config credential stores, `.env` files, archives, remote tools, SSH keys
 /// - `0`: Source code, HTML dumps, and hidden AI CLI local caches
+fn norm_path_byte_eq(a: u8, pat_lower: u8) -> bool {
+    let norm = if a == b'\\' { b'/' } else { a.to_ascii_lowercase() };
+    norm == pat_lower
+}
+
+fn path_contains_norm_ascii(path_bytes: &[u8], needle_lower: &str) -> bool {
+    let needle = needle_lower.as_bytes();
+    if needle.is_empty() || path_bytes.len() < needle.len() {
+        return false;
+    }
+    let first = needle[0];
+    let limit = path_bytes.len() - needle.len() + 1;
+    let mut i = 0usize;
+    while i < limit {
+        if norm_path_byte_eq(path_bytes[i], first)
+            && path_bytes[i + 1..i + needle.len()]
+                .iter()
+                .zip(needle[1..].iter())
+                .all(|(&hb, &nb)| norm_path_byte_eq(hb, nb))
+        {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
+fn is_env_filename(name: &str) -> bool {
+    let b = name.as_bytes();
+    b.eq_ignore_ascii_case(b".env")
+        || b.eq_ignore_ascii_case(b".envrc")
+        || (b.len() >= 5 && b[..4].eq_ignore_ascii_case(b".env") && matches!(b[4], b'.' | b'_' | b'-'))
+}
+
 pub(crate) fn document_priority_tier(path: &Path, category: FindingCategory) -> u8 {
-    let norm = path
-        .to_string_lossy()
-        .replace('\\', "/")
-        .to_ascii_lowercase();
-    let is_ai_cache = AI_CACHE_ROOT_SEGMENTS.iter().any(|seg| norm.contains(seg));
-
-    let ext = path
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(str::to_ascii_lowercase)
-        .unwrap_or_default();
-
     if matches!(
         category,
         FindingCategory::PasswordDocument
             | FindingCategory::PersonalInfo
             | FindingCategory::EncryptedFile
             | FindingCategory::ManualReviewMemo
-    ) || DOC_MEMO_EXTS.contains(&ext.as_str())
-        || MEMO_PATH_MARKERS.iter().any(|marker| norm.contains(marker))
+    ) {
+        return 2;
+    }
+
+    let ext = path.extension().and_then(|e| e.to_str());
+    if ext.is_some_and(|e| DOC_MEMO_EXTS.iter().any(|cand| e.eq_ignore_ascii_case(cand))) {
+        return 2;
+    }
+
+    let path_bytes = path.as_os_str().as_encoded_bytes();
+    if MEMO_PATH_MARKERS
+        .iter()
+        .any(|marker| path_contains_norm_ascii(path_bytes, marker))
     {
         return 2;
     }
 
-    if is_ai_cache {
+    if AI_CACHE_ROOT_SEGMENTS
+        .iter()
+        .any(|seg| path_contains_norm_ascii(path_bytes, seg))
+    {
         return 0;
     }
 
-    let file_name_lower = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .map(str::to_ascii_lowercase)
-        .unwrap_or_default();
-    let is_env_name = file_name_lower == ".env"
-        || file_name_lower == ".envrc"
-        || file_name_lower.starts_with(".env.")
-        || file_name_lower.starts_with(".env_")
-        || file_name_lower.starts_with(".env-")
-        || ext == "env";
+    let file_name = path.file_name().and_then(|n| n.to_str());
+    let is_env_name = file_name.is_some_and(is_env_filename)
+        || ext.is_some_and(|e| e.eq_ignore_ascii_case("env"));
 
     if matches!(
         category,
         FindingCategory::RemoteDbTool | FindingCategory::PrivateKeyCert
     ) || is_env_name
-        || CONFIG_FILENAMES.contains(&file_name_lower.as_str())
-        || CONFIG_EXTS.contains(&ext.as_str())
+        || file_name.is_some_and(|n| CONFIG_FILENAMES.iter().any(|c| n.eq_ignore_ascii_case(c)))
+        || ext.is_some_and(|e| CONFIG_EXTS.iter().any(|c| e.eq_ignore_ascii_case(c)))
     {
         return 1;
     }

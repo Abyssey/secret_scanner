@@ -23,7 +23,10 @@ use zip::ZipArchive;
 use crate::ast_filter::AstContextMap;
 use crate::fast_walk::FastFileMeta;
 use crate::model::{FindingCategory, RawFinding};
-use crate::rules::{RuleEngine, TextScanOptions, check_manual_review_memo};
+use crate::rules::{
+    PiiPrecheckResult, RuleEngine, TextPrefilterHint, TextScanOptions, check_manual_review_memo,
+    scan_pii_prefilter_bytes_for_surface,
+};
 use crate::targets::is_test_source_file;
 use crate::text_util::with_file_ext_lower;
 
@@ -717,34 +720,72 @@ fn scan_plain_text_bytes(
             | "js" | "ts" | "tsx" | "jsx" | "go" | "java" | "c" | "cpp" | "h" | "hpp" | "cs"
             | "php" | "rb" | "sh" | "ps1" | "bat" | "sql" | "vue" | "svelte"
     );
-    // Raw-Byte SIMD AhoCorasick Fast-Reject BEFORE full NUL/UTF-8 check or decoding
-    if !opts.include_wide_memo
-        && opts.custom_keywords.is_empty()
-        && !bytes.starts_with(&[0xFF, 0xFE])
-        && !bytes.starts_with(&[0xFE, 0xFF])
-        && !rules.prefilter_matches_bytes(bytes)
-        && !(opts.include_pii
-            && crate::rules::has_pii_prefilter_bytes_for_surface(bytes, allow_tabular_pii))
-        && memchr::memchr(0, bytes).is_none()
-        && (bytes.is_ascii() || std::str::from_utf8(bytes).is_ok())
-    {
-        return;
+    let is_utf16_bom = bytes.starts_with(&[0xFF, 0xFE]) || bytes.starts_with(&[0xFE, 0xFF]);
+    let mut borrowed_utf8: Option<&str> = None;
+    let mut hint: Option<TextPrefilterHint> = None;
+
+    if !is_utf16_bom {
+        if memchr::memchr(0, bytes).is_some() {
+            return;
+        }
+        let first_mat = if rules.has_keywordless_pack_rules() {
+            None
+        } else {
+            Some(rules.find_first_prefilter_match(bytes))
+        };
+        let fast_reject_eligible = !opts.include_wide_memo
+            && opts.custom_keywords.is_empty()
+            && !rules.has_keywordless_pack_rules();
+        let mut precomputed_pii: Option<PiiPrecheckResult> = None;
+        let utf8_res = std::str::from_utf8(bytes);
+        if fast_reject_eligible && matches!(first_mat, Some(None)) {
+            let pii_res = if opts.include_pii {
+                let r = scan_pii_prefilter_bytes_for_surface(bytes, allow_tabular_pii);
+                let hit = r.any_for_surface(allow_tabular_pii);
+                precomputed_pii = Some(r);
+                hit
+            } else {
+                false
+            };
+            if !pii_res && utf8_res.is_ok() {
+                return;
+            }
+        }
+        if let Ok(full_str) = utf8_res {
+            let stripped = full_str.strip_prefix('\u{FEFF}');
+            let no_bom = stripped.is_none();
+            borrowed_utf8 = Some(stripped.unwrap_or(full_str));
+            if no_bom {
+                hint = Some(TextPrefilterHint {
+                    first_secret_match: first_mat,
+                    pii: precomputed_pii,
+                });
+            }
+        }
     }
 
-    let Some(decoded) = text::decode_text_bytes(bytes) else {
-        return;
+    let owned_decoded;
+    let decoded_str: &str = match borrowed_utf8 {
+        Some(s) => s,
+        None => {
+            let Some(dec) = text::decode_text_bytes(bytes) else {
+                return;
+            };
+            owned_decoded = dec;
+            &owned_decoded
+        }
     };
     let redacted_rs = if target.ext == "rs" && !opts.include_test_files {
-        blank_rust_test_ranges(&decoded)
+        blank_rust_test_ranges(decoded_str)
     } else {
         None
     };
-    let scan_body: &str = match redacted_rs {
-        Some(ref z) => z.as_str(),
-        None => &decoded,
+    let (scan_body, effective_hint): (&str, Option<TextPrefilterHint>) = match redacted_rs {
+        Some(ref z) => (z.as_str(), None),
+        None => (decoded_str, hint),
     };
     let sec_label = is_ide_backup_file(target.logical_path).then_some("IDE 미저장 백업");
-    let mut hits = rules.scan_text_with_options(
+    let mut hits = rules.scan_text_with_hint(
         target.logical_path,
         scan_body,
         &TextScanOptions {
@@ -755,6 +796,7 @@ fn scan_plain_text_bytes(
             include_test_files: opts.include_test_files,
             include_pii: opts.include_pii,
         },
+        effective_hint,
     );
     let has_actionable = !results.is_empty() || !hits.is_empty();
     results.append(&mut hits);

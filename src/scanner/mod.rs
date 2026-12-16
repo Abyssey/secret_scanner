@@ -1,3 +1,4 @@
+mod cache;
 mod recheck;
 
 use std::collections::{HashMap, HashSet};
@@ -10,12 +11,13 @@ use zeroize::{Zeroize, Zeroizing};
 
 use crate::extractors::{FileScanOptions, ScanFileOutcome, scan_discovered_file};
 use crate::fast_walk::{FastFileMeta, walk_roots_parallel_with_cleanup};
-use crate::model::{Finding, ScanPreset, ScanRequest, ScanSnapshot, ScanStatus, Severity};
+use crate::model::{Finding, ScanPreset, ScanRequest, ScanSnapshot, ScanStatus};
 use crate::rules::RuleEngine;
 use crate::targets::{clean_display_path, resolve_targets};
-use crate::triage::finding_priority_tier;
 
-use self::recheck::{FileStamp, read_file_stamp};
+pub use self::cache::CachedSnapshot;
+use self::cache::sort_finding_pairs;
+use self::recheck::{FileStamp, stamp_from_meta};
 
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 unsafe extern "C" {
@@ -117,9 +119,9 @@ impl Drop for SaltZeroizeGuard<'_> {
 
 pub struct ScannerEngine {
     rules: Arc<RuleEngine>,
-    state: Arc<RwLock<Arc<ScanSnapshot>>>,
+    state: Arc<RwLock<Arc<CachedSnapshot>>>,
     last_options: Arc<Mutex<Option<LastScanOptions>>>,
-    file_stamps: Arc<Mutex<HashMap<PathBuf, FileStamp>>>,
+    file_stamps: Arc<Mutex<Arc<HashMap<PathBuf, FileStamp>>>>,
     active_run: Arc<AtomicBool>,
     active_cancel: Arc<Mutex<Option<Arc<AtomicBool>>>>,
     worker_handle: Mutex<Option<std::thread::JoinHandle<()>>>,
@@ -167,9 +169,9 @@ impl ScannerEngine {
         rules.zeroize_ephemeral_salt();
         Self {
             rules: Arc::new(rules),
-            state: Arc::new(RwLock::new(Arc::new(ScanSnapshot::idle()))),
+            state: Arc::new(RwLock::new(CachedSnapshot::idle())),
             last_options: Arc::new(Mutex::new(None)),
-            file_stamps: Arc::new(Mutex::new(HashMap::new())),
+            file_stamps: Arc::new(Mutex::new(Arc::new(HashMap::new()))),
             active_run: Arc::new(AtomicBool::new(false)),
             active_cancel: Arc::new(Mutex::new(None)),
             worker_handle: Mutex::new(None),
@@ -181,8 +183,12 @@ impl ScannerEngine {
         self.rules.is_ephemeral_salt_zeroed()
     }
 
-    pub fn snapshot_arc(&self) -> Arc<ScanSnapshot> {
+    pub fn snapshot_cached(&self) -> Arc<CachedSnapshot> {
         Arc::clone(&self.state.read().expect("state lock"))
+    }
+
+    pub fn snapshot_arc(&self) -> Arc<ScanSnapshot> {
+        Arc::clone(self.state.read().expect("state lock").snapshot())
     }
 
     pub fn snapshot(&self) -> ScanSnapshot {
@@ -199,14 +205,12 @@ impl ScannerEngine {
 
     pub fn clear_secrets(&self) {
         let swapped = if let Ok(mut guard) = self.state.write() {
-            let prev_snap = std::mem::replace(&mut *guard, Arc::new(ScanSnapshot::idle()));
+            let prev_snap = std::mem::replace(&mut *guard, CachedSnapshot::idle());
             let prev_opts = self.last_options.lock().ok().and_then(|mut og| og.take());
             let prev_stamps = if let Ok(mut sg) = self.file_stamps.lock() {
-                let old = std::mem::take(&mut *sg);
-                sg.shrink_to_fit();
-                old
+                std::mem::replace(&mut *sg, Arc::new(HashMap::new()))
             } else {
-                HashMap::new()
+                Arc::new(HashMap::new())
             };
             Some((prev_snap, prev_opts, prev_stamps))
         } else {
@@ -228,11 +232,7 @@ impl ScannerEngine {
     }
 
     pub fn lookup_finding_path(&self, finding_id: &str) -> Option<PathBuf> {
-        let snap = self.snapshot_arc();
-        snap.findings
-            .iter()
-            .find(|f| f.id == finding_id)
-            .map(|f| PathBuf::from(&f.path))
+        self.snapshot_cached().lookup_path(finding_id)
     }
 
     pub fn start_scan(&self, req: ScanRequest) -> Result<(), String> {
@@ -388,14 +388,14 @@ impl ScannerEngine {
                 }
                 .to_string(),
             );
-            let old_snap = std::mem::replace(&mut *guard, Arc::new(next));
+            let old_snap = std::mem::replace(&mut *guard, CachedSnapshot::new(next));
             let old_opts = self.last_options.lock().ok().and_then(|mut og| og.take());
             let old_stamps = self
                 .file_stamps
                 .lock()
                 .ok()
-                .map(|mut sg| std::mem::take(&mut *sg))
-                .unwrap_or_default();
+                .map(|mut sg| std::mem::replace(&mut *sg, Arc::new(HashMap::new())))
+                .unwrap_or_else(|| Arc::new(HashMap::new()));
             (old_snap, old_opts, old_stamps)
         };
         drop(prev);
@@ -411,7 +411,7 @@ impl ScannerEngine {
             let mut guard = self.state.write().expect("state lock");
             let old_snap = std::mem::replace(
                 &mut *guard,
-                Arc::new(ScanSnapshot {
+                CachedSnapshot::new(ScanSnapshot {
                     status: ScanStatus::Running,
                     scanned_files: 0,
                     skipped_files: 0,
@@ -433,8 +433,8 @@ impl ScannerEngine {
                 .file_stamps
                 .lock()
                 .ok()
-                .map(|mut sg| std::mem::take(&mut *sg))
-                .unwrap_or_default();
+                .map(|mut sg| std::mem::replace(&mut *sg, Arc::new(HashMap::new())))
+                .unwrap_or_else(|| Arc::new(HashMap::new()));
             (old_snap, old_opts, old_stamps)
         };
         drop(prev);
@@ -443,14 +443,14 @@ impl ScannerEngine {
 
     fn clear_state_before_blocking_scan(&self) {
         let prev = if let Ok(mut guard) = self.state.write() {
-            let old_snap = std::mem::replace(&mut *guard, Arc::new(ScanSnapshot::idle()));
+            let old_snap = std::mem::replace(&mut *guard, CachedSnapshot::idle());
             let old_opts = self.last_options.lock().ok().and_then(|mut og| og.take());
             let old_stamps = self
                 .file_stamps
                 .lock()
                 .ok()
-                .map(|mut sg| std::mem::take(&mut *sg))
-                .unwrap_or_default();
+                .map(|mut sg| std::mem::replace(&mut *sg, Arc::new(HashMap::new())))
+                .unwrap_or_else(|| Arc::new(HashMap::new()));
             Some((old_snap, old_opts, old_stamps))
         } else {
             None
@@ -461,18 +461,20 @@ impl ScannerEngine {
 }
 
 fn commit_scan_state(
-    state: &RwLock<Arc<ScanSnapshot>>,
-    file_stamps: &Mutex<HashMap<PathBuf, FileStamp>>,
+    state: &RwLock<Arc<CachedSnapshot>>,
+    file_stamps: &Mutex<Arc<HashMap<PathBuf, FileStamp>>>,
     snapshot: ScanSnapshot,
     stamps: HashMap<PathBuf, FileStamp>,
 ) {
+    let next_cached = CachedSnapshot::new(snapshot);
+    let next_stamps = Arc::new(stamps);
     let prev = if let Ok(mut guard) = state.write() {
-        let old_snap = std::mem::replace(&mut *guard, Arc::new(snapshot));
+        let old_snap = std::mem::replace(&mut *guard, next_cached);
         let old_stamps = file_stamps
             .lock()
             .ok()
-            .map(|mut sg| std::mem::replace(&mut *sg, stamps))
-            .unwrap_or_default();
+            .map(|mut sg| std::mem::replace(&mut *sg, next_stamps))
+            .unwrap_or_else(|| Arc::new(HashMap::new()));
         Some((old_snap, old_stamps))
     } else {
         None
@@ -482,15 +484,17 @@ fn commit_scan_state(
 }
 
 fn commit_scan_state_with_opts(
-    state: &RwLock<Arc<ScanSnapshot>>,
+    state: &RwLock<Arc<CachedSnapshot>>,
     last_options: &Mutex<Option<LastScanOptions>>,
-    file_stamps: &Mutex<HashMap<PathBuf, FileStamp>>,
+    file_stamps: &Mutex<Arc<HashMap<PathBuf, FileStamp>>>,
     snapshot: ScanSnapshot,
     scan_opts: LastScanOptions,
     stamps: HashMap<PathBuf, FileStamp>,
 ) {
+    let next_cached = CachedSnapshot::new(snapshot);
+    let next_stamps = Arc::new(stamps);
     let prev = if let Ok(mut guard) = state.write() {
-        let old_snap = std::mem::replace(&mut *guard, Arc::new(snapshot));
+        let old_snap = std::mem::replace(&mut *guard, next_cached);
         let old_opts = last_options
             .lock()
             .ok()
@@ -498,8 +502,8 @@ fn commit_scan_state_with_opts(
         let old_stamps = file_stamps
             .lock()
             .ok()
-            .map(|mut sg| std::mem::replace(&mut *sg, stamps))
-            .unwrap_or_default();
+            .map(|mut sg| std::mem::replace(&mut *sg, next_stamps))
+            .unwrap_or_else(|| Arc::new(HashMap::new()));
         Some((old_snap, old_opts, old_stamps))
     } else {
         None
@@ -548,12 +552,12 @@ struct ScanExecCtx<'a> {
     include_wide_memo: bool,
     rules: &'a RuleEngine,
     cancel_flag: &'a AtomicBool,
-    live_state: Option<&'a Arc<RwLock<Arc<ScanSnapshot>>>>,
+    live_state: Option<&'a Arc<RwLock<Arc<CachedSnapshot>>>>,
     seq_guard: Option<(&'a Arc<AtomicU64>, u64)>,
 }
 
 struct ProgressPublishCtx<'a> {
-    live_state: Option<&'a Arc<RwLock<Arc<ScanSnapshot>>>>,
+    live_state: Option<&'a Arc<RwLock<Arc<CachedSnapshot>>>>,
     seq_guard: Option<(&'a Arc<AtomicU64>, u64)>,
     target_roots: &'a [String],
     started: Instant,
@@ -561,6 +565,11 @@ struct ProgressPublishCtx<'a> {
     skipped_files: AtomicUsize,
     current_path_holder: Mutex<String>,
     publish_gate: Mutex<Instant>,
+}
+
+struct ScanAccumulator {
+    pairs: Vec<(Finding, Option<u64>)>,
+    stamps: HashMap<PathBuf, FileStamp>,
 }
 
 fn execute_scan(ctx: &ScanExecCtx<'_>) -> (ScanSnapshot, HashMap<PathBuf, FileStamp>) {
@@ -577,7 +586,10 @@ fn execute_scan(ctx: &ScanExecCtx<'_>) -> (ScanSnapshot, HashMap<PathBuf, FileSt
     };
     let next_id = AtomicUsize::new(1);
     let findings_capped = AtomicBool::new(false);
-    let findings_acc: Mutex<Vec<(Finding, Option<u64>)>> = Mutex::new(Vec::new());
+    let acc = Mutex::new(ScanAccumulator {
+        pairs: Vec::new(),
+        stamps: HashMap::new(),
+    });
 
     if !ctx.roots.is_empty() && !ctx.cancel_flag.load(Ordering::Relaxed) {
         let scan_rules = ctx.rules.fresh_scan_instance();
@@ -596,7 +608,7 @@ fn execute_scan(ctx: &ScanExecCtx<'_>) -> (ScanSnapshot, HashMap<PathBuf, FileSt
             progress: &progress,
             next_id: &next_id,
             findings_capped: &findings_capped,
-            findings_acc: &findings_acc,
+            acc: &acc,
         };
 
         walk_roots_parallel_with_cleanup(
@@ -610,7 +622,7 @@ fn execute_scan(ctx: &ScanExecCtx<'_>) -> (ScanSnapshot, HashMap<PathBuf, FileSt
     }
 
     release_worker_tls();
-    finalize_scan_snapshot(findings_acc, ctx.cancel_flag, &progress, ctx.target_roots)
+    finalize_scan_snapshot(acc, ctx.cancel_flag, &progress, ctx.target_roots)
 }
 
 struct WalkWorkerState<'a> {
@@ -619,7 +631,7 @@ struct WalkWorkerState<'a> {
     progress: &'a ProgressPublishCtx<'a>,
     next_id: &'a AtomicUsize,
     findings_capped: &'a AtomicBool,
-    findings_acc: &'a Mutex<Vec<(Finding, Option<u64>)>>,
+    acc: &'a Mutex<ScanAccumulator>,
 }
 
 fn handle_discovered_file(
@@ -660,6 +672,7 @@ fn handle_discovered_file(
     }
 
     let path_str = clean_display_path(path);
+    let stamp = stamp_from_meta(path, meta);
     let file_name = path
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -680,39 +693,35 @@ fn handle_discovered_file(
         })
         .collect();
 
-    if let Ok(mut acc) = worker.findings_acc.lock() {
-        if acc.len() < MAX_TOTAL_FINDINGS {
-            let rem = MAX_TOTAL_FINDINGS - acc.len();
-            acc.extend(new_findings.into_iter().take(rem));
+    if let Ok(mut acc) = worker.acc.lock() {
+        if acc.pairs.len() < MAX_TOTAL_FINDINGS {
+            let rem = MAX_TOTAL_FINDINGS - acc.pairs.len();
+            acc.pairs.extend(new_findings.into_iter().take(rem));
+            if let Some(st) = stamp {
+                acc.stamps.entry(PathBuf::from(&path_str)).or_insert(st);
+            }
         }
-        if acc.len() >= MAX_TOTAL_FINDINGS {
+        if acc.pairs.len() >= MAX_TOTAL_FINDINGS {
             worker.findings_capped.store(true, Ordering::Relaxed);
         }
     }
 }
 
 fn finalize_scan_snapshot(
-    findings_acc: Mutex<Vec<(Finding, Option<u64>)>>,
+    acc_mutex: Mutex<ScanAccumulator>,
     cancel_flag: &AtomicBool,
     progress: &ProgressPublishCtx<'_>,
     target_roots: &[String],
 ) -> (ScanSnapshot, HashMap<PathBuf, FileStamp>) {
-    let mut pairs = findings_acc.into_inner().unwrap_or_default();
-    sort_finding_pairs(&mut pairs);
-    assign_reuse_groups(&mut pairs);
-    let mut final_findings: Vec<Finding> = pairs.into_iter().map(|(f, _)| f).collect();
+    let mut acc = acc_mutex.into_inner().unwrap_or(ScanAccumulator {
+        pairs: Vec::new(),
+        stamps: HashMap::new(),
+    });
+    sort_finding_pairs(&mut acc.pairs);
+    assign_reuse_groups(&mut acc.pairs);
+    let mut final_findings: Vec<Finding> = acc.pairs.into_iter().map(|(f, _)| f).collect();
     final_findings.shrink_to_fit();
-
-    let mut stamps: HashMap<PathBuf, FileStamp> = HashMap::new();
-    for f in &final_findings {
-        let pb = PathBuf::from(&f.path);
-        if !stamps.contains_key(&pb)
-            && let Some(st) = read_file_stamp(&pb)
-        {
-            stamps.insert(pb, st);
-        }
-    }
-    stamps.shrink_to_fit();
+    acc.stamps.shrink_to_fit();
     trim_process_heap();
 
     let status = if cancel_flag.load(Ordering::Relaxed) {
@@ -734,7 +743,7 @@ fn finalize_scan_snapshot(
             read_only_mode: true,
             offline_only: true,
         },
-        stamps,
+        acc.stamps,
     )
 }
 
@@ -771,18 +780,17 @@ fn maybe_publish_progress(progress: &ProgressPublishCtx<'_>) {
     let Ok(mut guard) = state.write() else {
         return;
     };
-    // Publish lightweight progress metadata only while running (zero findings cloning/sorting
-    // or multi-MB JSON serialization every 150ms; full sorted findings publish on completion).
-    *guard = Arc::new(ScanSnapshot {
+    let fallback_path = if cur_path.is_empty() {
+        guard.snapshot().current_path.clone()
+    } else {
+        cur_path
+    };
+    *guard = CachedSnapshot::new(ScanSnapshot {
         status: ScanStatus::Running,
         scanned_files: progress.scanned_files.load(Ordering::Relaxed),
         skipped_files: progress.skipped_files.load(Ordering::Relaxed),
         elapsed_ms: progress.started.elapsed().as_millis() as u64,
-        current_path: if cur_path.is_empty() {
-            guard.current_path.clone()
-        } else {
-            cur_path
-        },
+        current_path: fallback_path,
         target_roots: progress.target_roots.to_vec(),
         findings: Vec::new(),
         error_message: None,
@@ -792,23 +800,34 @@ fn maybe_publish_progress(progress: &ProgressPublishCtx<'_>) {
 }
 
 fn assign_reuse_groups(pairs: &mut [(Finding, Option<u64>)]) {
-    let mut fp_paths: HashMap<u64, HashSet<String>> = HashMap::new();
-    for (f, fp_opt) in pairs.iter() {
-        if let Some(fp) = fp_opt {
-            fp_paths.entry(*fp).or_default().insert(f.path.clone());
+    let mut distinct_counts: HashMap<u64, usize> = HashMap::new();
+    {
+        let mut fp_paths: HashMap<u64, HashSet<&str>> = HashMap::new();
+        for (f, fp_opt) in pairs.iter() {
+            if let Some(fp) = fp_opt {
+                fp_paths.entry(*fp).or_default().insert(f.path.as_str());
+            }
+        }
+        for (fp, paths) in fp_paths {
+            if paths.len() >= 2 {
+                distinct_counts.insert(fp, paths.len());
+            }
         }
     }
 
-    let mut labels: HashMap<u64, String> = HashMap::new();
+    if distinct_counts.is_empty() {
+        return;
+    }
+
+    let mut labels: HashMap<u64, String> = HashMap::with_capacity(distinct_counts.len());
     let mut next_group = 1usize;
     for (f, fp_opt) in pairs.iter_mut() {
         let Some(fp) = fp_opt else {
             continue;
         };
-        let distinct_files = fp_paths.get(fp).map_or(0, HashSet::len);
-        if distinct_files < 2 {
+        let Some(&distinct_files) = distinct_counts.get(fp) else {
             continue;
-        }
+        };
         let label = labels.entry(*fp).or_insert_with(|| {
             let id = format!("dup-{next_group}");
             next_group += 1;
@@ -817,29 +836,4 @@ fn assign_reuse_groups(pairs: &mut [(Finding, Option<u64>)]) {
         f.reuse_group = Some(label.clone());
         f.reuse_file_count = distinct_files;
     }
-}
-
-fn sort_finding_pairs(pairs: &mut [(Finding, Option<u64>)]) {
-    pairs.sort_by_cached_key(|(f, _)| {
-        let is_info = f.severity == Severity::Info;
-        let tier = if is_info {
-            0u8
-        } else {
-            finding_priority_tier(
-                Path::new(&f.path),
-                f.category,
-                &f.rule_id,
-                f.paired_id.is_some(),
-            )
-        };
-        let sev = if is_info { 0u8 } else { f.severity.rank() };
-        (
-            is_info,
-            std::cmp::Reverse(sev),
-            std::cmp::Reverse(tier),
-            std::cmp::Reverse(f.modified_epoch),
-            f.path.clone(),
-            f.id.clone(),
-        )
-    });
 }

@@ -1,6 +1,6 @@
 [package]
 name = "secret-scanner"
-version = "2.7.2"
+version = "2.7.3"
 edition = "2024"
 description = "Offline, strictly read-only local credential, PII, password memo, and encrypted-file scanner"
 license = "MIT"
@@ -27,7 +27,7 @@ toml = { version = "0.8", default-features = false, features = ["parse"] }
 flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
 
 [profile.release]
-opt-level = "s"
+opt-level = 3
 lto = "fat"
 codegen-units = 1
 strip = "symbols"

@@ -1,6 +1,6 @@
 # 보안 아키텍처 및 감사 가이드 (Security Audit Guide)
 
-`Secret Scanner` (`secret-scanner v2.7.2`)은 긴급 보안 공지 대응 시 **점검 도구 자체를 통한 2차 유출(역해킹)·오삭제·사내 EDR 오탐을 구조적으로 차단**하도록 설계된 100% 오프라인·읽기 전용 로컬 파일 보안 점검 도구입니다. (`src/{scanner,rules,extractors,targets,web,reveal,ast_filter,structured_config}` 계층 71개 Rust 모듈 + `tests/architecture_boundaries.rs` 경계 테스트 적용)
+`Secret Scanner` (`secret-scanner v2.7.3`)은 긴급 보안 공지 대응 시 **점검 도구 자체를 통한 2차 유출(역해킹)·오삭제·사내 EDR 오탐을 구조적으로 차단**하도록 설계된 100% 오프라인·읽기 전용 로컬 파일 보안 점검 도구입니다. (`src/{scanner,rules,extractors,targets,web,reveal,ast_filter,structured_config}` 계층 75개 Rust 모듈 + `tests/architecture_boundaries.rs` 경계 테스트 적용)
 
 ## 1. 5대 보안 불변 원칙 (Automated Audit Enforced)
 
@@ -27,7 +27,7 @@
    - 모든 요청의 `Host` 헤더 검증(DNS Rebinding 차단), 모든 `/api/*` 요청의 `X-Secret-Scanner-Client` 커스텀 헤더 검증, POST 요청의 `Origin` / `Sec-Fetch-Site` 검증(CSRF 차단).
    - `Content-Security-Policy: default-src 'none'; ...`, `Cross-Origin-Opener-Policy: same-origin`, `Cross-Origin-Resource-Policy: same-origin`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`.
    - `/api/reveal`과 `/api/open`은 현재 스캔 세션에 존재하는 불투명 `finding_id` 화이트리스트로만 동작하며 임의 경로 실행을 거부합니다. `/api/shutdown`은 실행 중인 워커 스레드를 `shutdown_and_join()`으로 회수한 뒤 메모리를 초기화하고 종료합니다.
-   - Linux `mallopt` 어리나 상한(`M_ARENA_MAX=4`, `M_TRIM_THRESHOLD`/`M_MMAP_THRESHOLD=128 KiB`), 스캔 전후 이전 `Arc<ScanSnapshot>`·`file_stamps` 사전 드롭 후 `trim_process_heap()`, `Arc` 공유 룰 팩, 빈 대상 경로 조기 정리, OS 네이티브 `poll`/`select` 소켓 대기, 프론트엔드 `AbortController`(`init`/`poll`/`recheck`) 중단 처리를 통해 장시간 대기나 20회 반복 점검 뒤에도 불필요한 힙·스레드·리스너 점유를 남기지 않습니다.
+   - Linux `mallopt` 어리나 상한(`M_ARENA_MAX=4`, `M_TRIM_THRESHOLD`/`M_MMAP_THRESHOLD=128 KiB`), HTTP 고정 워커 풀(16 워커 · Keep-Alive 재사용 · `writev` 단일 스택 헤더 출력 · 스레드당 버퍼 zeroize), `CachedSnapshot` (`OnceLock` JSON/gzip 및 O(1)/O(log N) ID 인덱스), 스캔 전후 이전 `Arc<CachedSnapshot>`·`file_stamps` 사전 드롭 후 `trim_process_heap()`, `Arc` 공유 룰 팩, 빈 대상 경로 조기 정리, OS 네이티브 `poll`/`select` 소켓 대기, 프론트엔드 `AbortController`(`init`/`poll`/`recheck`) 중단 처리를 통해 장시간 대기나 20회 반복 점검 뒤에도 불필요한 힙·스레드·리스너 점유를 남기지 않습니다.
 
 5. **사내 백신 / EDR 오탐(인포스틸러 오인) 방지**
    - 브라우저 저장 비밀번호 DB나 Windows DPAPI(`CryptUnprotectData`) / macOS 키체인 복호화를 전혀 수행하지 않고, 순수 사용자 로컬 파일만 읽기 전용으로 스캔합니다.

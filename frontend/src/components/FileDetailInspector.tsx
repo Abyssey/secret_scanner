@@ -191,6 +191,13 @@ export function FileDetailInspector({
           ? "암호화 파일 조치 안내"
           : "권장 조치 안내";
   const severityLabel = group.removed ? "정리됨" : SEVERITY_LABELS[group.maxSeverity];
+  const severityTokenColor: "red" | "orange" | "yellow" | "green" = group.removed
+    ? "green"
+    : group.maxSeverity === "critical"
+      ? "red"
+      : group.maxSeverity === "high"
+        ? "orange"
+        : "yellow";
 
   const handleCopy = () => {
     onCopyPath(group.path);
@@ -224,34 +231,12 @@ export function FileDetailInspector({
             data-inspector-role="sticky-header"
           >
             <VStack
-              gap={2}
-              paddingInline={6}
+              gap={1.5}
+              paddingInline={8}
               paddingBlockStart={4}
               width="100%"
               data-inspector-role="header-inner"
             >
-              <HStack
-                gap={2}
-                vAlign="center"
-                wrap="nowrap"
-                width="100%"
-                data-inspector-role="header-eyebrow"
-              >
-                <StackItem size="static">
-                  <HStack gap={1.5} vAlign="center">
-                    <StatusDot variant={statusDotVariant(group)} label={severityLabel} />
-                    <Text type="supporting" weight="semibold" color="primary">
-                      {severityLabel}
-                    </Text>
-                  </HStack>
-                </StackItem>
-                <StackItem size="fill">
-                  <Text type="supporting" color="secondary" hasTabularNumbers maxLines={1}>
-                    {eyebrowMeta.join(" · ")}
-                  </Text>
-                </StackItem>
-              </HStack>
-
               <HStack
                 hAlign="between"
                 vAlign="center"
@@ -262,13 +247,16 @@ export function FileDetailInspector({
               >
                 <StackItem size="fill">
                   <HStack gap={2} vAlign="center" wrap="nowrap" width="100%">
-                    <StackItem size="static" data-inspector-role="header-compact-dot">
+                    <StackItem size="static">
                       <StatusDot variant={statusDotVariant(group)} label={severityLabel} />
                     </StackItem>
-                    <StackItem size="fill" data-inspector-role="header-title-wrap">
+                    <StackItem size="static" data-inspector-role="header-title-wrap">
                       <Heading level={2} data-inspector-role="header-title">
                         {displayTitle}
                       </Heading>
+                    </StackItem>
+                    <StackItem size="static">
+                      <Token size="sm" color={severityTokenColor} label={severityLabel} />
                     </StackItem>
                   </HStack>
                 </StackItem>
@@ -284,7 +272,7 @@ export function FileDetailInspector({
                     </Text>
                     <Button
                       variant="primary"
-                      size="md"
+                      size="sm"
                       icon={<Icon icon={ArrowTopRightOnSquareIcon} />}
                       label="파일 열기"
                       isDisabled={group.removed}
@@ -292,7 +280,7 @@ export function FileDetailInspector({
                     />
                     <Button
                       variant="secondary"
-                      size="md"
+                      size="sm"
                       icon={<Icon icon={FolderOpenIcon} />}
                       label="폴더 열기"
                       isDisabled={group.removed}
@@ -302,51 +290,57 @@ export function FileDetailInspector({
                 </StackItem>
               </HStack>
 
-              <HStack
-                gap={1.5}
-                vAlign="center"
-                width="100%"
-                data-inspector-role="header-path"
-              >
-                <StackItem size="fill">
-                  <Text type="code" color="secondary" maxLines={1} hasTruncateTooltip>
-                    {group.path}
-                  </Text>
-                </StackItem>
-                <StackItem
-                  size="static"
-                  data-motion-role="copy-confirm"
-                  data-copied={copied ? "true" : "false"}
+              <VStack gap={1} width="100%" data-inspector-role="header-subrow">
+                <HStack
+                  gap={1.5}
+                  vAlign="center"
+                  wrap="nowrap"
+                  width="100%"
+                  data-inspector-role="path-row"
                 >
-                  <IconButton
-                    variant="ghost"
-                    size="sm"
-                    icon={
-                      <Icon
-                        key={copied ? "check" : "copy"}
-                        icon={copied ? CheckIcon : ClipboardDocumentIcon}
-                      />
-                    }
-                    label={copied ? "경로 복사됨" : "경로 복사"}
-                    tooltip={copied ? "복사됨" : "경로 복사"}
-                    onClick={handleCopy}
-                  />
-                </StackItem>
-              </HStack>
+                  <StackItem size="static" data-inspector-role="path-text">
+                    <Text type="code" color="secondary" maxLines={1} hasTruncateTooltip>
+                      {group.path}
+                    </Text>
+                  </StackItem>
+                  <StackItem
+                    size="static"
+                    data-motion-role="copy-confirm"
+                    data-copied={copied ? "true" : "false"}
+                  >
+                    <IconButton
+                      variant="ghost"
+                      size="sm"
+                      icon={
+                        <Icon
+                          key={copied ? "check" : "copy"}
+                          icon={copied ? CheckIcon : ClipboardDocumentIcon}
+                        />
+                      }
+                      label={copied ? "경로 복사됨" : "경로 복사"}
+                      tooltip={copied ? "복사됨" : "경로 복사"}
+                      onClick={handleCopy}
+                    />
+                  </StackItem>
+                </HStack>
+                <Text type="supporting" color="secondary" hasTabularNumbers maxLines={1}>
+                  {eyebrowMeta.join(" · ")}
+                </Text>
+              </VStack>
             </VStack>
           </VStack>
 
           <VStack
             ref={bodyRef}
-            gap={4}
-            paddingInline={6}
-            paddingBlockEnd={6}
+            gap={5}
+            paddingInline={8}
+            paddingBlockEnd={8}
             width="100%"
             data-inspector-role="body"
           >
             <VStack
               key={group.path}
-              gap={4}
+              gap={5}
               width="100%"
               data-inspector-role="evidence-enter"
             >
@@ -363,59 +357,68 @@ export function FileDetailInspector({
                 </Text>
               </HStack>
 
-              {group.items.map((item) => {
-                const lineNo = parseLineNumber(item.location);
-                const showSnippet =
-                  Boolean(item.masked_match) && item.masked_match !== group.fileName;
-                const snippetParts = showSnippet
-                  ? splitMaskedSecretSnippet(item.masked_match)
-                  : null;
-                const isPiiItem = item.category === "personal_info";
-                const highlightColor: "red" | "orange" | "yellow" | "purple" = isPiiItem
-                  ? "purple"
-                  : item.severity === "critical"
-                    ? "red"
-                    : item.severity === "high"
-                      ? "orange"
-                      : "yellow";
+              <VStack gap={3} width="100%">
+                {group.items.map((item) => {
+                  const lineNo = parseLineNumber(item.location);
+                  const showSnippet =
+                    Boolean(item.masked_match) && item.masked_match !== group.fileName;
+                  const snippetParts = showSnippet
+                    ? splitMaskedSecretSnippet(item.masked_match)
+                    : null;
+                  const isPiiItem = item.category === "personal_info";
+                  const highlightColor: "red" | "orange" | "yellow" | "purple" = isPiiItem
+                    ? "purple"
+                    : item.severity === "critical"
+                      ? "red"
+                      : item.severity === "high"
+                        ? "orange"
+                        : "yellow";
 
-                return (
-                  <VStack key={item.id} gap={1.5}>
-                    <HStack hAlign="between" vAlign="center" gap={2} wrap="wrap">
-                      <StackItem size="fill">
-                        <HStack gap={2} vAlign="center" wrap="wrap">
-                          <Text type="label" weight="semibold">
-                            {item.rule_name}
+                  return (
+                    <Card key={item.id} padding={0} data-inspector-role="evidence-card">
+                      <HStack
+                        hAlign="between"
+                        vAlign="center"
+                        gap={2}
+                        wrap="wrap"
+                        paddingBlock={2}
+                        paddingInline={4}
+                        data-inspector-role="evidence-head"
+                      >
+                        <StackItem size="fill">
+                          <HStack gap={2} vAlign="center" wrap="wrap">
+                            <Text type="label" weight="semibold">
+                              {item.rule_name}
+                            </Text>
+                            {isPiiItem ? (
+                              <Token size="sm" color="purple" label="개인정보" />
+                            ) : null}
+                            {item.paired_id ? (
+                              <Token size="sm" color="red" label={`ID: ${item.paired_id}`} />
+                            ) : null}
+                            {item.severity !== group.maxSeverity ? (
+                              <Badge variant="neutral" label={SEVERITY_LABELS[item.severity]} />
+                            ) : null}
+                          </HStack>
+                        </StackItem>
+                        <StackItem size="static">
+                          <Text type="supporting" color="secondary" hasTabularNumbers>
+                            {item.location}
                           </Text>
-                          {isPiiItem ? (
-                            <Token size="sm" color="purple" label="개인정보" />
-                          ) : null}
-                          {item.paired_id ? (
-                            <Token size="sm" color="red" label={`ID: ${item.paired_id}`} />
-                          ) : null}
-                          {item.severity !== group.maxSeverity ? (
-                            <Badge variant="neutral" label={SEVERITY_LABELS[item.severity]} />
-                          ) : null}
-                        </HStack>
-                      </StackItem>
-                      <StackItem size="static">
-                        <Text type="supporting" color="secondary" hasTabularNumbers>
-                          {item.location}
-                        </Text>
-                      </StackItem>
-                    </HStack>
+                        </StackItem>
+                      </HStack>
 
-                    {showSnippet && snippetParts ? (
-                      <Card variant="muted" padding={0}>
+                      {showSnippet && snippetParts ? (
                         <HStack
                           gap={3}
                           vAlign="center"
-                          paddingBlock={2}
-                          paddingInline={3}
+                          paddingBlock={3}
+                          paddingInline={4}
                           width="100%"
+                          data-inspector-role="evidence-code"
                         >
                           {lineNo !== null ? (
-                            <StackItem size="static">
+                            <StackItem size="static" data-inspector-role="evidence-gutter">
                               <Text type="code" color="secondary" hasTabularNumbers>
                                 {String(lineNo)}
                               </Text>
@@ -441,23 +444,25 @@ export function FileDetailInspector({
                             </HStack>
                           </StackItem>
                         </HStack>
-                      </Card>
-                    ) : showSnippet ? (
-                      <CodeBlock
-                        code={item.masked_match}
-                        language="plaintext"
-                        hasLineNumbers={lineNo !== null}
-                        startLineNumber={lineNo ?? 1}
-                        highlightLines={undefined}
-                        hasCopyButton={false}
-                        isWrapped
-                        width="100%"
-                        size="sm"
-                      />
-                    ) : null}
-                  </VStack>
-                );
-              })}
+                      ) : showSnippet ? (
+                        <VStack data-inspector-role="evidence-code">
+                          <CodeBlock
+                            code={item.masked_match}
+                            language="plaintext"
+                            hasLineNumbers={lineNo !== null}
+                            startLineNumber={lineNo ?? 1}
+                            highlightLines={undefined}
+                            hasCopyButton={false}
+                            isWrapped
+                            width="100%"
+                            size="sm"
+                          />
+                        </VStack>
+                      ) : null}
+                    </Card>
+                  );
+                })}
+              </VStack>
             </VStack>
           </VStack>
         </LayoutContent>

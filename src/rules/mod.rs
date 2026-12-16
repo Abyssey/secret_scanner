@@ -50,6 +50,7 @@ use self::validators::{
 use self::vendor::{CompiledVendorRule, compile_vendor_rules};
 
 pub use self::filename::check_manual_review_memo;
+pub(crate) use self::pii_prefilter::{PiiPrecheckResult, scan_pii_prefilter_bytes_for_surface};
 pub use self::pii_prefilter::{
     has_digit_pii_candidate_bytes, has_pii_prefilter_bytes, has_pii_prefilter_bytes_for_surface,
 };
@@ -181,6 +182,12 @@ pub struct RuleEngine {
     pub(crate) cli_curl_user: Regex,
     pub(crate) cli_pass_flag: Regex,
     pub(crate) pii: pii_prefilter::PiiMatchers,
+}
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct TextPrefilterHint {
+    pub(crate) first_secret_match: Option<Option<aho_corasick::Match>>,
+    pub(crate) pii: Option<PiiPrecheckResult>,
 }
 
 struct ScanDriver<'a, 't> {
@@ -315,6 +322,10 @@ impl RuleEngine {
         self.pack.has_keywordless_rules() || self.prefilter.is_match(bytes)
     }
 
+    pub(crate) fn find_first_prefilter_match(&self, bytes: &[u8]) -> Option<aho_corasick::Match> {
+        self.prefilter.find(bytes)
+    }
+
     pub fn rotate_ephemeral_salt(&self) {
         if let Ok(mut guard) = self.ephemeral_salt.write() {
             let _ = getrandom::fill(&mut **guard);
@@ -383,12 +394,31 @@ impl RuleEngine {
         text: &str,
         opts: &TextScanOptions<'_>,
     ) -> Vec<RawFinding> {
+        self.scan_text_with_hint(path, text, opts, None)
+    }
+
+    pub(crate) fn scan_text_with_hint(
+        &self,
+        path: &Path,
+        text: &str,
+        opts: &TextScanOptions<'_>,
+        hint: Option<TextPrefilterHint>,
+    ) -> Vec<RawFinding> {
         let prep = prepare_text_context(path, text, opts);
         let mut findings = Vec::new();
         let mut state = TextScanState::new();
         let check_tabular_pii = is_tabular_pii_surface(&prep, opts.section_label);
-        let has_pii_cand = opts.include_pii
-            && has_pii_prefilter_bytes_for_surface(text.as_bytes(), check_tabular_pii);
+        let pii_pre = if opts.include_pii {
+            hint.as_ref()
+                .and_then(|h| h.pii)
+                .filter(|p| !check_tabular_pii || p.tabular_known)
+                .unwrap_or_else(|| {
+                    scan_pii_prefilter_bytes_for_surface(text.as_bytes(), check_tabular_pii)
+                })
+        } else {
+            PiiPrecheckResult::default()
+        };
+        let has_pii_cand = opts.include_pii && pii_pre.any_for_surface(check_tabular_pii);
 
         let drv = ScanDriver {
             path,
@@ -397,7 +427,10 @@ impl RuleEngine {
             prep: &prep,
         };
         let text_has_prefilter = if !self.pack.has_keywordless_rules() {
-            let first_mat = self.prefilter.find(text.as_bytes());
+            let first_mat = hint
+                .as_ref()
+                .and_then(|h| h.first_secret_match)
+                .unwrap_or_else(|| self.prefilter.find(text.as_bytes()));
             if first_mat.is_none()
                 && !prep.is_compact_memo_surface
                 && !prep.is_ai_cli
@@ -465,18 +498,39 @@ impl RuleEngine {
             &mut findings,
         );
         if opts.include_pii && findings.len() < 64 {
-            pii::scan_text_pii(&self.pii, text, opts, &prep, &mut findings);
-            if findings.len() < 64 {
-                pii_tabular::scan_pii_tables_and_profiles(
-                    text,
-                    opts,
-                    &prep,
-                    &mut state,
-                    &mut findings,
-                );
-            }
+            self.run_pii_passes(&drv, &mut state, check_tabular_pii, pii_pre, &mut findings);
         }
         findings
+    }
+
+    fn run_pii_passes<'t>(
+        &self,
+        drv: &ScanDriver<'_, 't>,
+        state: &mut TextScanState<'t>,
+        check_tabular_pii: bool,
+        pii_pre: PiiPrecheckResult,
+        findings: &mut Vec<RawFinding>,
+    ) {
+        if pii_pre.digit_bits != 0 || pii_pre.has_track_a {
+            pii::scan_text_pii_with_bits(
+                &self.pii,
+                drv.full_text,
+                drv.opts,
+                drv.prep,
+                Some(pii_pre.digit_bits),
+                findings,
+            );
+        }
+        if findings.len() < 64 && check_tabular_pii && pii_pre.has_tabular_pair {
+            pii_tabular::scan_pii_tables_and_profiles(
+                drv.full_text,
+                drv.opts,
+                drv.prep,
+                state,
+                Some(pii_pre.has_tabular_pair),
+                findings,
+            );
+        }
     }
 
     fn scan_prefiltered_lines<'t>(

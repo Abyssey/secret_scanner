@@ -21,7 +21,13 @@ import {
   formatTargetRootsSummary,
   isResolvedFinding,
 } from "./format";
-import type { AppInfo, ResultsTab, ScanPreset, ScanSnapshot } from "./types";
+import type {
+  AppInfo,
+  ResultsTab,
+  ScanPreset,
+  ScanSnapshot,
+  SeverityFilter,
+} from "./types";
 
 const IDLE_SNAPSHOT: ScanSnapshot = {
   status: "idle",
@@ -60,6 +66,7 @@ export function App() {
 
   const [showSetup, setShowSetup] = useState(true);
   const [tab, setTab] = useState<ResultsTab>("unresolved");
+  const [severityFilter, setSeverityFilter] = useState<SeverityFilter>("all");
   const [query, setQuery] = useState("");
   const [selectedPath, setSelectedPath] = useState<string | null>(null);
 
@@ -260,6 +267,7 @@ export function App() {
     setSelectedPath(null);
     setQuery("");
     setTab("unresolved");
+    setSeverityFilter("all");
     setShowSetup(false);
     setSnapshot((prev) => ({
       ...IDLE_SNAPSHOT,
@@ -444,6 +452,11 @@ export function App() {
     [snapshot.findings],
   );
 
+  const handleTabChange = useCallback((next: ResultsTab) => {
+    setTab(next);
+    setSeverityFilter("all");
+  }, []);
+
   const fullAuditRoots =
     appInfo?.preset_previews.find((p) => p.preset === "full_audit")?.sample_paths || [];
   const wslRoots =
@@ -482,7 +495,7 @@ export function App() {
             scopeLabel={scopeLabel}
             rootsSummary={rootsSummary}
             tab={tab}
-            onTabChange={setTab}
+            onTabChange={handleTabChange}
             onChangeScope={() => setShowSetup(true)}
             onRescan={() => void handleStart()}
           />
@@ -539,7 +552,9 @@ export function App() {
           isWsl={isWsl}
           os={os}
           tab={tab}
-          onTabChange={setTab}
+          onTabChange={handleTabChange}
+          severityFilter={severityFilter}
+          onSeverityFilterChange={setSeverityFilter}
           query={query}
           onQueryChange={setQuery}
           selectedPath={selectedPath}

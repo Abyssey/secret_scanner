@@ -139,13 +139,16 @@ pub(super) fn scan_pii_tables_and_profiles<'t>(
     opts: &TextScanOptions<'_>,
     prep: &PreparedTextContext,
     state: &mut TextScanState<'t>,
+    precomputed_header_pair: Option<bool>,
     out: &mut Vec<RawFinding>,
 ) {
     if out.len() >= 64 || !is_tabular_pii_surface(prep, opts.section_label) {
         return;
     }
 
-    if !has_tabular_or_profile_header_pair(text.as_bytes()) {
+    let has_pair = precomputed_header_pair
+        .unwrap_or_else(|| has_tabular_or_profile_header_pair(text.as_bytes()));
+    if !has_pair {
         return;
     }
 

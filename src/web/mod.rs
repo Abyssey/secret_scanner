@@ -1,10 +1,11 @@
 mod http;
 mod routes;
 
+use std::collections::VecDeque;
 use std::io::ErrorKind;
-use std::net::{IpAddr, Ipv4Addr, SocketAddrV4, TcpListener};
+use std::net::{IpAddr, Ipv4Addr, SocketAddrV4, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -19,14 +20,82 @@ use self::http::send_json;
 use self::routes::{build_safety_proof, handle_connection};
 
 const MAX_CONCURRENT_HTTP_CONNS: usize = 32;
+const HTTP_WORKER_THREADS: usize = 16;
 pub(crate) const COOKIE_NAME: &str = "ss_sid";
 pub(crate) const REQUIRED_API_HEADER: &str = "x-secret-scanner-client";
 pub(crate) const REQUIRED_API_HEADER_VAL: &str = "local-ui";
+
+pub(crate) type CachedResponseBytes = (Arc<[u8]>, Arc<[u8]>);
+
+pub(crate) struct WebContext {
+    pub(crate) port: u16,
+    pub(crate) token: Zeroizing<String>,
+    pub(crate) scanner: Arc<ScannerEngine>,
+    pub(crate) shutdown: Arc<AtomicBool>,
+    pub(crate) safety_proof: Arc<OnceLock<SafetyProofInfo>>,
+    pub(crate) cached_info: OnceLock<CachedResponseBytes>,
+}
+
+struct ConnQueue {
+    pending: VecDeque<(TcpStream, ActiveConnGuard)>,
+    closed: bool,
+}
+
+struct ConnPool {
+    queue: Mutex<ConnQueue>,
+    cvar: Condvar,
+}
+
+impl ConnPool {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            queue: Mutex::new(ConnQueue {
+                pending: VecDeque::with_capacity(MAX_CONCURRENT_HTTP_CONNS),
+                closed: false,
+            }),
+            cvar: Condvar::new(),
+        })
+    }
+
+    fn push(&self, item: (TcpStream, ActiveConnGuard)) {
+        if let Ok(mut guard) = self.queue.lock()
+            && !guard.closed
+        {
+            guard.pending.push_back(item);
+            self.cvar.notify_one();
+        }
+    }
+
+    fn pop(&self) -> Option<(TcpStream, ActiveConnGuard)> {
+        let mut guard = self.queue.lock().ok()?;
+        loop {
+            if let Some(item) = guard.pending.pop_front() {
+                return Some(item);
+            }
+            if guard.closed {
+                return None;
+            }
+            guard = match self.cvar.wait(guard) {
+                Ok(g) => g,
+                Err(_) => return None,
+            };
+        }
+    }
+
+    fn close(&self) {
+        if let Ok(mut guard) = self.queue.lock() {
+            guard.closed = true;
+            guard.pending.clear();
+            self.cvar.notify_all();
+        }
+    }
+}
 
 pub struct LocalWebServer {
     port: u16,
     token: Zeroizing<String>,
     shutdown: Arc<AtomicBool>,
+    pool: Arc<ConnPool>,
     handle: Option<JoinHandle<()>>,
 }
 
@@ -93,54 +162,23 @@ impl LocalWebServer {
 
         let shutdown = Arc::new(AtomicBool::new(false));
         let shutdown_clone = Arc::clone(&shutdown);
-        let token_clone = Zeroizing::new(token.as_str().to_string());
         let active_conns = Arc::new(AtomicUsize::new(0));
-
+        let ctx = Arc::new(WebContext {
+            port,
+            token: Zeroizing::new(token.as_str().to_string()),
+            scanner,
+            shutdown: Arc::clone(&shutdown),
+            safety_proof,
+            cached_info: OnceLock::new(),
+        });
+        let pool = ConnPool::new();
+        let workers = spawn_http_workers(&pool, &ctx)?;
+        let pool_accept = Arc::clone(&pool);
         let handle = std::thread::spawn(move || {
-            while !shutdown_clone.load(Ordering::Relaxed) {
-                match listener.accept() {
-                    Ok((mut stream, peer_addr)) => {
-                        if peer_addr.ip() != IpAddr::V4(Ipv4Addr::LOCALHOST) {
-                            continue;
-                        }
-                        let Some(conn_guard) = try_acquire_conn(&active_conns) else {
-                            let _ = stream.set_nonblocking(false);
-                            let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
-                            send_json(
-                                &mut stream,
-                                "503 Service Unavailable",
-                                &ApiErr {
-                                    ok: false,
-                                    error:
-                                        "동시 연결 한도를 초과했습니다. 잠시 후 다시 시도해 주세요."
-                                            .to_string(),
-                                },
-                                None,
-                            );
-                            continue;
-                        };
-                        let sc = Arc::clone(&scanner);
-                        let tok = Zeroizing::new(token_clone.as_str().to_string());
-                        let sd = Arc::clone(&shutdown_clone);
-                        let sp = Arc::clone(&safety_proof);
-                        if std::thread::Builder::new()
-                            .name("ss-http".to_string())
-                            .spawn(move || {
-                                let _guard = conn_guard;
-                                handle_connection(stream, port, tok.as_str(), &sc, &sd, &sp);
-                            })
-                            .is_err()
-                        {
-                            // Drop guard and skip if OS refused thread creation
-                        }
-                    }
-                    Err(e) if e.kind() == ErrorKind::WouldBlock => {
-                        wait_for_accept_ready(&listener, 30);
-                    }
-                    Err(_) => {
-                        std::thread::sleep(Duration::from_millis(25));
-                    }
-                }
+            run_accept_loop(&listener, &shutdown_clone, &active_conns, &pool_accept);
+            pool_accept.close();
+            for wh in workers {
+                let _ = wh.join();
             }
         });
 
@@ -148,6 +186,7 @@ impl LocalWebServer {
             port,
             token,
             shutdown,
+            pool,
             handle: Some(handle),
         })
     }
@@ -180,8 +219,75 @@ impl LocalWebServer {
 
     pub fn stop(mut self) {
         self.shutdown.store(true, Ordering::SeqCst);
+        self.pool.close();
         if let Some(h) = self.handle.take() {
             let _ = h.join();
+        }
+    }
+}
+
+fn spawn_http_workers(
+    pool: &Arc<ConnPool>,
+    ctx: &Arc<WebContext>,
+) -> Result<Vec<JoinHandle<()>>, String> {
+    let mut workers = Vec::with_capacity(HTTP_WORKER_THREADS);
+    for _ in 0..HTTP_WORKER_THREADS {
+        let worker_pool = Arc::clone(pool);
+        let worker_ctx = Arc::clone(ctx);
+        if let Ok(wh) = std::thread::Builder::new()
+            .name("ss-http-pool".to_string())
+            .spawn(move || {
+                while let Some((stream, guard)) = worker_pool.pop() {
+                    let _guard = guard;
+                    handle_connection(stream, &worker_ctx);
+                }
+            })
+        {
+            workers.push(wh);
+        }
+    }
+    if workers.is_empty() {
+        pool.close();
+        return Err("HTTP 워커 스레드 생성 실패".to_string());
+    }
+    Ok(workers)
+}
+
+fn run_accept_loop(
+    listener: &TcpListener,
+    shutdown: &AtomicBool,
+    active_conns: &Arc<AtomicUsize>,
+    pool: &ConnPool,
+) {
+    while !shutdown.load(Ordering::Relaxed) {
+        match listener.accept() {
+            Ok((mut stream, peer_addr)) => {
+                if peer_addr.ip() != IpAddr::V4(Ipv4Addr::LOCALHOST) {
+                    continue;
+                }
+                let Some(conn_guard) = try_acquire_conn(active_conns) else {
+                    let _ = stream.set_nonblocking(false);
+                    let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
+                    send_json(
+                        &mut stream,
+                        "503 Service Unavailable",
+                        &ApiErr {
+                            ok: false,
+                            error: "동시 연결 한도를 초과했습니다. 잠시 후 다시 시도해 주세요."
+                                .to_string(),
+                        },
+                        None,
+                    );
+                    continue;
+                };
+                pool.push((stream, conn_guard));
+            }
+            Err(e) if e.kind() == ErrorKind::WouldBlock => {
+                wait_for_accept_ready(listener, 30);
+            }
+            Err(_) => {
+                std::thread::sleep(Duration::from_millis(25));
+            }
         }
     }
 }
@@ -189,6 +295,7 @@ impl LocalWebServer {
 impl Drop for LocalWebServer {
     fn drop(&mut self) {
         self.shutdown.store(true, Ordering::SeqCst);
+        self.pool.close();
         if let Some(h) = self.handle.take() {
             let _ = h.join();
         }

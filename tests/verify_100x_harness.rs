@@ -10,7 +10,7 @@ use std::sync::{Arc, Barrier};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
-use secret_scanner::model::{Finding, ScanPreset, ScanRequest, ScanSnapshot, ScanStatus};
+use secret_scanner::model::{Finding, ScanPreset, ScanRequest, ScanSnapshot, ScanStatus, Severity};
 use secret_scanner::rules::{RuleEngine, TextScanOptions};
 use secret_scanner::scanner::ScannerEngine;
 use secret_scanner::web::LocalWebServer;
@@ -235,14 +235,37 @@ fn normalize_snapshot(snap: &ScanSnapshot, root: &Path) -> Value {
         .iter()
         .map(|p| normalize_path_str(p, root))
         .collect();
-    for (idx, f) in cloned.findings.iter_mut().enumerate() {
+    let mut seen_info = false;
+    let mut prev_rank = u8::MAX;
+    for f in &mut cloned.findings {
         assert!(f.id.starts_with("f-"), "unexpected finding id: {}", f.id);
-        f.id = format!("f-{}", idx + 1);
+        if f.severity == Severity::Info {
+            seen_info = true;
+        } else {
+            assert!(!seen_info, "non-Info finding appeared after Info finding");
+            let rank = f.severity.rank();
+            assert!(rank <= prev_rank, "severity order regression");
+            prev_rank = rank;
+        }
         f.path = normalize_path_str(&f.path, root);
         f.location = normalize_path_str(&f.location, root);
         if f.reuse_group.is_some() {
             f.reuse_group = Some("dup".to_string());
         }
+    }
+    cloned.findings.sort_by(|a, b| {
+        (a.severity == Severity::Info)
+            .cmp(&(b.severity == Severity::Info))
+            .then_with(|| b.severity.rank().cmp(&a.severity.rank()))
+            .then_with(|| a.path.cmp(&b.path))
+            .then_with(|| a.rule_id.cmp(&b.rule_id))
+            .then_with(|| a.location.cmp(&b.location))
+            .then_with(|| a.masked_match.cmp(&b.masked_match))
+            .then_with(|| a.paired_id.cmp(&b.paired_id))
+            .then_with(|| (a.category as u8).cmp(&(b.category as u8)))
+    });
+    for (idx, f) in cloned.findings.iter_mut().enumerate() {
+        f.id = format!("f-{}", idx + 1);
     }
     serde_json::to_value(cloned).expect("serialize normalized snapshot")
 }
@@ -321,11 +344,18 @@ impl PersistentHttpClient {
     ) -> (String, String, Vec<u8>) {
         for attempt in 0..2 {
             let req = self.format_request(method, target, extra_headers, body, want_keep_alive);
+            let mut payload = Vec::with_capacity(req.len() + body.len());
+            payload.extend_from_slice(req.as_bytes());
+            payload.extend_from_slice(body);
             let stream = self.connect();
-            if stream.write_all(req.as_bytes()).is_err()
-                || (!body.is_empty() && stream.write_all(body).is_err())
-                || stream.flush().is_err()
-            {
+            let write_err = stream.write_all(&payload).is_err() || stream.flush().is_err();
+            if write_err {
+                if !body.is_empty()
+                    && let Some(res) = self.read_response()
+                {
+                    self.stream = None;
+                    return res;
+                }
                 self.stream = None;
                 if attempt == 0 {
                     continue;
@@ -565,18 +595,23 @@ fn generate_property_scenarios(engine: &RuleEngine, root: &Path) -> BTreeMap<Str
         include_test_files: true,
         include_wide_memo: false,
     });
-    let mut lookup_pairs: Vec<(u64, String, Option<String>)> =
+    let mut lookup_pairs: Vec<(String, String, Option<String>)> =
         Vec::with_capacity(lookup_snap.findings.len() + 1);
-    for (idx, f) in lookup_snap.findings.iter().enumerate() {
+    for f in &lookup_snap.findings {
         assert!(f.id.starts_with("f-"), "unexpected finding id: {}", f.id);
         let resolved = scanner
             .lookup_finding_path(&f.id)
             .map(|p| normalize_path_str(&p.to_string_lossy(), root));
-        lookup_pairs.push((idx as u64, normalize_path_str(&f.path, root), resolved));
+        lookup_pairs.push((
+            normalize_path_str(&f.path, root),
+            f.rule_id.clone(),
+            resolved,
+        ));
     }
+    lookup_pairs.sort();
     lookup_pairs.push((
-        u64::MAX,
         "<MISSING>".to_string(),
+        String::new(),
         scanner
             .lookup_finding_path("f-999999")
             .map(|p| normalize_path_str(&p.to_string_lossy(), root)),
@@ -756,7 +791,7 @@ fn verify_http_equivalence_and_concurrency(root: &Path) -> BTreeMap<String, Scen
     assert!(st_start.starts_with("200 "), "scan start: {st_start}");
 
     let mut final_status_body = Vec::new();
-    for _ in 0..200 {
+    for _ in 0..600 {
         let (st, _, b) = client.request("GET", "/api/scan/status", &auth_hdrs, &[], false);
         assert!(st.starts_with("200 "));
         let snap: ScanSnapshot = serde_json::from_slice(&b).expect("parse status");
@@ -801,10 +836,11 @@ fn verify_http_equivalence_and_concurrency(root: &Path) -> BTreeMap<String, Scen
     let _ = edge_digest_input;
 
     let big_dir = TempDir::new("conc_scan");
-    for i in 0..80 {
+    let pad_noise = "timeout_seconds = 30\nlog_level = info\nworker_threads = 4\n".repeat(60);
+    for i in 0..360 {
         write_deterministic_file(
-            &big_dir.path.join(format!("item_{i:02}.env")),
-            format!("SECRET_{i}=ConcSecretValue_{i}_998877\n").as_bytes(),
+            &big_dir.path.join(format!("item_{i:03}.env")),
+            format!("{pad_noise}SECRET_{i}=ConcSecretValue_{i}_998877\n").as_bytes(),
         );
     }
     let race_body = serde_json::to_vec(&ScanRequest {
@@ -832,6 +868,7 @@ fn verify_http_equivalence_and_concurrency(root: &Path) -> BTreeMap<String, Scen
                 ("Origin", origin.as_str()),
                 ("Sec-Fetch-Site", "same-origin"),
             ];
+            let _ = c.connect();
             b.wait();
             let (st, _, _) = c.request("POST", "/api/scan/start", &hdrs, &body, false);
             st.split(' ').next().unwrap_or("").to_string()
@@ -852,15 +889,18 @@ fn verify_http_equivalence_and_concurrency(root: &Path) -> BTreeMap<String, Scen
     assert_eq!(ok_count, 1, "strictly 1 concurrent scan start must succeed");
     assert_eq!(conflict_count, 15, "all other 15 must return 409 Conflict");
 
-    for _ in 0..200 {
+    let mut conc_done = false;
+    for _ in 0..600 {
         let (st, _, b) = client.request("GET", "/api/scan/status", &auth_hdrs, &[], false);
         assert!(st.starts_with("200 "));
         let s: ScanSnapshot = serde_json::from_slice(&b).unwrap();
         if s.status == ScanStatus::Completed {
+            conc_done = true;
             break;
         }
         thread::sleep(Duration::from_millis(10));
     }
+    assert!(conc_done, "concurrent race scan did not complete in time");
 
     let read_barrier = Arc::new(Barrier::new(12));
     let mut read_handles = Vec::new();

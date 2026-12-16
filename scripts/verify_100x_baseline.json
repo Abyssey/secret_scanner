@@ -4,13 +4,13 @@
       "name": "http_api_contract",
       "status": "200",
       "count": 12,
-      "payload_sha256": "71b3e37700393e94185936076c5fba900c954993254a306a51dea678751c1e60"
+      "payload_sha256": "f927d9c375309d7821eeb5258ddec4e1a49aba766c997e1acc6a797f5b6aa4ca"
     },
     "lookup_finding_paths": {
       "name": "lookup_finding_paths",
       "status": "ok",
       "count": 13,
-      "payload_sha256": "4dc4d2e2a1c6d18ee6df1c07b38a26d2e8796aa15a48ee0490c21e7c5b12711e"
+      "payload_sha256": "474a61b1ce8e188ab20cdf02a0c5315729ee74d02b8cb241e4f7a246215b60fa"
     },
     "prop_000_csv": {
       "name": "prop_000_csv",
@@ -1402,31 +1402,31 @@
       "name": "scan_flags_all_on",
       "status": "Completed",
       "count": 14,
-      "payload_sha256": "743d27e1ca5a6349604ee8b5d5cf695378f0661ac317694a27e177c20ff626fc"
+      "payload_sha256": "b12e37c482532210735d460c5533c150094cd158b7f9d324399403dc3520a62f"
     },
     "scan_flags_default": {
       "name": "scan_flags_default",
       "status": "Completed",
       "count": 13,
-      "payload_sha256": "de8fcbbb7fc9ae61b4d032e478caf75878ca836202b998e4223bc7e7e75f3e29"
+      "payload_sha256": "a705bcef53fce476a1f3176bd6d435cc3eb823bda51278477dde18f6cc2a490c"
     },
     "scan_flags_no_enc": {
       "name": "scan_flags_no_enc",
       "status": "Completed",
       "count": 13,
-      "payload_sha256": "de8fcbbb7fc9ae61b4d032e478caf75878ca836202b998e4223bc7e7e75f3e29"
+      "payload_sha256": "a705bcef53fce476a1f3176bd6d435cc3eb823bda51278477dde18f6cc2a490c"
     },
     "scan_flags_no_pii": {
       "name": "scan_flags_no_pii",
       "status": "Completed",
       "count": 12,
-      "payload_sha256": "a5de74274560af2399398d00bdc89cc37fece24026f0f66be38a97178c45687c"
+      "payload_sha256": "52ae41c88b85f466c5bad1526709d2ae7f208f15e9c3079ab38eb2be0b8531ed"
     },
     "scan_flags_wide_only": {
       "name": "scan_flags_wide_only",
       "status": "Completed",
       "count": 13,
-      "payload_sha256": "82711ce06c6d2ae39f990253f6bc9d402fc51bc31184fe90fb609ae805cc74d4"
+      "payload_sha256": "bafa38d2d3e6d27566d6abc52b33024b90687207d73dc0354673287f118a9ec1"
     }
   },
   "telemetry": {
@@ -1434,66 +1434,66 @@
       "name": "get_api_info",
       "iterations": 400,
       "concurrency": 8,
-      "p50_ms": 2.2247999999999997,
-      "p95_ms": 3.1528,
-      "p99_ms": 3.4934990000000004,
-      "rps": 3407.16413841175,
+      "p50_ms": 2.5644,
+      "p95_ms": 3.9160999999999997,
+      "p99_ms": 4.4482,
+      "rps": 2932.2096441342824,
       "bytes_transferred": 340400,
-      "peak_rss_kb": 41012
+      "peak_rss_kb": 40696
     },
     "get_scan_status_5k": {
       "name": "get_scan_status_5k",
       "iterations": 200,
       "concurrency": 8,
-      "p50_ms": 7.321699,
-      "p95_ms": 12.225498,
-      "p99_ms": 15.822899000000001,
-      "rps": 941.3364977928601,
+      "p50_ms": 7.2576,
+      "p95_ms": 13.211199,
+      "p99_ms": 16.896899,
+      "rps": 915.9128318613798,
       "bytes_transferred": 252912800,
-      "peak_rss_kb": 39412
+      "peak_rss_kb": 39032
     },
     "get_scan_status_gzip": {
       "name": "get_scan_status_gzip",
       "iterations": 320,
       "concurrency": 8,
-      "p50_ms": 6.946699,
-      "p95_ms": 11.339099000000001,
-      "p99_ms": 13.262298000000001,
-      "rps": 984.9873734314697,
+      "p50_ms": 7.4924,
+      "p95_ms": 12.9103,
+      "p99_ms": 16.176799,
+      "rps": 929.1899583858212,
       "bytes_transferred": 404660480,
-      "peak_rss_kb": 41012
+      "peak_rss_kb": 40696
     },
     "lookup_finding_path_20k": {
       "name": "lookup_finding_path_20k",
       "iterations": 20000,
       "concurrency": 1,
-      "p50_ms": 0.0035,
-      "p95_ms": 0.0086,
-      "p99_ms": 0.0097,
-      "rps": 243366.76207008792,
+      "p50_ms": 0.0039,
+      "p95_ms": 0.010499999999999999,
+      "p99_ms": 0.0123,
+      "rps": 198307.9394893862,
       "bytes_transferred": 0,
-      "peak_rss_kb": 41012
+      "peak_rss_kb": 40696
     },
     "post_recheck_1k_paths": {
       "name": "post_recheck_1k_paths",
       "iterations": 20,
       "concurrency": 1,
-      "p50_ms": 8.233099000000001,
-      "p95_ms": 8.709899,
-      "p99_ms": 9.139599,
-      "rps": 119.2169496936661,
+      "p50_ms": 8.248496,
+      "p95_ms": 9.124296000000001,
+      "p99_ms": 9.329996,
+      "rps": 118.43467589184361,
       "bytes_transferred": 25291280,
-      "peak_rss_kb": 41012
+      "peak_rss_kb": 40696
     }
   },
   "scan_telemetry": {
     "files": 2000,
     "bytes": 16969642,
     "findings": 2500,
-    "wall_ms": 62.876293,
-    "mb_per_sec": 257.38654366930933,
-    "files_per_sec": 31808.490999938564,
-    "walk_read_ms": 6.496599,
-    "peak_rss_kb": 19296
+    "wall_ms": 68.421097,
+    "mb_per_sec": 236.52809504075606,
+    "files_per_sec": 29230.750275751936,
+    "walk_read_ms": 5.3429,
+    "peak_rss_kb": 19336
   }
 }

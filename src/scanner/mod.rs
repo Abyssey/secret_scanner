@@ -46,8 +46,16 @@ pub fn configure_process_allocator() {
 #[cfg(windows)]
 #[link(name = "kernel32")]
 unsafe extern "system" {
+    fn GetCurrentProcess() -> *mut core::ffi::c_void;
     fn GetProcessHeap() -> *mut core::ffi::c_void;
+    fn GetProcessHeaps(num_heaps: u32, process_heaps: *mut *mut core::ffi::c_void) -> u32;
     fn HeapCompact(heap: *mut core::ffi::c_void, flags: u32) -> usize;
+    fn SetProcessWorkingSetSizeEx(
+        h_process: *mut core::ffi::c_void,
+        dw_minimum_working_set_size: usize,
+        dw_maximum_working_set_size: usize,
+        flags: u32,
+    ) -> i32;
 }
 
 /// Returns freed heap arenas/pages to the OS immediately after scan completion or cleanup so idle
@@ -59,9 +67,23 @@ pub fn trim_process_heap() {
     }
     #[cfg(windows)]
     unsafe {
-        let heap = GetProcessHeap();
-        if !heap.is_null() {
-            let _ = HeapCompact(heap, 0);
+        let mut heaps = [core::ptr::null_mut(); 64];
+        let count = GetProcessHeaps(heaps.len() as u32, heaps.as_mut_ptr());
+        if count > 0 {
+            for &heap in heaps.iter().take((count as usize).min(heaps.len())) {
+                if !heap.is_null() {
+                    let _ = HeapCompact(heap, 0);
+                }
+            }
+        } else {
+            let heap = GetProcessHeap();
+            if !heap.is_null() {
+                let _ = HeapCompact(heap, 0);
+            }
+        }
+        let proc_handle = GetCurrentProcess();
+        if !proc_handle.is_null() {
+            let _ = SetProcessWorkingSetSizeEx(proc_handle, usize::MAX, usize::MAX, 0);
         }
     }
 }

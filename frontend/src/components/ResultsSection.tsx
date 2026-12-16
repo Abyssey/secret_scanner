@@ -7,7 +7,6 @@ import { Badge } from "@astryxdesign/core/Badge";
 import { Banner } from "@astryxdesign/core/Banner";
 import { Button } from "@astryxdesign/core/Button";
 import { Center } from "@astryxdesign/core/Center";
-import { Divider } from "@astryxdesign/core/Divider";
 import { EmptyState } from "@astryxdesign/core/EmptyState";
 import { Icon } from "@astryxdesign/core/Icon";
 import {
@@ -216,7 +215,12 @@ export function ResultsSection({
                 height="fill"
                 padding={0}
                 header={
-                  <LayoutHeader hasDivider={false} padding={3} paddingBlockEnd={2}>
+                  <LayoutHeader
+                    hasDivider={false}
+                    padding={3}
+                    paddingBlockEnd={2}
+                    data-scanner-role="search-header"
+                  >
                     <TextInput
                       ref={searchRef}
                       type="search"
@@ -247,20 +251,44 @@ export function ResultsSection({
                 content={
                   <LayoutContent isScrollable padding={2} label="파일 목록">
                     {severitySections.length > 0 ? (
-                      <VStack gap={3} paddingBlockEnd={2}>
-                        {severitySections.map((section, sectionIdx) => (
-                          <VStack key={section.severity} gap={1.5}>
-                            {sectionIdx > 0 ? <Divider /> : null}
-                            <VStack gap={1}>
+                      <VStack
+                        key={tab}
+                        gap={4}
+                        paddingBlockEnd={2}
+                        data-results-role="list-enter"
+                      >
+                        {severitySections.map((section) => {
+                          const bandDotVariant =
+                            section.severity === "critical"
+                              ? "error"
+                              : section.severity === "high" || section.severity === "medium"
+                                ? "warning"
+                                : "accent";
+                          const bandTokenColor =
+                            section.severity === "critical"
+                              ? "red"
+                              : section.severity === "high"
+                                ? "orange"
+                                : section.severity === "medium"
+                                  ? "yellow"
+                                  : "blue";
+
+                          return (
+                            <VStack key={section.severity} gap={1.5}>
                               <HStack
+                                data-severity-band={section.severity}
                                 hAlign="between"
                                 vAlign="center"
                                 paddingInline={2}
-                                paddingBlockStart={sectionIdx > 0 ? 1 : 0.5}
+                                paddingBlock={1.5}
                               >
                                 <HStack gap={1.5} vAlign="center">
+                                  <StatusDot
+                                    variant={bandDotVariant}
+                                    label={section.label}
+                                  />
                                   <Text
-                                    type="supporting"
+                                    type="label"
                                     weight="semibold"
                                     color="primary"
                                   >
@@ -270,13 +298,11 @@ export function ResultsSection({
                                     {section.hint}
                                   </Text>
                                 </HStack>
-                                <Text
-                                  type="supporting"
-                                  color="secondary"
-                                  hasTabularNumbers
-                                >
-                                  {formatCount(section.groups.length)}
-                                </Text>
+                                <Token
+                                  size="sm"
+                                  color={bandTokenColor}
+                                  label={formatCount(section.groups.length)}
+                                />
                               </HStack>
                               <List
                                 edge="padded"
@@ -330,9 +356,8 @@ export function ResultsSection({
                                           <Token size="sm" color="green" label="정리됨" />
                                         ) : group.hasPairedId ? (
                                           <Token size="sm" color="red" label="ID/PW" />
-                                        ) : group.hasPersonalInfo &&
-                                          group.maxSeverity === "critical" ? (
-                                          <Token size="sm" color="red" label="개인정보" />
+                                        ) : group.hasPersonalInfo ? (
+                                          <Token size="sm" color="purple" label="개인정보" />
                                         ) : group.items.length > 1 ? (
                                           <Badge
                                             variant="neutral"
@@ -345,8 +370,8 @@ export function ResultsSection({
                                 })}
                               </List>
                             </VStack>
-                          </VStack>
-                        ))}
+                          );
+                        })}
                       </VStack>
                     ) : (
                       <VStack padding={3}>

@@ -108,6 +108,21 @@ const PAIRED_ID_PLACEHOLDERS: &[&str] = &[
     "선택",
 ];
 
+pub(crate) fn is_uuid_or_hex_digest(val: &str) -> bool {
+    let bytes = val.as_bytes();
+    if bytes.len() >= 24 && bytes.iter().all(|b| b.is_ascii_hexdigit()) {
+        return true;
+    }
+    bytes.len() == 36
+        && bytes
+            .iter()
+            .enumerate()
+            .all(|(idx, b)| match idx {
+                8 | 13 | 18 | 23 => *b == b'-',
+                _ => b.is_ascii_hexdigit(),
+            })
+}
+
 pub(crate) fn is_valid_paired_id_val(raw: &str) -> bool {
     let val = trim_trailing_punct(raw.trim());
     let char_count = val.chars().count();
@@ -116,6 +131,7 @@ pub(crate) fn is_valid_paired_id_val(raw: &str) -> bool {
         || val.contains("://")
         || is_templated_secret(val)
         || is_indirect_reference(val, false, false)
+        || is_uuid_or_hex_digest(val)
         || val
             .chars()
             .all(|c| matches!(c, '*' | '•' | '●' | 'x' | 'X' | '#' | '-' | '_' | '?' | '.'))

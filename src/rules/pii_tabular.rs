@@ -1,11 +1,17 @@
 use std::borrow::Cow;
+use std::collections::HashSet;
+use std::sync::OnceLock;
 
-use zeroize::Zeroizing;
+use aho_corasick::{AhoCorasick, AhoCorasickBuilder};
 
 use crate::model::{FindingCategory, RawFinding, Severity};
 
 use super::context::PreparedTextContext;
 use super::filename::is_excluded_doc_filename;
+pub(super) use super::pii_cells::{
+    extract_valid_kr_mobile, mask_mobile_phone, mask_person_name, validate_address_cell,
+    validate_eval_grade_cell, validate_identity_cell, validate_sensitive_hr_cell,
+};
 use super::pii_profile::{scan_cell_per_line_rosters, scan_vertical_hr_profiles};
 use super::validators::{format_location, split_line_strs};
 use super::{TextScanOptions, TextScanState};
@@ -18,12 +24,114 @@ pub(super) enum ColKind {
     Identity,
     EmployeeId,
     Contact,
-    SensitiveHr,
-    SensitiveHrText,
+    StrongSensitiveHr,
+    BirthDate,
+    Address,
+    EvalGrade,
 }
 
 pub(super) fn has_table_delimiter_hint(text: &str) -> bool {
     text.bytes().any(|b| b == b'\t' || b == b'|')
+}
+
+pub(super) fn has_tabular_or_profile_header_pair(bytes: &[u8]) -> bool {
+    const ID_BIT: u8 = 1;
+    const SEC_BIT: u8 = 2;
+    struct HeaderPairAc {
+        ac: AhoCorasick,
+        bits: Vec<u8>,
+    }
+    static HEADER_PAIR_AC: OnceLock<HeaderPairAc> = OnceLock::new();
+    let gate = HEADER_PAIR_AC.get_or_init(|| {
+        const SPECS: &[(&str, u8)] = &[
+            ("성명", ID_BIT),
+            ("성 명", ID_BIT),
+            ("이름", ID_BIT),
+            ("사원명", ID_BIT),
+            ("직원명", ID_BIT),
+            ("임직원명", ID_BIT),
+            ("대상자", ID_BIT),
+            ("가입자", ID_BIT),
+            ("지원자", ID_BIT),
+            ("사번", ID_BIT),
+            ("사원번호", ID_BIT),
+            ("직번", ID_BIT),
+            ("fullname", ID_BIT),
+            ("full_name", ID_BIT),
+            ("employeename", ID_BIT),
+            ("employee_name", ID_BIT),
+            ("staffname", ID_BIT),
+            ("staff_name", ID_BIT),
+            ("empno", ID_BIT),
+            ("emp_no", ID_BIT),
+            ("employeeid", ID_BIT),
+            ("employee_id", ID_BIT),
+            ("staffid", ID_BIT),
+            ("staff_id", ID_BIT),
+            ("휴대폰", SEC_BIT),
+            ("휴대전화", SEC_BIT),
+            ("핸드폰", SEC_BIT),
+            ("연락처", SEC_BIT),
+            ("전화번호", SEC_BIT),
+            ("모바일", SEC_BIT),
+            ("mobile", SEC_BIT),
+            ("cellphone", SEC_BIT),
+            ("cell_phone", SEC_BIT),
+            ("phonenumber", SEC_BIT),
+            ("phone_number", SEC_BIT),
+            ("주민번호", SEC_BIT),
+            ("주민등록", SEC_BIT),
+            ("외국인등록", SEC_BIT),
+            ("생년월일", SEC_BIT),
+            ("생 년 월 일", SEC_BIT),
+            ("출생일", SEC_BIT),
+            ("계좌", SEC_BIT),
+            ("여권번호", SEC_BIT),
+            ("운전면허", SEC_BIT),
+            ("면허번호", SEC_BIT),
+            ("건강보험", SEC_BIT),
+            ("급여", SEC_BIT),
+            ("연봉", SEC_BIT),
+            ("기본급", SEC_BIT),
+            ("실수령액", SEC_BIT),
+            ("지급액", SEC_BIT),
+            ("인사평가", SEC_BIT),
+            ("고과", SEC_BIT),
+            ("평가등급", SEC_BIT),
+            ("주소", SEC_BIT),
+            ("거주지", SEC_BIT),
+            ("병역", SEC_BIT),
+            ("가족", SEC_BIT),
+            ("학력", SEC_BIT),
+            ("경력", SEC_BIT),
+        ];
+        let pats: Vec<&str> = SPECS.iter().map(|&(p, _)| p).collect();
+        let bits: Vec<u8> = SPECS.iter().map(|&(_, b)| b).collect();
+        let ac = AhoCorasickBuilder::new()
+            .ascii_case_insensitive(true)
+            .build(&pats)
+            .expect("valid tabular PII gate AhoCorasick");
+        HeaderPairAc { ac, bits }
+    });
+    let mut seen = 0u8;
+    for mat in gate.ac.find_iter(bytes) {
+        seen |= gate.bits[mat.pattern().as_usize()];
+        if seen == (ID_BIT | SEC_BIT) {
+            return true;
+        }
+    }
+    false
+}
+
+pub(super) fn is_tabular_pii_surface(prep: &PreparedTextContext, section_label: Option<&str>) -> bool {
+    !prep.is_programming_source
+        && !prep.line_flags.is_diagnostic_log
+        && !is_excluded_doc_filename(&prep.file_name_lower)
+        && !(section_label.is_none()
+            && matches!(
+                prep.ext.as_str(),
+                "html" | "htm" | "css" | "svg" | "xml" | "json" | "yaml" | "yml" | "toml"
+            ))
 }
 
 pub(super) fn scan_pii_tables_and_profiles<'t>(
@@ -33,11 +141,11 @@ pub(super) fn scan_pii_tables_and_profiles<'t>(
     state: &mut TextScanState<'t>,
     out: &mut Vec<RawFinding>,
 ) {
-    if out.len() >= 64
-        || prep.is_programming_source
-        || prep.line_flags.is_diagnostic_log
-        || is_excluded_doc_filename(&prep.file_name_lower)
-    {
+    if out.len() >= 64 || !is_tabular_pii_surface(prep, opts.section_label) {
+        return;
+    }
+
+    if !has_tabular_or_profile_header_pair(text.as_bytes()) {
         return;
     }
 
@@ -59,7 +167,13 @@ pub(super) fn scan_pii_tables_and_profiles<'t>(
         scan_horizontal_rosters(lines, opts.section_label, &mut claimed, out);
     }
 
-    if !prep.is_structured && out.len() < 64 {
+    let allow_cell_per_line = !prep.is_structured
+        && (opts.section_label.is_some()
+            || matches!(
+                prep.ext.as_str(),
+                "hwp" | "hwpx" | "doc" | "docx" | "xls" | "xlsx" | "pdf"
+            ));
+    if allow_cell_per_line && out.len() < 64 {
         scan_cell_per_line_rosters(lines, opts.section_label, &mut claimed, out);
     }
 
@@ -171,7 +285,11 @@ pub(super) fn normalize_header_token(raw: &str) -> String {
 }
 
 pub(super) fn classify_header_cell(raw: &str) -> ColKind {
-    let norm = normalize_header_token(raw);
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 64 {
+        return ColKind::None;
+    }
+    let norm = normalize_header_token(trimmed);
     if norm.is_empty() || norm.chars().count() > 24 {
         return ColKind::None;
     }
@@ -198,11 +316,17 @@ pub(super) fn classify_header_cell(raw: &str) -> ColKind {
     ) {
         return ColKind::EmployeeId;
     }
-    if is_sensitive_hr_numeric_header(&norm) {
-        return ColKind::SensitiveHr;
+    if is_strong_sensitive_hr_header(&norm) {
+        return ColKind::StrongSensitiveHr;
     }
-    if is_sensitive_hr_text_header(&norm) {
-        return ColKind::SensitiveHrText;
+    if norm.contains("생년월일") || norm.contains("출생일") {
+        return ColKind::BirthDate;
+    }
+    if is_address_header(&norm) {
+        return ColKind::Address;
+    }
+    if norm.contains("인사평가") || norm.contains("고과") || norm.contains("평가등급") {
+        return ColKind::EvalGrade;
     }
     if matches!(
         norm.as_str(),
@@ -225,12 +349,10 @@ pub(super) fn classify_header_cell(raw: &str) -> ColKind {
     ColKind::None
 }
 
-fn is_sensitive_hr_numeric_header(norm: &str) -> bool {
+fn is_strong_sensitive_hr_header(norm: &str) -> bool {
     norm.contains("주민번호")
         || norm.contains("주민등록번호")
         || norm.contains("외국인등록번호")
-        || norm.contains("생년월일")
-        || norm.contains("출생일")
         || norm.contains("계좌번호")
         || norm.contains("급여계좌")
         || norm.contains("여권번호")
@@ -243,10 +365,7 @@ fn is_sensitive_hr_numeric_header(norm: &str) -> bool {
         )
 }
 
-fn is_sensitive_hr_text_header(norm: &str) -> bool {
-    if norm.contains("인사평가") || norm.contains("고과") || norm.contains("평가등급") {
-        return true;
-    }
+fn is_address_header(norm: &str) -> bool {
     let has_address_word = norm == "주소"
         || norm.contains("집주소")
         || norm.contains("자택주소")
@@ -296,7 +415,10 @@ fn eval_delimited_roster_table(
             ColKind::Identity => name_cols.push(ci),
             ColKind::EmployeeId => emp_id_cols.push(ci),
             ColKind::Contact => contact_cols.push(ci),
-            ColKind::SensitiveHr | ColKind::SensitiveHrText => hr_cols.push(ci),
+            ColKind::StrongSensitiveHr
+            | ColKind::BirthDate
+            | ColKind::Address
+            | ColKind::EvalGrade => hr_cols.push(ci),
             ColKind::None => {}
         }
     }
@@ -324,15 +446,52 @@ fn eval_delimited_roster_table(
     collect_roster_rows(lines, hdr_idx, &meta, section_label, claimed, out)
 }
 
+struct RosterSummary {
+    valid_rows: usize,
+    distinct_ids: usize,
+    distinct_phones: usize,
+    has_strong_hr_row: bool,
+    last_row_idx: usize,
+    first_preview: Option<(String, String)>,
+}
+
+fn eval_row_hr_cols(meta: &ParsedRosterTable, cells: &[Cow<'_, str>]) -> (usize, bool) {
+    let mut hr_kinds = 0usize;
+    let mut strong = false;
+    for &ci in &meta.hr_cols {
+        let val = cells.get(ci).map(|c| c.as_ref()).unwrap_or("");
+        match meta.col_kinds[ci] {
+            ColKind::StrongSensitiveHr if validate_sensitive_hr_cell(val, true) => {
+                hr_kinds += 1;
+                strong = true;
+            }
+            ColKind::BirthDate if validate_sensitive_hr_cell(val, true) => {
+                hr_kinds += 1;
+            }
+            ColKind::Address if validate_address_cell(val) => {
+                hr_kinds += 1;
+            }
+            ColKind::EvalGrade if validate_eval_grade_cell(val) => {
+                hr_kinds += 1;
+            }
+            _ => {}
+        }
+    }
+    (hr_kinds, strong)
+}
+
 fn collect_roster_rows_inner(
     lines: &[&str],
     hdr_idx: usize,
     meta: &ParsedRosterTable,
-) -> (usize, usize, Option<(String, String)>) {
+) -> RosterSummary {
     let mut valid_rows = 0usize;
     let mut last_row_idx = hdr_idx;
     let mut consecutive_misses = 0usize;
     let mut first_preview: Option<(String, String)> = None;
+    let mut distinct_ids: HashSet<String> = HashSet::new();
+    let mut distinct_phones: HashSet<String> = HashSet::new();
+    let mut has_strong_hr_row = false;
     let is_hr_mode = !meta.hr_cols.is_empty();
 
     for (row_idx, row_raw) in lines
@@ -370,16 +529,23 @@ fn collect_roster_rows_inner(
             .contact_cols
             .iter()
             .find_map(|&ci| extract_valid_kr_mobile(cells.get(ci).map(|c| c.as_ref()).unwrap_or("")));
-        let hr_ok = is_hr_mode
-            && meta.hr_cols.iter().any(|&ci| {
-                let val = cells.get(ci).map(|c| c.as_ref()).unwrap_or("");
-                validate_sensitive_hr_cell(val, meta.col_kinds[ci] == ColKind::SensitiveHr)
-            });
+        let (hr_kinds, strong_hr) = if is_hr_mode {
+            eval_row_hr_cols(meta, &cells)
+        } else {
+            (0, false)
+        };
 
-        if (is_hr_mode && hr_ok) || (!is_hr_mode && phone_val.is_some()) {
+        if (is_hr_mode && hr_kinds > 0) || (!is_hr_mode && phone_val.is_some()) {
             valid_rows += 1;
+            distinct_ids.insert(id_val.to_ascii_lowercase());
+            if strong_hr || hr_kinds >= 2 {
+                has_strong_hr_row = true;
+            }
             last_row_idx = row_idx;
             consecutive_misses = 0;
+            if let Some(p) = &phone_val {
+                distinct_phones.insert(p.to_string());
+            }
             if first_preview.is_none() {
                 let masked_name = mask_person_name(id_val);
                 let detail = match phone_val {
@@ -395,7 +561,14 @@ fn collect_roster_rows_inner(
             }
         }
     }
-    (valid_rows, last_row_idx, first_preview)
+    RosterSummary {
+        valid_rows,
+        distinct_ids: distinct_ids.len(),
+        distinct_phones: distinct_phones.len(),
+        has_strong_hr_row,
+        last_row_idx,
+        first_preview,
+    }
 }
 
 pub(super) fn collect_roster_rows(
@@ -406,11 +579,16 @@ pub(super) fn collect_roster_rows(
     claimed: &mut [bool],
     out: &mut Vec<RawFinding>,
 ) -> Option<usize> {
-    let (valid_rows, last_row_idx, first_preview) =
-        collect_roster_rows_inner(lines, hdr_idx, meta);
+    let summary = collect_roster_rows_inner(lines, hdr_idx, meta);
     let is_hr_mode = !meta.hr_cols.is_empty();
-    let required_rows = if is_hr_mode { 1 } else { 3 };
-    if valid_rows < required_rows {
+    let valid_rows = summary.valid_rows;
+    let last_row_idx = summary.last_row_idx;
+    if is_hr_mode {
+        let required_rows = if summary.has_strong_hr_row { 1 } else { 2 };
+        if valid_rows < required_rows || (!summary.has_strong_hr_row && summary.distinct_ids < 2) {
+            return None;
+        }
+    } else if valid_rows < 3 || summary.distinct_ids < 2 || summary.distinct_phones < 2 {
         return None;
     }
 
@@ -419,8 +597,9 @@ pub(super) fn collect_roster_rows(
         *slot = true;
     }
 
-    let (masked_name, detail) =
-        first_preview.unwrap_or_else(|| ("***".to_string(), "****".to_string()));
+    let (masked_name, detail) = summary
+        .first_preview
+        .unwrap_or_else(|| ("***".to_string(), "****".to_string()));
     let count_tail = if valid_rows > 1 {
         format!(" 외 {}명", valid_rows - 1)
     } else {
@@ -454,171 +633,4 @@ pub(super) fn collect_roster_rows(
         secret_fp: None,
     });
     Some(last_row_idx)
-}
-
-pub(super) fn has_korean_address_marker(val: &str) -> bool {
-    let trimmed = val.trim();
-    trimmed.chars().count() >= 6
-        && trimmed.chars().any(is_hangul_syllable)
-        && ["시", "도", "구", "군", "읍", "면", "동", "로", "길", "아파트"]
-            .iter()
-            .any(|m| trimmed.contains(m))
-}
-
-pub(super) fn validate_identity_cell(raw: &str, allow_emp_id: bool) -> bool {
-    let trimmed = raw.trim().trim_matches('"');
-    if trimmed.is_empty() || trimmed.chars().count() > 40 {
-        return false;
-    }
-    let core = trimmed.split(['(', '[']).next().unwrap_or(trimmed).trim();
-    if core.is_empty()
-        || classify_header_cell(core) != ColKind::None
-        || matches!(
-            core,
-            "-" | "/"
-                | "없음"
-                | "미정"
-                | "비고"
-                | "합계"
-                | "총계"
-                | "소계"
-                | "평균"
-                | "담당자"
-                | "관리자"
-                | "부서"
-                | "부서명"
-                | "소속"
-                | "직급"
-                | "직책"
-                | "직위"
-                | "구분"
-                | "항목"
-                | "분류"
-                | "내역"
-                | "내용"
-                | "근무지"
-                | "입사일"
-                | "퇴사일"
-                | "학력"
-                | "경력"
-                | "병역"
-                | "가족"
-                | "수당"
-                | "공제"
-                | "결재"
-                | "승인"
-                | "확인"
-                | "예시"
-                | "샘플"
-                | "테스트"
-                | "N/A"
-                | "n/a"
-        )
-    {
-        return false;
-    }
-    if allow_emp_id {
-        let clean = core.trim();
-        let alnum = clean
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'));
-        let digits = clean.bytes().filter(u8::is_ascii_digit).count();
-        if alnum && (3..=16).contains(&clean.len()) && digits >= 2 {
-            return true;
-        }
-    }
-    let char_count = core.chars().count();
-    let all_hangul = core.chars().all(is_hangul_syllable);
-    if all_hangul && (2..=5).contains(&char_count) {
-        return true;
-    }
-    let words: Vec<&str> = core.split_whitespace().collect();
-    words.len() == 2
-        && words
-            .iter()
-            .all(|w| w.len() >= 2 && w.bytes().all(|b| b.is_ascii_alphabetic()))
-}
-
-#[inline]
-fn is_hangul_syllable(ch: char) -> bool {
-    ('\u{AC00}'..='\u{D7A3}').contains(&ch)
-}
-
-pub(super) fn validate_sensitive_hr_cell(raw: &str, prefer_digits: bool) -> bool {
-    let trimmed = raw.trim().trim_matches('"');
-    if trimmed.chars().count() < 2
-        || matches!(
-            trimmed,
-            "-" | "--" | "/" | "없음" | "해당없음" | "미입력" | "비고" | "N/A" | "n/a"
-        )
-    {
-        return false;
-    }
-    if trimmed.contains("생년월일") || trimmed.contains("주민번호") {
-        return false;
-    }
-    if prefer_digits {
-        trimmed.bytes().filter(u8::is_ascii_digit).count() >= 4
-    } else {
-        true
-    }
-}
-
-pub(super) fn extract_valid_kr_mobile(raw: &str) -> Option<Zeroizing<String>> {
-    let trimmed = raw.trim();
-    if trimmed.len() < 10 || trimmed.len() > 48 {
-        return None;
-    }
-    let bytes = trimmed.as_bytes();
-    for i in 0..bytes.len().saturating_sub(9) {
-        if bytes[i] == b'0' && bytes[i + 1] == b'1' && matches!(bytes[i + 2], b'0' | b'1' | b'6'..=b'9')
-        {
-            if i > 0 && bytes[i - 1].is_ascii_digit() {
-                continue;
-            }
-            let mut digits = Zeroizing::new(String::with_capacity(11));
-            for &b in &bytes[i..] {
-                if b.is_ascii_digit() {
-                    digits.push(b as char);
-                    if digits.len() > 11 {
-                        break;
-                    }
-                } else if !matches!(b, b'-' | b'.' | b' ' | b')' | b'(') {
-                    break;
-                }
-            }
-            if matches!(digits.len(), 10 | 11) {
-                return Some(digits);
-            }
-        }
-    }
-    None
-}
-
-pub(crate) fn mask_person_name(raw: &str) -> String {
-    let core = raw.trim().split(['(', '[']).next().unwrap_or(raw).trim();
-    let chars: Vec<char> = core.chars().collect();
-    if chars.iter().all(|c| is_hangul_syllable(*c)) {
-        match chars.len() {
-            0 => "****".to_string(),
-            1 => "*".to_string(),
-            2 => format!("{}*", chars[0]),
-            3 => format!("{}*{}", chars[0], chars[2]),
-            n => format!("{}**{}", chars[0], chars[n - 1]),
-        }
-    } else if chars.len() > 2 {
-        format!("{}{}***", chars[0], chars[1])
-    } else {
-        "***".to_string()
-    }
-}
-
-pub(crate) fn mask_mobile_phone(digits: &str) -> String {
-    if digits.len() >= 10 {
-        let head = &digits[..3];
-        let tail = &digits[digits.len() - 4..];
-        format!("{head}-****-{tail}")
-    } else {
-        "010-****-****".to_string()
-    }
 }

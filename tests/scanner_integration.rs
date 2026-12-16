@@ -18,7 +18,7 @@ use secret_scanner::fast_walk::walk_roots_parallel;
 use secret_scanner::model::{FindingCategory, ScanPreset, ScanRequest, ScanStatus, Severity};
 use secret_scanner::rule_pack::RulePack;
 use secret_scanner::rules::{RuleEngine, base62_encode_6, sanitize_paired_id};
-use secret_scanner::scanner::ScannerEngine;
+use secret_scanner::scanner::{ScannerEngine, configure_process_allocator};
 use secret_scanner::targets::resolve_targets;
 use secret_scanner::web::LocalWebServer;
 use zip::ZipWriter;
@@ -4782,4 +4782,247 @@ fn v271_utf8_csv_prefilter_parity_hwp_pdf_and_4col_profiles() {
             snap.findings
         );
     }
+}
+
+#[test]
+fn extensionless_hex_digest_not_paired_and_flate_tounicode_pdf_extracts_korean_rrn() {
+    let dir = TempDir::new("hex_id_and_tounicode_pdf");
+
+    // 1. Extensionless files `e` and `s` containing 32-char MD5 / 36-char UUID next to password
+    fs::write(
+        dir.path.join("e"),
+        "id = 91345cad1addde34ea4cfec11df3b5ce\npassword = Alpha!987StrongPass\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.path.join("s"),
+        "user_id: \"550e8400-e29b-41d4-a716-446655440000\"\npassword: \"Beta!765SecretWord\"\n",
+    )
+    .unwrap();
+
+    // 2. FlateDecode e-gov PDF with nested `/DecodeParms << /Predictor 1 >>` & late `/ToUnicode` CMap
+    // 0001=주, 0002=민, 0003=등, 0004=록, 0005=번, 0006=호, 0007=:, 0008=' ',
+    // 0009=9, 000A=0, 000B=5, 000C=1, 000D=4, 000E=-, 000F=8, 0010=2, 0011=3
+    let clean_text = b"BT\n/F1 11 Tf\n<000100020003000400050006000700080009000A000A000B000C000D000E000C000D000F00100009000C0011> Tj\nET\n";
+    // 0001=주, 0002=민, 0003=등, 0004=록, 0005=번, 0006=호, 0007=:, 0008=' ',
+    // 0009=9, 000A=0, 000B=5, 000C=1, 000D=4, 000E=-, 000F=8, 0010=2, 0011=3
+    // Sequence: 9 0 0 5 1 4 - 1 4 8 2 9 1 3 -> valid RRN!
+    let clean_cmap = b"\
+begincmap
+1 begincodespacerange
+<0000> <FFFF>
+endcodespacerange
+13 beginbfchar
+<0001> <C8FC>
+<0002> <BBFC>
+<0003> <B4F1>
+<0004> <B85D>
+<0005> <BC88>
+<0006> <D638>
+<0007> <003A>
+<0008> <0020>
+<0009> <0039>
+<000A> <0030>
+<000B> <0035>
+<000C> <0031>
+<000D> <0034>
+endbfchar
+2 beginbfrange
+<000E> <000E> <002D>
+<000F> <0011> [<0038> <0032> <0033>]
+endbfrange
+endcmap";
+
+    let mut enc_c = ZlibEncoder::new(Vec::new(), Compression::default());
+    enc_c.write_all(clean_text).unwrap();
+    let cz = enc_c.finish().unwrap();
+
+    let mut enc_m = ZlibEncoder::new(Vec::new(), Compression::default());
+    enc_m.write_all(clean_cmap).unwrap();
+    let mz = enc_m.finish().unwrap();
+
+    let mut pdf = Vec::new();
+    pdf.extend_from_slice(
+        format!(
+            "%PDF-1.5\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n\
+             2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n\
+             3 0 obj << /Type /Page /Parent 2 0 R /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >> endobj\n\
+             4 0 obj << /Length {} /Filter /FlateDecode /DecodeParms << /Predictor 1 /Colors 1 >> >>\nstream\n",
+            cz.len()
+        )
+        .as_bytes(),
+    );
+    pdf.extend_from_slice(&cz);
+    pdf.extend_from_slice(
+        format!(
+            "\nendstream\nendobj\n\
+             5 0 obj << /Type /Font /Subtype /Type0 /Encoding /Identity-H /ToUnicode 6 0 R >> endobj\n\
+             6 0 obj << /Length {} /Filter /FlateDecode >>\nstream\n",
+            mz.len()
+        )
+        .as_bytes(),
+    );
+    pdf.extend_from_slice(&mz);
+    pdf.extend_from_slice(b"\nendstream\nendobj\n%%EOF\n");
+
+    let pdf_path = dir.path.join("주민등록초본_테스트.pdf");
+    fs::write(&pdf_path, &pdf).unwrap();
+
+    let extracted = secret_scanner::extractors::pdf::extract_pdf_sections(&pdf);
+    assert!(
+        extracted
+            .iter()
+            .any(|(sec, txt)| sec == "PDF 본문" && txt.contains("900514-1482913")),
+        "expected FlateDecode + DecodeParms + ToUnicode CMap extraction, got: {extracted:#?}"
+    );
+
+    let scanner = ScannerEngine::new();
+    let snap = scanner.run_blocking_scan(ScanRequest {
+        preset: ScanPreset::CustomPaths,
+        custom_paths: vec![dir.path.to_string_lossy().into_owned()],
+        include_encrypted: false,
+        include_pii: true,
+        custom_keywords: vec![],
+        include_test_files: false,
+        include_wide_memo: false,
+    });
+
+    for extless in ["e", "s"] {
+        let hits: Vec<_> = snap.findings.iter().filter(|f| f.file_name == extless).collect();
+        assert!(
+            hits.iter().all(|f| f.paired_id.is_none()),
+            "hex digest / UUID in extensionless file `{extless}` must NEVER become paired_id: {hits:#?}"
+        );
+    }
+
+    assert!(
+        snap.findings.iter().any(|f| {
+            f.file_name == "주민등록초본_테스트.pdf"
+                && f.rule_id == "pii.resident_reg_no"
+                && f.severity == Severity::Critical
+                && f.location.contains("PDF 본문")
+        }),
+        "expected Critical RRN inside PDF body for 주민등록초본_테스트.pdf, got: {:#?}",
+        snap.findings
+    );
+}
+
+#[cfg(target_os = "linux")]
+fn read_proc_status_kb(key: &str) -> usize {
+    let Ok(raw) = fs::read_to_string("/proc/self/status") else {
+        return 0;
+    };
+    for line in raw.lines() {
+        if let Some(rest) = line.strip_prefix(key) {
+            return rest
+                .trim_start_matches(':')
+                .split_whitespace()
+                .next()
+                .and_then(|v| v.parse::<usize>().ok())
+                .unwrap_or(0);
+        }
+    }
+    0
+}
+
+#[cfg(not(target_os = "linux"))]
+fn read_proc_status_kb(_key: &str) -> usize {
+    0
+}
+
+#[test]
+#[ignore]
+fn memory_return_20_cycles_reclaims_post_scan_heap() {
+    configure_process_allocator();
+    let dir = TempDir::new("mem_20_cycles");
+
+    let html_payload = format!(
+        "<!doctype html><html><body>{}</body></html>",
+        "<div class=\"card mobile-box\">Order 202612160001 ref 4111-0000-0000-0000</div>\n"
+            .repeat(1800)
+    );
+    let csv_payload = format!(
+        "date,order,region,amount,status\n{}",
+        "2026-12-16,ORD-9841,Seoul,128000,ok\n".repeat(3200)
+    );
+    let json_payload = format!(
+        "[{}]",
+        vec![r#"{"id":1029,"cardType":"transit","bankCode":"088","mobile":"na"}"#; 1800]
+            .join(",")
+    );
+    for i in 0..25 {
+        fs::write(dir.path.join(format!("p_{i:02}.html")), &html_payload).unwrap();
+        fs::write(dir.path.join(format!("c_{i:02}.csv")), &csv_payload).unwrap();
+        fs::write(dir.path.join(format!("j_{i:02}.json")), &json_payload).unwrap();
+    }
+    fs::write(
+        dir.path.join("notes.txt"),
+        "id = svc_ops\npassword = Alpha!9981PassKey\n주민등록번호: 900514-1482913\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.path.join("roster.csv"),
+        "성명,부서,휴대폰\n김철수,개발,010-2345-6789\n이영희,보안,010-8765-4321\n박민준,인사,010-5555-7777\n",
+    )
+    .unwrap();
+
+    let scanner = ScannerEngine::new();
+    let baseline_rss = read_proc_status_kb("VmRSS");
+    let baseline_anon = read_proc_status_kb("RssAnon");
+    let mut after_c1_rss = 0usize;
+    let mut after_c1_anon = 0usize;
+    let mut after_c20_rss = 0usize;
+    let mut after_c20_anon = 0usize;
+    let mut peak_rss = 0usize;
+    let mut peak_anon = 0usize;
+
+    for cycle in 1..=20 {
+        let snap = scanner.run_blocking_scan(ScanRequest {
+            preset: ScanPreset::CustomPaths,
+            custom_paths: vec![dir.path.to_string_lossy().into_owned()],
+            include_encrypted: true,
+            include_pii: true,
+            custom_keywords: vec![],
+            include_test_files: false,
+            include_wide_memo: false,
+        });
+        assert!(!snap.findings.is_empty(), "expected findings on cycle {cycle}");
+        peak_rss = peak_rss.max(read_proc_status_kb("VmRSS"));
+        peak_anon = peak_anon.max(read_proc_status_kb("RssAnon"));
+        drop(snap);
+        scanner.clear_secrets();
+        assert!(scanner.snapshot().findings.is_empty());
+
+        let rss = read_proc_status_kb("VmRSS");
+        let anon = read_proc_status_kb("RssAnon");
+        if cycle == 1 {
+            after_c1_rss = rss;
+            after_c1_anon = anon;
+        }
+        if cycle == 20 {
+            after_c20_rss = rss;
+            after_c20_anon = anon;
+        }
+        if matches!(cycle, 1 | 5 | 10 | 20) {
+            println!(
+                "cycle={cycle:02} | post_clear_VmRSS={rss}kB | post_clear_RssAnon={anon}kB"
+            );
+        }
+    }
+
+    let hwm = read_proc_status_kb("VmHWM");
+    println!(
+        "summary | baseline_VmRSS={baseline_rss}kB baseline_RssAnon={baseline_anon}kB | \
+         peak_VmRSS={peak_rss}kB peak_RssAnon={peak_anon}kB VmHWM={hwm}kB | \
+         after_c1_RssAnon={after_c1_anon}kB after_c20_RssAnon={after_c20_anon}kB \
+         after_c1_VmRSS={after_c1_rss}kB after_c20_VmRSS={after_c20_rss}kB"
+    );
+    assert!(
+        after_c20_anon <= after_c1_anon + 4096,
+        "RssAnon grew between cycle 1 ({after_c1_anon}kB) and cycle 20 ({after_c20_anon}kB)"
+    );
+    assert!(
+        after_c20_rss <= after_c1_rss + 4096,
+        "VmRSS grew between cycle 1 ({after_c1_rss}kB) and cycle 20 ({after_c20_rss}kB)"
+    );
 }

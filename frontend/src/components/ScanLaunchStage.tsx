@@ -15,6 +15,7 @@ import { Switch } from "@astryxdesign/core/Switch";
 import { Text } from "@astryxdesign/core/Text";
 import { TextArea } from "@astryxdesign/core/TextArea";
 import { TextInput } from "@astryxdesign/core/TextInput";
+import { useAnimatedLayout } from "@astryxdesign/core/hooks";
 import { formatTargetRootsSummary } from "@/format";
 import type { ScanPreset } from "@/types";
 
@@ -94,6 +95,8 @@ export function ScanLaunchStage({
 
   const onStartRef = useRef(onStart);
   onStartRef.current = onStart;
+  const launchStackRef = useRef<HTMLElement>(null);
+  const animatedLayout = useAnimatedLayout({ containerRef: launchStackRef });
 
   useEffect(() => {
     if (isHotkeyDisabled) {
@@ -123,7 +126,14 @@ export function ScanLaunchStage({
 
   return (
     <Center axis="both" height="100%" minHeight={480} padding={6}>
-      <VStack gap={4} width={540} maxWidth="100%" hAlign="stretch">
+      <VStack
+        ref={launchStackRef}
+        gap={4}
+        width={540}
+        maxWidth="100%"
+        hAlign="stretch"
+        data-stage-role="launch"
+      >
         <VStack gap={1}>
           <Heading level={1}>PC 계정·설정 파일 점검</Heading>
           <Text type="supporting" color="secondary">
@@ -175,44 +185,48 @@ export function ScanLaunchStage({
                 />
               </RadioList>
 
-              {scopePreviewTarget ? (
-                <Card variant="muted" padding={2}>
-                  <HStack gap={2} vAlign="center" width="100%">
-                    <StackItem size="static">
-                      <Text type="supporting" color="secondary">
-                        {preset === "full_audit" ? "점검 대상" : "대상 경로"}
-                      </Text>
-                    </StackItem>
-                    <StackItem size="fill">
-                      <Text type="code" color="primary" maxLines={1} hasTruncateTooltip>
-                        {scopePreviewTarget}
-                      </Text>
-                    </StackItem>
-                  </HStack>
-                </Card>
-              ) : null}
+              {scopePreviewTarget || showNoWslBanner || preset === "custom_paths" ? (
+                <VStack key={preset} gap={3} data-motion-role="preset-slot">
+                  {scopePreviewTarget ? (
+                    <Card variant="muted" padding={2}>
+                      <HStack gap={2} vAlign="center" width="100%">
+                        <StackItem size="static">
+                          <Text type="supporting" color="secondary">
+                            {preset === "full_audit" ? "점검 대상" : "대상 경로"}
+                          </Text>
+                        </StackItem>
+                        <StackItem size="fill">
+                          <Text type="code" color="primary" maxLines={1} hasTruncateTooltip>
+                            {scopePreviewTarget}
+                          </Text>
+                        </StackItem>
+                      </HStack>
+                    </Card>
+                  ) : null}
 
-              {showNoWslBanner ? (
-                <Banner
-                  status="info"
-                  collapsible={false}
-                  title="설치된 WSL 배포판을 찾지 못했습니다"
-                  description="Windows에 WSL이 설치되어 있지 않거나 실행 중인 배포판이 없습니다. WSL을 설치한 뒤 다시 시도하거나 전체 검사·특정 경로를 이용해 주세요."
-                />
-              ) : null}
+                  {showNoWslBanner ? (
+                    <Banner
+                      status="info"
+                      collapsible={false}
+                      title="설치된 WSL 배포판을 찾지 못했습니다"
+                      description="Windows에 WSL이 설치되어 있지 않거나 실행 중인 배포판이 없습니다. WSL을 설치한 뒤 다시 시도하거나 전체 검사·특정 경로를 이용해 주세요."
+                    />
+                  ) : null}
 
-              {preset === "custom_paths" ? (
-                <TextArea
-                  label="검사할 폴더 또는 파일 경로"
-                  placeholder={
-                    defaultCustomHint ||
-                    "폴더 또는 파일 경로를 줄바꿈이나 쉼표로 구분해 입력하세요…"
-                  }
-                  value={customPaths}
-                  onChange={onCustomPathsChange}
-                  rows={2}
-                  hasSpellCheck={false}
-                />
+                  {preset === "custom_paths" ? (
+                    <TextArea
+                      label="검사할 폴더 또는 파일 경로"
+                      placeholder={
+                        defaultCustomHint ||
+                        "폴더 또는 파일 경로를 줄바꿈이나 쉼표로 구분해 입력하세요…"
+                      }
+                      value={customPaths}
+                      onChange={onCustomPathsChange}
+                      rows={2}
+                      hasSpellCheck={false}
+                    />
+                  ) : null}
+                </VStack>
               ) : null}
             </VStack>
 
@@ -221,6 +235,7 @@ export function ScanLaunchStage({
             <Collapsible
               defaultIsOpen={false}
               chevronPosition="start"
+              animatedLayout={animatedLayout}
               trigger={
                 <Text type="supporting" color="secondary">
                   추가 옵션

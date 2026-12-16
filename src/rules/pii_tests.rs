@@ -259,3 +259,73 @@ fn four_column_profile_and_hwp_cell_per_line_rosters() {
 이영희\n보안팀\n010-8765-4321\n";
     assert!(scan_doc("/tmp/pc/meeting.hwp", cell_per_line_2, true).is_empty());
 }
+
+#[test]
+fn statutory_forms_audit_reports_and_single_poc_tables_do_not_false_positive() {
+    // 1. Statutory blank form table with admin nouns / blank address hints -> 0 hits
+    let blank_form = "\
+신청인\t법인명\t주소\n\
+대표자\t작성방법\t시·군·구 도로명주소 기재\n";
+    assert!(
+        scan_doc("/tmp/pc/체육시설_설치이용_법률_시행규칙.md", blank_form, true).is_empty(),
+        "blank statutory form must not trigger"
+    );
+
+    // Single-row address table without strong numeric HR -> 0 hits
+    let single_addr_row = "성명 | 부서 | 주소\n홍길동 | 총무팀 | 서울시 서초구 사평대로 100\n";
+    assert!(
+        scan_doc("/tmp/pc/office_guide.md", single_addr_row, true).is_empty(),
+        "single address row without numeric HR must require >= 2 rows"
+    );
+
+    // True 2-row distinct-person HR address table -> Critical hit
+    let two_addr_rows = "\
+성명 | 부서 | 주소\n\
+김철수 | 개발팀 | 서울시 서초구 사평대로 100\n\
+이영희 | 보안팀 | 경기도 성남시 분당구 판교역로 10\n";
+    let addr_hits = scan_doc("/tmp/pc/hr_addresses.csv", two_addr_rows, true);
+    assert_eq!(addr_hits.len(), 1, "expected 2-row HR address table hit: {addr_hits:#?}");
+    assert_eq!(addr_hits[0].rule_id, "pii.hr_sensitive_table");
+
+    // 2. Audit/incident report tables with masked names / dummy phones / repeated POC -> 0 hits
+    let masked_audit = "\
+성명\t부서\t휴대폰\n\
+홍*동\t운영팀\t010-2345-6789\n\
+김○○\t개발팀\t010-8765-4321\n\
+박○준\t보안팀\t010-5555-7777\n";
+    assert!(
+        scan_doc("/tmp/pc/취약점보고서_마스킹.csv", masked_audit, true).is_empty(),
+        "masked identities must not trigger roster table"
+    );
+
+    let dummy_phones_audit = "\
+성명,부서,휴대폰\n\
+김철수,운영팀,010-1234-5678\n\
+이영희,개발팀,010-0000-0000\n\
+박민준,보안팀,010-1234-1234\n";
+    assert!(
+        scan_doc("/tmp/pc/취약점보고서_더미번호.csv", dummy_phones_audit, true).is_empty(),
+        "dummy/sequential mobile patterns must not trigger roster table"
+    );
+
+    let repeated_poc = "\
+성명,항목,휴대폰\n\
+홍길동,유출건1,010-2345-6789\n\
+홍길동,유출건2,010-2345-6789\n\
+홍길동,유출건3,010-2345-6789\n";
+    assert!(
+        scan_doc("/tmp/pc/점검결과_단일담당자.csv", repeated_poc, true).is_empty(),
+        "repeated single POC rows must not trigger roster table"
+    );
+
+    // 3. Eval-grade column requires real grade tokens & >= 2 rows (unless paired with birth/salary)
+    let non_grade_status = "성명 | 인사평가\n홍길동 | 제출완료\n이영희 | 미조치\n";
+    assert!(scan_doc("/tmp/pc/status_check.md", non_grade_status, true).is_empty());
+
+    let one_grade_only = "성명 | 인사평가\n홍길동 | A+\n";
+    assert!(scan_doc("/tmp/pc/one_grade.md", one_grade_only, true).is_empty());
+
+    let grade_with_birth = "성명 | 생년월일 | 인사평가\n홍길동 | 1990-05-14 | A+\n";
+    let eval_hits = scan_doc("/tmp/pc/eval_with_birth.csv", grade_with_birth, true);
+    assert_eq!(eval_hits.len(), 1, "expected 1 HR hit when eval grade paired with birth date: {eval_hits:#?}");
+}

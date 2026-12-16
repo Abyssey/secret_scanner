@@ -5,6 +5,7 @@ pub mod hwp;
 pub mod ole_strings;
 pub mod ooxml;
 pub mod pdf;
+mod pdf_cmap;
 pub mod recycle_bin;
 pub mod sqlite;
 pub mod text;
@@ -710,13 +711,20 @@ fn scan_plain_text_bytes(
     opts: &FileScanOptions<'_>,
     results: &mut Vec<RawFinding>,
 ) {
+    let allow_tabular_pii = !matches!(
+        target.ext,
+        "html" | "htm" | "css" | "svg" | "xml" | "json" | "yaml" | "yml" | "toml" | "rs" | "py"
+            | "js" | "ts" | "tsx" | "jsx" | "go" | "java" | "c" | "cpp" | "h" | "hpp" | "cs"
+            | "php" | "rb" | "sh" | "ps1" | "bat" | "sql" | "vue" | "svelte"
+    );
     // Raw-Byte SIMD AhoCorasick Fast-Reject BEFORE full NUL/UTF-8 check or decoding
     if !opts.include_wide_memo
         && opts.custom_keywords.is_empty()
         && !bytes.starts_with(&[0xFF, 0xFE])
         && !bytes.starts_with(&[0xFE, 0xFF])
         && !rules.prefilter_matches_bytes(bytes)
-        && !(opts.include_pii && crate::rules::has_pii_prefilter_bytes(bytes))
+        && !(opts.include_pii
+            && crate::rules::has_pii_prefilter_bytes_for_surface(bytes, allow_tabular_pii))
         && memchr::memchr(0, bytes).is_none()
         && (bytes.is_ascii() || std::str::from_utf8(bytes).is_ok())
     {

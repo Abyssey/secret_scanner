@@ -313,11 +313,20 @@ export function FileDetailInspector({
                     {group.path}
                   </Text>
                 </StackItem>
-                <StackItem size="static">
+                <StackItem
+                  size="static"
+                  data-motion-role="copy-confirm"
+                  data-copied={copied ? "true" : "false"}
+                >
                   <IconButton
                     variant="ghost"
                     size="sm"
-                    icon={<Icon icon={copied ? CheckIcon : ClipboardDocumentIcon} />}
+                    icon={
+                      <Icon
+                        key={copied ? "check" : "copy"}
+                        icon={copied ? CheckIcon : ClipboardDocumentIcon}
+                      />
+                    }
                     label={copied ? "경로 복사됨" : "경로 복사"}
                     tooltip={copied ? "복사됨" : "경로 복사"}
                     onClick={handleCopy}
@@ -335,109 +344,121 @@ export function FileDetailInspector({
             width="100%"
             data-inspector-role="body"
           >
-            <Banner
-              status={bannerStatus}
-              title={bannerTitle}
-              description={bannerDescription}
-              collapsible={false}
-            />
+            <VStack
+              key={group.path}
+              gap={4}
+              width="100%"
+              data-inspector-role="evidence-enter"
+            >
+              <Banner
+                status={bannerStatus}
+                title={bannerTitle}
+                description={bannerDescription}
+                collapsible={false}
+              />
 
-            <HStack hAlign="between" vAlign="center" gap={2}>
-              <Text as="h3" type="label" weight="semibold" color="primary">
-                {`탐지 근거 (${formatCount(group.items.length)}건)`}
-              </Text>
-            </HStack>
+              <HStack hAlign="between" vAlign="center" gap={2}>
+                <Text as="h3" type="label" weight="semibold" color="primary">
+                  {`탐지 근거 (${formatCount(group.items.length)}건)`}
+                </Text>
+              </HStack>
 
-            {group.items.map((item) => {
-              const lineNo = parseLineNumber(item.location);
-              const showSnippet =
-                Boolean(item.masked_match) && item.masked_match !== group.fileName;
-              const snippetParts = showSnippet
-                ? splitMaskedSecretSnippet(item.masked_match)
-                : null;
-              const highlightColor: "red" | "orange" | "yellow" =
-                item.severity === "critical"
-                  ? "red"
-                  : item.severity === "high"
-                    ? "orange"
-                    : "yellow";
+              {group.items.map((item) => {
+                const lineNo = parseLineNumber(item.location);
+                const showSnippet =
+                  Boolean(item.masked_match) && item.masked_match !== group.fileName;
+                const snippetParts = showSnippet
+                  ? splitMaskedSecretSnippet(item.masked_match)
+                  : null;
+                const isPiiItem = item.category === "personal_info";
+                const highlightColor: "red" | "orange" | "yellow" | "purple" = isPiiItem
+                  ? "purple"
+                  : item.severity === "critical"
+                    ? "red"
+                    : item.severity === "high"
+                      ? "orange"
+                      : "yellow";
 
-              return (
-                <VStack key={item.id} gap={1.5}>
-                  <HStack hAlign="between" vAlign="center" gap={2} wrap="wrap">
-                    <StackItem size="fill">
-                      <HStack gap={2} vAlign="center" wrap="wrap">
-                        <Text type="label" weight="semibold">
-                          {item.rule_name}
+                return (
+                  <VStack key={item.id} gap={1.5}>
+                    <HStack hAlign="between" vAlign="center" gap={2} wrap="wrap">
+                      <StackItem size="fill">
+                        <HStack gap={2} vAlign="center" wrap="wrap">
+                          <Text type="label" weight="semibold">
+                            {item.rule_name}
+                          </Text>
+                          {isPiiItem ? (
+                            <Token size="sm" color="purple" label="개인정보" />
+                          ) : null}
+                          {item.paired_id ? (
+                            <Token size="sm" color="red" label={`ID: ${item.paired_id}`} />
+                          ) : null}
+                          {item.severity !== group.maxSeverity ? (
+                            <Badge variant="neutral" label={SEVERITY_LABELS[item.severity]} />
+                          ) : null}
+                        </HStack>
+                      </StackItem>
+                      <StackItem size="static">
+                        <Text type="supporting" color="secondary" hasTabularNumbers>
+                          {item.location}
                         </Text>
-                        {item.paired_id ? (
-                          <Token size="sm" color="red" label={`ID: ${item.paired_id}`} />
-                        ) : null}
-                        {item.severity !== group.maxSeverity ? (
-                          <Badge variant="neutral" label={SEVERITY_LABELS[item.severity]} />
-                        ) : null}
-                      </HStack>
-                    </StackItem>
-                    <StackItem size="static">
-                      <Text type="supporting" color="secondary" hasTabularNumbers>
-                        {item.location}
-                      </Text>
-                    </StackItem>
-                  </HStack>
+                      </StackItem>
+                    </HStack>
 
-                  {showSnippet && snippetParts ? (
-                    <Card variant="muted" padding={0}>
-                      <HStack
-                        gap={3}
-                        vAlign="center"
-                        paddingBlock={2}
-                        paddingInline={3}
-                        width="100%"
-                      >
-                        {lineNo !== null ? (
-                          <StackItem size="static">
-                            <Text type="code" color="secondary" hasTabularNumbers>
-                              {String(lineNo)}
-                            </Text>
+                    {showSnippet && snippetParts ? (
+                      <Card variant="muted" padding={0}>
+                        <HStack
+                          gap={3}
+                          vAlign="center"
+                          paddingBlock={2}
+                          paddingInline={3}
+                          width="100%"
+                        >
+                          {lineNo !== null ? (
+                            <StackItem size="static">
+                              <Text type="code" color="secondary" hasTabularNumbers>
+                                {String(lineNo)}
+                              </Text>
+                            </StackItem>
+                          ) : null}
+                          <StackItem size="fill">
+                            <HStack gap={1} vAlign="center" wrap="wrap">
+                              {snippetParts.prefix.trimEnd() ? (
+                                <Text type="code" color="secondary">
+                                  {snippetParts.prefix.trimEnd()}
+                                </Text>
+                              ) : null}
+                              <Token
+                                size="sm"
+                                color={highlightColor}
+                                label={snippetParts.highlight}
+                              />
+                              {snippetParts.suffix.trimStart() ? (
+                                <Text type="code" color="secondary">
+                                  {snippetParts.suffix.trimStart()}
+                                </Text>
+                              ) : null}
+                            </HStack>
                           </StackItem>
-                        ) : null}
-                        <StackItem size="fill">
-                          <HStack gap={1} vAlign="center" wrap="wrap">
-                            {snippetParts.prefix.trimEnd() ? (
-                              <Text type="code" color="secondary">
-                                {snippetParts.prefix.trimEnd()}
-                              </Text>
-                            ) : null}
-                            <Token
-                              size="sm"
-                              color={highlightColor}
-                              label={snippetParts.highlight}
-                            />
-                            {snippetParts.suffix.trimStart() ? (
-                              <Text type="code" color="secondary">
-                                {snippetParts.suffix.trimStart()}
-                              </Text>
-                            ) : null}
-                          </HStack>
-                        </StackItem>
-                      </HStack>
-                    </Card>
-                  ) : showSnippet ? (
-                    <CodeBlock
-                      code={item.masked_match}
-                      language="plaintext"
-                      hasLineNumbers={lineNo !== null}
-                      startLineNumber={lineNo ?? 1}
-                      highlightLines={undefined}
-                      hasCopyButton={false}
-                      isWrapped
-                      width="100%"
-                      size="sm"
-                    />
-                  ) : null}
-                </VStack>
-              );
-            })}
+                        </HStack>
+                      </Card>
+                    ) : showSnippet ? (
+                      <CodeBlock
+                        code={item.masked_match}
+                        language="plaintext"
+                        hasLineNumbers={lineNo !== null}
+                        startLineNumber={lineNo ?? 1}
+                        highlightLines={undefined}
+                        hasCopyButton={false}
+                        isWrapped
+                        width="100%"
+                        size="sm"
+                      />
+                    ) : null}
+                  </VStack>
+                );
+              })}
+            </VStack>
           </VStack>
         </LayoutContent>
       }

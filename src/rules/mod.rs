@@ -10,7 +10,9 @@ mod memo_layers;
 mod paired_id;
 mod patterns;
 mod pii;
+mod pii_cells;
 mod pii_gov_fin;
+mod pii_prefilter;
 mod pii_profile;
 mod pii_tabular;
 mod structured;
@@ -36,6 +38,7 @@ use self::filename::{is_standalone_memo_ext};
 use self::line_match::{LineMatchCtx, LineMatchOut, match_high_confidence_line};
 use self::memo_layers::{MemoLayerOptions, scan_unlabeled_memo_layers};
 use self::patterns::{build_prefilter, compile_core_regexes};
+use self::pii_tabular::is_tabular_pii_surface;
 use self::structured::{
     StructuredScanCtx, emit_structured_findings, maybe_push_gcp_service_account,
 };
@@ -47,7 +50,9 @@ use self::validators::{
 use self::vendor::{CompiledVendorRule, compile_vendor_rules};
 
 pub use self::filename::check_manual_review_memo;
-pub use self::pii::{has_digit_pii_candidate_bytes, has_pii_prefilter_bytes};
+pub use self::pii_prefilter::{
+    has_digit_pii_candidate_bytes, has_pii_prefilter_bytes, has_pii_prefilter_bytes_for_surface,
+};
 pub use self::validators::{is_placeholder, sanitize_paired_id, shannon_entropy};
 pub use self::vendor::{base62_encode_6, is_valid_github_token_crc32};
 
@@ -175,6 +180,7 @@ pub struct RuleEngine {
     pub(crate) auth_basic: Regex,
     pub(crate) cli_curl_user: Regex,
     pub(crate) cli_pass_flag: Regex,
+    pub(crate) pii: pii_prefilter::PiiMatchers,
 }
 
 struct ScanDriver<'a, 't> {
@@ -245,6 +251,7 @@ impl RuleEngine {
             auth_basic: self.auth_basic.clone(),
             cli_curl_user: self.cli_curl_user.clone(),
             cli_pass_flag: self.cli_pass_flag.clone(),
+            pii: self.pii.clone(),
         }
     }
 
@@ -296,6 +303,7 @@ impl RuleEngine {
             auth_basic: re.auth_basic,
             cli_curl_user: re.cli_curl_user,
             cli_pass_flag: re.cli_pass_flag,
+            pii: pii_prefilter::compile_pii_matchers(),
         }
     }
 
@@ -378,8 +386,9 @@ impl RuleEngine {
         let prep = prepare_text_context(path, text, opts);
         let mut findings = Vec::new();
         let mut state = TextScanState::new();
-        let has_pii_cand =
-            opts.include_pii && pii::has_pii_prefilter_bytes(text.as_bytes());
+        let check_tabular_pii = is_tabular_pii_surface(&prep, opts.section_label);
+        let has_pii_cand = opts.include_pii
+            && has_pii_prefilter_bytes_for_surface(text.as_bytes(), check_tabular_pii);
 
         let drv = ScanDriver {
             path,
@@ -390,7 +399,6 @@ impl RuleEngine {
         let text_has_prefilter = if !self.pack.has_keywordless_rules() {
             let first_mat = self.prefilter.find(text.as_bytes());
             if first_mat.is_none()
-                && !prep.is_tabular
                 && !prep.is_compact_memo_surface
                 && !prep.is_ai_cli
                 && !has_pii_cand
@@ -457,7 +465,7 @@ impl RuleEngine {
             &mut findings,
         );
         if opts.include_pii && findings.len() < 64 {
-            pii::scan_text_pii(text, opts, &prep, &mut findings);
+            pii::scan_text_pii(&self.pii, text, opts, &prep, &mut findings);
             if findings.len() < 64 {
                 pii_tabular::scan_pii_tables_and_profiles(
                     text,
@@ -685,7 +693,7 @@ impl RuleEngine {
         findings: &mut Vec<RawFinding>,
     ) {
         let has_keywordless = self.pack.has_keywordless_rules();
-        let need_a = findings.len() < 64 && prep.is_tabular;
+        let need_a = (has_keywordless || text_has_prefilter) && findings.len() < 64 && prep.is_tabular;
         let need_a2 = prep.allow_explicit_pair_scan
             && (has_keywordless || text_has_prefilter)
             && findings.len() < 64;

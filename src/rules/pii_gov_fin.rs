@@ -4,9 +4,10 @@ use crate::model::{FindingCategory, RawFinding, Severity};
 
 use super::pii::{
     CONFIDENCE_THRESHOLD, LineOffsetTracker, MAX_PII_HITS_PER_RULE, PiiMatchers, PiiScanCtx,
-    clean_span_boundaries, contains_ci, has_any_ci, negative_context_penalty, proximity_slice,
-    same_line_slice, source_or_log_penalty,
+    contains_ci, has_any_ci, negative_context_penalty, proximity_slice, same_line_slice,
+    source_or_log_penalty,
 };
+use super::pii_prefilter::for_each_regex_window_match;
 use super::validators::format_location;
 
 const BANK_ACCOUNT_STRONG_KWS: &[&str] = &[
@@ -157,9 +158,15 @@ fn eval_bank_match(
     true
 }
 
+fn overlaps_sorted_spans(spans: &[(usize, usize)], start: usize, end: usize) -> bool {
+    let idx = spans.partition_point(|&(_, e)| e <= start);
+    idx < spans.len() && spans[idx].0 < end
+}
+
 pub(super) fn scan_bank_accounts(
     m: &PiiMatchers,
     ctx: &PiiScanCtx<'_>,
+    bank_windows: &[(usize, usize)],
     tracker: &mut LineOffsetTracker<'_>,
     out: &mut Vec<RawFinding>,
 ) {
@@ -168,47 +175,49 @@ pub(super) fn scan_bank_accounts(
     }
     let mut hits = 0usize;
     let mut seen_spans: Vec<(usize, usize)> = Vec::new();
-    let bytes = ctx.text.as_bytes();
-    for mat in m.bank_acct_re.find_iter(ctx.text) {
-        if hits >= MAX_PII_HITS_PER_RULE || out.len() >= 64 {
-            break;
-        }
-        if !clean_span_boundaries(bytes, mat.start(), mat.end()) {
-            continue;
-        }
-        let segs: Vec<&str> = mat.as_str().split('-').collect();
-        if segs.len() < 3 || NON_ACCOUNT_PHONE_PREFIXES.contains(&segs[0]) {
-            continue;
-        }
-        if (segs.len() == 3 && segs[0].len() == 3 && segs[1].len() == 2 && segs[2].len() == 5)
-            || (segs.len() == 4
-                && segs[0].len() == 2
-                && segs[1].len() == 2
-                && segs[2].len() == 6
-                && segs[3].len() == 2)
-            || (segs.len() == 4 && segs.iter().all(|s| s.len() == 4))
-        {
-            continue;
-        }
-        seen_spans.push((mat.start(), mat.end()));
-        if eval_bank_match(ctx, (mat.start(), mat.end()), true, tracker, out) {
-            hits += 1;
-        }
-    }
-    for mat in m.bank_compact_re.find_iter(ctx.text) {
-        if hits >= MAX_PII_HITS_PER_RULE || out.len() >= 64 {
-            break;
-        }
-        if !clean_span_boundaries(bytes, mat.start(), mat.end())
-            || seen_spans
-                .iter()
-                .any(|&(s, e)| mat.start() < e && mat.end() > s)
-        {
-            continue;
-        }
-        if eval_bank_match(ctx, (mat.start(), mat.end()), false, tracker, out) {
-            hits += 1;
-        }
+    for_each_regex_window_match(
+        &m.bank_acct_re,
+        ctx.text,
+        false,
+        bank_windows,
+        |raw, abs_s, abs_e| {
+            let segs: Vec<&str> = raw.split('-').collect();
+            if segs.len() < 3 || NON_ACCOUNT_PHONE_PREFIXES.contains(&segs[0]) {
+                return true;
+            }
+            if (segs.len() == 3 && segs[0].len() == 3 && segs[1].len() == 2 && segs[2].len() == 5)
+                || (segs.len() == 4
+                    && segs[0].len() == 2
+                    && segs[1].len() == 2
+                    && segs[2].len() == 6
+                    && segs[3].len() == 2)
+                || (segs.len() == 4 && segs.iter().all(|s| s.len() == 4))
+            {
+                return true;
+            }
+            seen_spans.push((abs_s, abs_e));
+            if eval_bank_match(ctx, (abs_s, abs_e), true, tracker, out) {
+                hits += 1;
+            }
+            hits < MAX_PII_HITS_PER_RULE && out.len() < 64
+        },
+    );
+    if hits < MAX_PII_HITS_PER_RULE && out.len() < 64 {
+        for_each_regex_window_match(
+            &m.bank_compact_re,
+            ctx.text,
+            false,
+            bank_windows,
+            |_, abs_s, abs_e| {
+                if overlaps_sorted_spans(&seen_spans, abs_s, abs_e) {
+                    return true;
+                }
+                if eval_bank_match(ctx, (abs_s, abs_e), false, tracker, out) {
+                    hits += 1;
+                }
+                hits < MAX_PII_HITS_PER_RULE && out.len() < 64
+            },
+        );
     }
 }
 
@@ -217,124 +226,137 @@ const PASSPORT_KWS: &[&str] = &["여권번호", "여권", "passport"];
 pub(super) fn scan_passports(
     m: &PiiMatchers,
     ctx: &PiiScanCtx<'_>,
+    passport_windows: &[(usize, usize)],
     tracker: &mut LineOffsetTracker<'_>,
     out: &mut Vec<RawFinding>,
 ) {
     let mut hits = 0usize;
     let text = ctx.text;
-    let bytes = text.as_bytes();
-    for mat in m.passport_re.find_iter(text) {
-        if hits >= MAX_PII_HITS_PER_RULE || out.len() >= 64 {
-            break;
-        }
-        if !clean_span_boundaries(bytes, mat.start(), mat.end()) {
-            continue;
-        }
-        let tok = mat.as_str();
-        if tok[1..].bytes().filter(u8::is_ascii_digit).all(|b| b == b'0')
-            || tok[1..].bytes().filter(u8::is_ascii_digit).all(|b| b == b'9')
-        {
-            continue;
-        }
-        let win = proximity_slice(text, mat.start(), mat.end(), 300);
-        if !has_any_ci(win, PASSPORT_KWS) {
-            continue;
-        }
-        let same_line_kw = has_any_ci(same_line_slice(text, mat.start(), mat.end()), PASSPORT_KWS);
-        if ctx.prep.line_flags.is_diagnostic_log && !same_line_kw {
-            continue;
-        }
-        let mut score = 85 + negative_context_penalty(text, mat.start(), mat.end(), PASSPORT_KWS);
-        if !(ctx.prep.is_programming_source && contains_ci(win, "여권")) {
-            score += source_or_log_penalty(ctx.prep);
-        }
-        if score < CONFIDENCE_THRESHOLD {
-            continue;
-        }
-        let masked = format!("{}****{}", &tok[..3], &tok[7..9]);
-        let line_no = tracker.line_at(mat.start());
-        out.push(RawFinding {
-            severity: Severity::High,
-            category: FindingCategory::PersonalInfo,
-            rule_id: "pii.passport_no".to_string(),
-            rule_name: "여권번호 노출".to_string(),
-            location: format_location(ctx.opts.section_label, Some(line_no), "문서 본문"),
-            masked_match: masked,
-            paired_id: None,
-            remediation_hint:
-                "고유식별정보(여권번호)가 평문으로 기재되어 있습니다. 출장·비자 처리 완료 후 삭제하거나 암호화하세요."
-                    .to_string(),
-            secret_fp: None,
-        });
-        hits += 1;
-    }
+    for_each_regex_window_match(
+        &m.passport_re,
+        text,
+        false,
+        passport_windows,
+        |tok, abs_s, abs_e| {
+            if tok[1..].bytes().filter(u8::is_ascii_digit).all(|b| b == b'0')
+                || tok[1..].bytes().filter(u8::is_ascii_digit).all(|b| b == b'9')
+            {
+                return true;
+            }
+            let win = proximity_slice(text, abs_s, abs_e, 300);
+            if !has_any_ci(win, PASSPORT_KWS) {
+                return true;
+            }
+            let same_line_kw = has_any_ci(same_line_slice(text, abs_s, abs_e), PASSPORT_KWS);
+            if ctx.prep.line_flags.is_diagnostic_log && !same_line_kw {
+                return true;
+            }
+            let mut score = 85 + negative_context_penalty(text, abs_s, abs_e, PASSPORT_KWS);
+            if !(ctx.prep.is_programming_source && contains_ci(win, "여권")) {
+                score += source_or_log_penalty(ctx.prep);
+            }
+            if score < CONFIDENCE_THRESHOLD {
+                return true;
+            }
+            let masked = format!("{}****{}", &tok[..3], &tok[7..9]);
+            let line_no = tracker.line_at(abs_s);
+            out.push(RawFinding {
+                severity: Severity::High,
+                category: FindingCategory::PersonalInfo,
+                rule_id: "pii.passport_no".to_string(),
+                rule_name: "여권번호 노출".to_string(),
+                location: format_location(ctx.opts.section_label, Some(line_no), "문서 본문"),
+                masked_match: masked,
+                paired_id: None,
+                remediation_hint:
+                    "고유식별정보(여권번호)가 평문으로 기재되어 있습니다. 출장·비자 처리 완료 후 삭제하거나 암호화하세요."
+                        .to_string(),
+                secret_fp: None,
+            });
+            hits += 1;
+            hits < MAX_PII_HITS_PER_RULE && out.len() < 64
+        },
+    );
 }
 
 const DRIVER_KWS: &[&str] = &["운전면허번호", "운전면허증", "운전면허", "면허번호", "driver"];
 
+fn eval_driver_match(
+    ctx: &PiiScanCtx<'_>,
+    (start, end): (usize, usize),
+    raw: &str,
+    tracker: &mut LineOffsetTracker<'_>,
+    out: &mut Vec<RawFinding>,
+) -> bool {
+    let text = ctx.text;
+    let parts: Vec<&str> = raw.split('-').collect();
+    if parts.len() != 4 {
+        return false;
+    }
+    let yy: u8 = parts[1].parse().unwrap_or(255);
+    if !(yy <= 27 || (70..=99).contains(&yy)) {
+        return false;
+    }
+    let mid = parts[2].as_bytes();
+    if mid.iter().all(|&b| b == mid[0]) {
+        return false;
+    }
+    let win = proximity_slice(text, start, end, 300);
+    let is_kor_region = !parts[0].bytes().all(|b| b.is_ascii_digit());
+    let has_kw = has_any_ci(win, DRIVER_KWS);
+    if !is_kor_region && !has_kw {
+        return false;
+    }
+    if ctx.prep.line_flags.is_diagnostic_log
+        && !has_any_ci(same_line_slice(text, start, end), DRIVER_KWS)
+    {
+        return false;
+    }
+    let mut score = if has_kw { 90 } else { 80 };
+    score += negative_context_penalty(text, start, end, DRIVER_KWS);
+    score += source_or_log_penalty(ctx.prep);
+    if score < CONFIDENCE_THRESHOLD {
+        return false;
+    }
+    let masked = format!("{}-{}-******-{}", parts[0], parts[1], parts[3]);
+    let line_no = tracker.line_at(start);
+    out.push(RawFinding {
+        severity: Severity::High,
+        category: FindingCategory::PersonalInfo,
+        rule_id: "pii.driver_license".to_string(),
+        rule_name: "운전면허번호 노출".to_string(),
+        location: format_location(ctx.opts.section_label, Some(line_no), "문서 본문"),
+        masked_match: masked,
+        paired_id: None,
+        remediation_hint:
+            "고유식별정보(운전면허번호)가 포함되어 있습니다. 업무 처리 완료 후 PC에서 삭제하거나 암호화하세요."
+                .to_string(),
+        secret_fp: None,
+    });
+    true
+}
+
 pub(super) fn scan_driver_licenses(
     m: &PiiMatchers,
     ctx: &PiiScanCtx<'_>,
+    has_numeric_driver_hyphen: bool,
+    license_windows: &[(usize, usize)],
     tracker: &mut LineOffsetTracker<'_>,
     out: &mut Vec<RawFinding>,
 ) {
     let mut hits = 0usize;
-    let text = ctx.text;
-    let bytes = text.as_bytes();
-    for mat in m.driver_re.find_iter(text) {
-        if hits >= MAX_PII_HITS_PER_RULE || out.len() >= 64 {
-            break;
-        }
-        if !clean_span_boundaries(bytes, mat.start(), mat.end()) {
-            continue;
-        }
-        let raw = mat.as_str();
-        let parts: Vec<&str> = raw.split('-').collect();
-        if parts.len() != 4 {
-            continue;
-        }
-        let yy: u8 = parts[1].parse().unwrap_or(255);
-        if !(yy <= 27 || (70..=99).contains(&yy)) {
-            continue;
-        }
-        let mid = parts[2].as_bytes();
-        if mid.iter().all(|&b| b == mid[0]) {
-            continue;
-        }
-        let win = proximity_slice(text, mat.start(), mat.end(), 300);
-        let is_kor_region = !parts[0].bytes().all(|b| b.is_ascii_digit());
-        let has_kw = has_any_ci(win, DRIVER_KWS);
-        if !is_kor_region && !has_kw {
-            continue;
-        }
-        if ctx.prep.line_flags.is_diagnostic_log
-            && !has_any_ci(same_line_slice(text, mat.start(), mat.end()), DRIVER_KWS)
-        {
-            continue;
-        }
-        let mut score = if has_kw { 90 } else { 80 };
-        score += negative_context_penalty(text, mat.start(), mat.end(), DRIVER_KWS);
-        score += source_or_log_penalty(ctx.prep);
-        if score < CONFIDENCE_THRESHOLD {
-            continue;
-        }
-        let masked = format!("{}-{}-******-{}", parts[0], parts[1], parts[3]);
-        let line_no = tracker.line_at(mat.start());
-        out.push(RawFinding {
-            severity: Severity::High,
-            category: FindingCategory::PersonalInfo,
-            rule_id: "pii.driver_license".to_string(),
-            rule_name: "운전면허번호 노출".to_string(),
-            location: format_location(ctx.opts.section_label, Some(line_no), "문서 본문"),
-            masked_match: masked,
-            paired_id: None,
-            remediation_hint:
-                "고유식별정보(운전면허번호)가 포함되어 있습니다. 업무 처리 완료 후 PC에서 삭제하거나 암호화하세요."
-                    .to_string(),
-            secret_fp: None,
-        });
-        hits += 1;
-    }
+    for_each_regex_window_match(
+        &m.driver_re,
+        ctx.text,
+        has_numeric_driver_hyphen,
+        license_windows,
+        |raw, abs_s, abs_e| {
+            if eval_driver_match(ctx, (abs_s, abs_e), raw, tracker, out) {
+                hits += 1;
+            }
+            hits < MAX_PII_HITS_PER_RULE && out.len() < 64
+        },
+    );
 }
 
 const NHI_KWS: &[&str] = &["건강보험증", "건강보험", "보험증번호", "건강보험번호"];
@@ -342,6 +364,7 @@ const NHI_KWS: &[&str] = &["건강보험증", "건강보험", "보험증번호",
 pub(super) fn scan_health_insurance(
     m: &PiiMatchers,
     ctx: &PiiScanCtx<'_>,
+    nhi_windows: &[(usize, usize)],
     tracker: &mut LineOffsetTracker<'_>,
     out: &mut Vec<RawFinding>,
 ) {
@@ -350,34 +373,27 @@ pub(super) fn scan_health_insurance(
     }
     let mut hits = 0usize;
     let text = ctx.text;
-    let bytes = text.as_bytes();
-    for mat in m.nhi_re.find_iter(text) {
-        if hits >= MAX_PII_HITS_PER_RULE || out.len() >= 64 {
-            break;
-        }
-        if !clean_span_boundaries(bytes, mat.start(), mat.end()) {
-            continue;
-        }
+    for_each_regex_window_match(&m.nhi_re, text, false, nhi_windows, |raw, abs_s, abs_e| {
         let mut digits = Zeroizing::new(String::with_capacity(11));
-        for b in mat.as_str().bytes().filter(u8::is_ascii_digit) {
+        for b in raw.bytes().filter(u8::is_ascii_digit) {
             digits.push(b as char);
         }
         if digits.len() != 11
             || digits[1..].bytes().all(|b| b == digits.as_bytes()[1])
             || &digits[1..] == "1234567890"
         {
-            continue;
+            return true;
         }
-        let win = proximity_slice(text, mat.start(), mat.end(), 300);
+        let win = proximity_slice(text, abs_s, abs_e, 300);
         if !has_any_ci(win, NHI_KWS) {
-            continue;
+            return true;
         }
-        let score = 80 + negative_context_penalty(text, mat.start(), mat.end(), NHI_KWS);
+        let score = 80 + negative_context_penalty(text, abs_s, abs_e, NHI_KWS);
         if score < CONFIDENCE_THRESHOLD {
-            continue;
+            return true;
         }
         let masked = format!("{}-{}****{}", &digits[..1], &digits[1..3], &digits[7..11]);
-        let line_no = tracker.line_at(mat.start());
+        let line_no = tracker.line_at(abs_s);
         out.push(RawFinding {
             severity: Severity::High,
             category: FindingCategory::PersonalInfo,
@@ -392,5 +408,6 @@ pub(super) fn scan_health_insurance(
             secret_fp: None,
         });
         hits += 1;
-    }
+        hits < MAX_PII_HITS_PER_RULE && out.len() < 64
+    });
 }

@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::io::Read;
 use std::sync::OnceLock;
 
@@ -6,30 +7,42 @@ use flate2::read::ZlibDecoder;
 use memchr::memmem;
 use zeroize::{Zeroize as _, Zeroizing};
 
-const MAX_PDF_STREAM_BYTES: u64 = 512 * 1024;
-const MAX_PDF_COMPRESSED_STREAM_BYTES: usize = 256 * 1024;
-const MAX_TOTAL_PDF_TEXT: usize = 512 * 1024;
+use super::pdf_cmap::{
+    PdfCMap, PdfCMapIndex, build_cmap_index, has_cmap_marker, parse_preceding_obj_id,
+    parse_tounicode_cmap,
+};
+
+const MAX_PDF_STREAM_BYTES: u64 = 2 * 1024 * 1024;
+const MAX_PDF_COMPRESSED_STREAM_BYTES: usize = 1024 * 1024;
+const MAX_TOTAL_PDF_TEXT: usize = 1024 * 1024;
 const MAX_PDF_FALLBACK_BYTES: usize = 65_536;
 const MAX_PDF_LITERAL_BYTES: usize = 64 * 1024;
+const MAX_PDF_DICT_LOOKBACK_BYTES: usize = 2048;
 
 pub fn extract_pdf_sections(bytes: &[u8]) -> Vec<(String, String)> {
-    let mut collected = String::new();
     let stream_finder = memmem::Finder::new(b"stream");
     let endstream_finder = memmem::Finder::new(b"endstream");
     let flate_finder = memmem::Finder::new(b"/FlateDecode");
     let mut decompressed = Zeroizing::new(Vec::new());
 
-    // Extract text from uncompressed / FlateDecode PDF streams while skipping images/fonts/xref
+    // Pass 1: Collect `/ToUnicode` CMaps (may appear anywhere in object order)
+    let cmap_index = collect_pdf_cmaps(
+        bytes,
+        &stream_finder,
+        &endstream_finder,
+        &flate_finder,
+        &mut decompressed,
+    );
+
+    // Pass 2: Extract text from uncompressed / FlateDecode PDF streams while skipping images/fonts/xref
+    let mut collected = String::new();
     let mut pos = 0usize;
     while pos < bytes.len() && collected.len() < MAX_TOTAL_PDF_TEXT {
         let Some(rel_start) = stream_finder.find(&bytes[pos..]) else {
             break;
         };
         let stream_kw = pos + rel_start;
-        let window_start = stream_kw.saturating_sub(1024);
-        let window = &bytes[window_start..stream_kw];
-        let dict_rel = memmem::rfind(window, b"<<").unwrap_or(0);
-        let dict_slice = &window[dict_rel..];
+        let dict_slice = find_enclosing_pdf_dict(bytes, stream_kw);
 
         let mut data_start = stream_kw + b"stream".len();
         if bytes.get(data_start) == Some(&b'\r') {
@@ -52,15 +65,19 @@ pub fn extract_pdf_sections(bytes: &[u8]) -> Vec<(String, String)> {
             && stream_data.len() <= MAX_PDF_COMPRESSED_STREAM_BYTES
         {
             if flate_finder.find(dict_slice).is_some() {
+                decompressed.as_mut_slice().zeroize();
                 decompressed.clear();
                 let mut dec = ZlibDecoder::new(stream_data).take(MAX_PDF_STREAM_BYTES);
                 if (dec.read_to_end(&mut decompressed).is_ok() || !decompressed.is_empty())
+                    && !has_cmap_marker(&decompressed)
                     && has_pdf_text_operator(&decompressed)
                 {
-                    extract_pdf_text_literals(&decompressed, &mut collected);
+                    extract_pdf_text_literals(&decompressed, &cmap_index, &mut collected);
                 }
-            } else if has_pdf_text_operator(stream_data) {
-                extract_pdf_text_literals(stream_data, &mut collected);
+                decompressed.as_mut_slice().zeroize();
+                decompressed.clear();
+            } else if !has_cmap_marker(stream_data) && has_pdf_text_operator(stream_data) {
+                extract_pdf_text_literals(stream_data, &cmap_index, &mut collected);
             }
         }
 
@@ -71,6 +88,7 @@ pub fn extract_pdf_sections(bytes: &[u8]) -> Vec<(String, String)> {
     if collected.trim().is_empty() {
         extract_pdf_text_literals(
             &bytes[..bytes.len().min(MAX_PDF_FALLBACK_BYTES)],
+            &cmap_index,
             &mut collected,
         );
     }
@@ -81,6 +99,96 @@ pub fn extract_pdf_sections(bytes: &[u8]) -> Vec<(String, String)> {
     } else {
         vec![("PDF 본문".to_string(), trimmed)]
     }
+}
+
+fn collect_pdf_cmaps(
+    bytes: &[u8],
+    stream_finder: &memmem::Finder<'_>,
+    endstream_finder: &memmem::Finder<'_>,
+    flate_finder: &memmem::Finder<'_>,
+    decompressed: &mut Zeroizing<Vec<u8>>,
+) -> PdfCMapIndex {
+    let mut cmaps_by_obj: HashMap<u32, PdfCMap> = HashMap::new();
+    let mut merged = PdfCMap::default();
+    let mut pos = 0usize;
+
+    while pos < bytes.len() {
+        let Some(rel_start) = stream_finder.find(&bytes[pos..]) else {
+            break;
+        };
+        let stream_kw = pos + rel_start;
+        let dict_slice = find_enclosing_pdf_dict(bytes, stream_kw);
+        let mut data_start = stream_kw + b"stream".len();
+        if bytes.get(data_start) == Some(&b'\r') {
+            data_start += 1;
+        }
+        if bytes.get(data_start) == Some(&b'\n') {
+            data_start += 1;
+        } else {
+            pos = stream_kw + b"stream".len();
+            continue;
+        }
+        let Some(rel_end) = endstream_finder.find(&bytes[data_start..]) else {
+            break;
+        };
+        let data_end = data_start + rel_end;
+        let stream_data = &bytes[data_start..data_end];
+
+        if !is_non_text_pdf_stream(dict_slice)
+            && stream_data.len() <= MAX_PDF_COMPRESSED_STREAM_BYTES
+        {
+            let cmap_opt = if flate_finder.find(dict_slice).is_some() {
+                decompressed.as_mut_slice().zeroize();
+                decompressed.clear();
+                let mut dec = ZlibDecoder::new(stream_data).take(MAX_PDF_STREAM_BYTES);
+                let ok = dec.read_to_end(decompressed).is_ok() || !decompressed.is_empty();
+                let out = (ok && has_cmap_marker(decompressed))
+                    .then(|| parse_tounicode_cmap(decompressed));
+                decompressed.as_mut_slice().zeroize();
+                decompressed.clear();
+                out
+            } else {
+                has_cmap_marker(stream_data).then(|| parse_tounicode_cmap(stream_data))
+            };
+            if let Some(cmap) = cmap_opt
+                && !cmap.is_empty()
+            {
+                merged.merge_from(&cmap);
+                let dict_offset = stream_kw.saturating_sub(dict_slice.len());
+                if let Some(obj_id) = parse_preceding_obj_id(&bytes[..dict_offset]) {
+                    cmaps_by_obj.insert(obj_id, cmap);
+                }
+            }
+        }
+
+        pos = data_end + b"endstream".len();
+    }
+
+    build_cmap_index(bytes, cmaps_by_obj, merged)
+}
+
+pub(super) fn find_enclosing_pdf_dict(bytes: &[u8], stream_kw: usize) -> &[u8] {
+    let window_start = stream_kw.saturating_sub(MAX_PDF_DICT_LOOKBACK_BYTES);
+    let window = &bytes[window_start..stream_kw];
+    let mut depth = 0usize;
+    let mut i = window.len();
+    while i >= 2 {
+        let pair = &window[i - 2..i];
+        if pair == b">>" {
+            depth += 1;
+            i -= 2;
+        } else if pair == b"<<" {
+            if depth <= 1 {
+                return &window[i - 2..];
+            }
+            depth -= 1;
+            i -= 2;
+        } else {
+            i -= 1;
+        }
+    }
+    let dict_rel = memmem::rfind(window, b"<<").unwrap_or(0);
+    &window[dict_rel..]
 }
 
 #[inline]
@@ -102,7 +210,6 @@ fn is_non_text_pdf_stream(dict: &[u8]) -> bool {
             b"/ColorSpace".as_slice(),
             b"/SMask".as_slice(),
             b"/ImageMask".as_slice(),
-            b"/DecodeParms".as_slice(),
             b"/Length1".as_slice(),
             b"/Length2".as_slice(),
             b"/Length3".as_slice(),
@@ -129,46 +236,62 @@ fn is_non_text_pdf_stream(dict: &[u8]) -> bool {
     ac.is_match(dict)
 }
 
-fn extract_pdf_text_literals(stream: &[u8], out: &mut String) {
+fn consume_pdf_paren_literal(
+    stream: &[u8],
+    open_paren: usize,
+    literal_buf: &mut Zeroizing<Vec<u8>>,
+) -> usize {
+    literal_buf.as_mut_slice().zeroize();
+    literal_buf.clear();
+    let mut i = open_paren + 1;
+    let mut depth = 1usize;
+    while i < stream.len() && depth > 0 && literal_buf.len() < MAX_PDF_LITERAL_BYTES {
+        let ch = stream[i];
+        if ch == b'\\' && i + 1 < stream.len() {
+            let next = stream[i + 1];
+            match next {
+                b'n' => literal_buf.push(b'\n'),
+                b'r' => literal_buf.push(b'\r'),
+                b't' => literal_buf.push(b'\t'),
+                _ => literal_buf.push(next),
+            }
+            i += 2;
+            continue;
+        }
+        if ch == b'(' {
+            depth += 1;
+            literal_buf.push(ch);
+        } else if ch == b')' {
+            depth -= 1;
+            if depth > 0 {
+                literal_buf.push(ch);
+            }
+        } else {
+            literal_buf.push(ch);
+        }
+        i += 1;
+    }
+    i
+}
+
+fn extract_pdf_text_literals(stream: &[u8], cmap_index: &PdfCMapIndex, out: &mut String) {
     let mut i = 0usize;
     let mut in_tj_array = false;
+    let mut current_font: Option<String> = None;
     let mut literal_buf = Zeroizing::new(Vec::with_capacity(256));
     let mut printable_buf = Zeroizing::new(String::with_capacity(256));
 
     while i < stream.len() && out.len() < MAX_TOTAL_PDF_TEXT {
         let b = stream[i];
-        if b == b'(' {
-            literal_buf.as_mut_slice().zeroize();
-            literal_buf.clear();
-            i += 1;
-            let mut depth = 1usize;
-            while i < stream.len() && depth > 0 && literal_buf.len() < MAX_PDF_LITERAL_BYTES {
-                let ch = stream[i];
-                if ch == b'\\' && i + 1 < stream.len() {
-                    let next = stream[i + 1];
-                    match next {
-                        b'n' => literal_buf.push(b'\n'),
-                        b'r' => literal_buf.push(b'\r'),
-                        b't' => literal_buf.push(b'\t'),
-                        b'(' | b')' | b'\\' => literal_buf.push(next),
-                        _ => literal_buf.push(next),
-                    }
-                    i += 2;
-                    continue;
-                }
-                if ch == b'(' {
-                    depth += 1;
-                    literal_buf.push(ch);
-                } else if ch == b')' {
-                    depth -= 1;
-                    if depth > 0 {
-                        literal_buf.push(ch);
-                    }
-                } else {
-                    literal_buf.push(ch);
-                }
-                i += 1;
+        if b == b'/' {
+            if let Some((font_name, after_tf)) = parse_font_tf_op(stream, i) {
+                current_font = Some(font_name);
+                i = after_tf;
+                continue;
             }
+            i += 1;
+        } else if b == b'(' {
+            i = consume_pdf_paren_literal(stream, i, &mut literal_buf);
             if !literal_buf.is_empty() {
                 append_decoded_pdf_bytes(&literal_buf, &mut printable_buf, out, !in_tj_array);
             }
@@ -176,7 +299,13 @@ fn extract_pdf_text_literals(stream: &[u8], out: &mut String) {
             if let Some((hex_bytes, next_i)) = decode_pdf_hex_string(stream, i + 1) {
                 let hex_zero = Zeroizing::new(hex_bytes);
                 if !hex_zero.is_empty() {
-                    append_decoded_pdf_bytes(&hex_zero, &mut printable_buf, out, !in_tj_array);
+                    if let Some(decoded) =
+                        try_decode_with_cmap(&hex_zero, current_font.as_deref(), cmap_index)
+                    {
+                        push_filtered_text(&decoded, &mut printable_buf, out, !in_tj_array);
+                    } else {
+                        append_decoded_pdf_bytes(&hex_zero, &mut printable_buf, out, !in_tj_array);
+                    }
                 }
                 i = next_i;
             } else {
@@ -225,6 +354,76 @@ fn extract_pdf_text_literals(stream: &[u8], out: &mut String) {
             i += 1;
         }
     }
+}
+
+fn parse_font_tf_op(stream: &[u8], slash_pos: usize) -> Option<(String, usize)> {
+    let mut i = slash_pos + 1;
+    let name_start = i;
+    while i < stream.len()
+        && i - name_start < 32
+        && (stream[i].is_ascii_alphanumeric() || matches!(stream[i], b'_' | b'-' | b'+'))
+    {
+        i += 1;
+    }
+    if i == name_start {
+        return None;
+    }
+    let name = std::str::from_utf8(&stream[name_start..i]).ok()?;
+    while i < stream.len() && stream[i].is_ascii_whitespace() {
+        i += 1;
+    }
+    let size_start = i;
+    if stream.get(i) == Some(&b'-') {
+        i += 1;
+    }
+    let mut digits = 0usize;
+    while i < stream.len() && (stream[i].is_ascii_digit() || stream[i] == b'.') {
+        if stream[i].is_ascii_digit() {
+            digits += 1;
+        }
+        i += 1;
+    }
+    if digits == 0 || i == size_start {
+        return None;
+    }
+    while i < stream.len() && stream[i].is_ascii_whitespace() {
+        i += 1;
+    }
+    if stream.get(i..i + 2) == Some(b"Tf")
+        && stream
+            .get(i + 2)
+            .is_none_or(|&next| next.is_ascii_whitespace() || matches!(next, b'/' | b'<' | b'(' | b'['))
+    {
+        Some((name.to_string(), i + 2))
+    } else {
+        None
+    }
+}
+
+fn try_decode_with_cmap(
+    raw: &[u8],
+    current_font: Option<&str>,
+    cmap_index: &PdfCMapIndex,
+) -> Option<String> {
+    if raw.starts_with(&[0xFE, 0xFF]) {
+        return None;
+    }
+    if let Some(alias) = current_font
+        && let Some(cmap) = cmap_index.resolve_font(alias)
+        && let Some((decoded, hits, total)) = cmap.decode_hex_bytes(raw)
+        && hits > 0
+        && hits * 2 >= total
+    {
+        return Some(decoded);
+    }
+    if !cmap_index.merged_fallback.is_empty()
+        && let Some((decoded, hits, total)) = cmap_index.merged_fallback.decode_hex_bytes(raw)
+        && hits > 0
+        && (hits == total || (hits * 2 >= total && !is_valid_bomless_utf16be(raw)))
+    {
+        return Some(decoded);
+    }
+    None
 }
 
 fn decode_pdf_hex_string(stream: &[u8], start: usize) -> Option<(Vec<u8>, usize)> {
@@ -344,9 +543,11 @@ fn push_filtered_text(
     let trimmed = printable_buf.trim();
     if !trimmed.is_empty() {
         out.push_str(trimmed);
-        if trailing_space {
+        if trailing_space || printable_buf.ends_with(' ') {
             out.push(' ');
         }
+    } else if !trailing_space && printable_buf.contains(' ') && !out.is_empty() && !out.ends_with([' ', '\n', '\t']) {
+        out.push(' ');
     }
     printable_buf.zeroize();
     printable_buf.clear();
@@ -370,7 +571,9 @@ fn append_decoded_pdf_bytes(
         return;
     }
 
-    if let Ok(s) = std::str::from_utf8(raw) {
+    if !raw.contains(&0)
+        && let Ok(s) = std::str::from_utf8(raw)
+    {
         push_filtered_text(s, printable_buf, out, trailing_space);
         return;
     }

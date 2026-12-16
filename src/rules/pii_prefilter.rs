@@ -1,0 +1,533 @@
+use std::sync::{Arc, OnceLock};
+
+use aho_corasick::{AhoCorasick, AhoCorasickBuilder};
+use memchr::memchr_iter;
+use regex::Regex;
+
+use super::validators::{snap_ceil_char, snap_floor_char};
+
+const KW_WINDOW_RADIUS: usize = 360;
+const FULL_SCAN_FAST_THRESHOLD: usize = 2048;
+
+pub(super) const KW_RRN: u8 = 1 << 0;
+pub(super) const KW_CARD: u8 = 1 << 1;
+pub(super) const KW_BANK: u8 = 1 << 2;
+pub(super) const KW_PASSPORT: u8 = 1 << 3;
+pub(super) const KW_LICENSE: u8 = 1 << 4;
+pub(super) const KW_NHI: u8 = 1 << 5;
+
+pub(super) const DIGIT_RRN_HYPHEN: u8 = 1 << 0;
+pub(super) const DIGIT_CARD_HYPHEN: u8 = 1 << 1;
+pub(super) const DIGIT_DRIVER_HYPHEN: u8 = 1 << 2;
+
+#[derive(Clone)]
+pub(crate) struct PiiMatchers {
+    kw_ac: AhoCorasick,
+    kw_bits: Arc<[u8]>,
+    pub(super) rrn_hyphen_re: Regex,
+    pub(super) rrn_compact_re: Regex,
+    pub(super) card_delim_re: Regex,
+    pub(super) card_compact_re: Regex,
+    pub(super) bank_acct_re: Regex,
+    pub(super) bank_compact_re: Regex,
+    pub(super) passport_re: Regex,
+    pub(super) driver_re: Regex,
+    pub(super) nhi_re: Regex,
+}
+
+pub(crate) fn compile_pii_matchers() -> PiiMatchers {
+    let specs: &[(&str, u8)] = &[
+        ("주민", KW_RRN),
+        ("외국인등록", KW_RRN),
+        ("생년월일", KW_RRN),
+        ("원천징수", KW_RRN),
+        ("연말정산", KW_RRN),
+        ("jumin", KW_RRN),
+        ("resident", KW_RRN),
+        ("rrn", KW_RRN),
+        ("카드", KW_CARD),
+        ("결제", KW_CARD),
+        ("유효기간", KW_CARD),
+        ("card", KW_CARD),
+        ("cvv", KW_CARD),
+        ("cvc", KW_CARD),
+        ("계좌", KW_BANK),
+        ("은행", KW_BANK),
+        ("뱅크", KW_BANK),
+        ("예금주", KW_BANK),
+        ("통장", KW_BANK),
+        ("우체국", KW_BANK),
+        ("새마을금고", KW_BANK),
+        ("신협", KW_BANK),
+        ("수협", KW_BANK),
+        ("kb국민", KW_BANK),
+        ("sc제일", KW_BANK),
+        ("여권", KW_PASSPORT),
+        ("passport", KW_PASSPORT),
+        ("운전면허", KW_LICENSE),
+        ("면허번호", KW_LICENSE),
+        ("driver", KW_LICENSE),
+        ("서울-", KW_LICENSE),
+        ("부산-", KW_LICENSE),
+        ("경기-", KW_LICENSE),
+        ("경기남부-", KW_LICENSE),
+        ("경기북부-", KW_LICENSE),
+        ("인천-", KW_LICENSE),
+        ("대구-", KW_LICENSE),
+        ("광주-", KW_LICENSE),
+        ("대전-", KW_LICENSE),
+        ("울산-", KW_LICENSE),
+        ("강원-", KW_LICENSE),
+        ("충북-", KW_LICENSE),
+        ("충남-", KW_LICENSE),
+        ("전북-", KW_LICENSE),
+        ("전남-", KW_LICENSE),
+        ("경북-", KW_LICENSE),
+        ("경남-", KW_LICENSE),
+        ("제주-", KW_LICENSE),
+        ("건강보험", KW_NHI),
+        ("보험증", KW_NHI),
+    ];
+    let kws: Vec<&str> = specs.iter().map(|&(k, _)| k).collect();
+    let kw_bits: Vec<u8> = specs.iter().map(|&(_, b)| b).collect();
+    let kw_ac = AhoCorasickBuilder::new()
+        .ascii_case_insensitive(true)
+        .build(&kws)
+        .expect("valid PII keyword AhoCorasick");
+    PiiMatchers {
+        kw_ac,
+        kw_bits: Arc::from(kw_bits),
+        rrn_hyphen_re: Regex::new(r"\d{6}\s*-\s*[1-8]\d{6}").expect("rrn hyphen regex"),
+        rrn_compact_re: Regex::new(r"\d{6}[1-8]\d{6}").expect("rrn compact regex"),
+        card_delim_re: Regex::new(
+            r"\d{4}-\d{4}-\d{4}-\d{4}|\d{4} \d{4} \d{4} \d{4}|\d{4}-\d{6}-\d{5}|\d{4} \d{6} \d{5}",
+        )
+        .expect("card delim regex"),
+        card_compact_re: Regex::new(r"\d{15,16}").expect("card compact regex"),
+        bank_acct_re: Regex::new(r"\d{2,6}-\d{2,7}-\d{1,7}(?:-\d{1,6})?")
+            .expect("bank account regex"),
+        bank_compact_re: Regex::new(r"\d{11,14}").expect("bank compact regex"),
+        passport_re: Regex::new(r"(?-i:[MSRGD])(?:\d{8}|\d{3}[A-HJ-NP-Z]\d{4})")
+            .expect("passport regex"),
+        driver_re: Regex::new(
+            r"(?:(?:1[1-9]|2[0-6]|28)|(?:서울|부산|경기남부|경기북부|경기|강원|충북|충남|전북|전남|경북|경남|제주|대구|인천|광주|대전|울산))-\d{2}-\d{6}-\d{2}",
+        )
+        .expect("driver license regex"),
+        nhi_re: Regex::new(r"[1-8]-?\d{10}").expect("nhi regex"),
+    }
+}
+
+fn pii_prefilter_ac() -> &'static AhoCorasick {
+    static AC: OnceLock<AhoCorasick> = OnceLock::new();
+    AC.get_or_init(|| {
+        // Track A entity/document keywords + specific table/profile tokens (table headers alone
+        // without identity+secondary pairs are filtered separately by `has_tabular_or_profile_header_pair`).
+        const PATS: &[&str] = &[
+            "주민", "외국인등록", "생년월일", "원천징수", "연말정산", "jumin", "resident", "rrn",
+            "카드", "결제", "유효기간", "cvv", "cvc",
+            "계좌", "은행", "뱅크", "예금주", "통장", "우체국", "새마을금고", "신협", "수협",
+            "kb국민", "sc제일",
+            "여권", "passport",
+            "운전면허", "면허번호", "서울-", "부산-", "경기-", "경기남부-", "경기북부-",
+            "인천-", "대구-", "광주-", "대전-", "울산-", "강원-", "충북-", "충남-", "전북-", "전남-",
+            "경북-", "경남-", "제주-",
+            "건강보험", "보험증",
+            // High-specificity table/profile identity tokens (must pair with a secondary field inside tabular gate)
+            "성명", "성 명", "사원명", "직원명", "임직원", "가입자", "지원자", "이력서", "인사카드",
+            "fullname", "full_name", "employeename", "employee_name", "staffname", "staff_name",
+            "사번", "직번", "empno", "emp_no", "employeeid", "employee_id", "staffid", "staff_id",
+        ];
+        AhoCorasickBuilder::new()
+            .ascii_case_insensitive(true)
+            .build(PATS)
+            .expect("valid unified PII prefilter AhoCorasick")
+    })
+}
+
+fn has_card_digit_shape(bytes: &[u8]) -> bool {
+    let mut run = 0usize;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i].is_ascii_digit() {
+            run += 1;
+            if run >= 15 {
+                return true;
+            }
+        } else {
+            if run == 4
+                && matches!(bytes[i], b'-' | b' ')
+                && i + 4 < bytes.len()
+                && bytes[i + 1..i + 5].iter().all(u8::is_ascii_digit)
+            {
+                return true;
+            }
+            run = 0;
+        }
+        i += 1;
+    }
+    false
+}
+
+fn has_bank_digit_shape(bytes: &[u8]) -> bool {
+    let mut run = 0usize;
+    for i in 0..bytes.len() {
+        if bytes[i].is_ascii_digit() {
+            run += 1;
+            if run >= 11 {
+                return true;
+            }
+        } else {
+            if run >= 2
+                && bytes[i] == b'-'
+                && i + 2 < bytes.len()
+                && bytes[i + 1].is_ascii_digit()
+                && bytes[i + 2].is_ascii_digit()
+            {
+                return true;
+            }
+            run = 0;
+        }
+    }
+    false
+}
+
+fn max_contiguous_digit_run(bytes: &[u8]) -> usize {
+    let mut best = 0usize;
+    let mut cur = 0usize;
+    for &b in bytes {
+        if b.is_ascii_digit() {
+            cur += 1;
+            best = best.max(cur);
+            if best >= 15 {
+                return best;
+            }
+        } else {
+            cur = 0;
+        }
+    }
+    best
+}
+
+fn slice_matches_card_digit_shape(bytes: &[u8]) -> bool {
+    has_card_digit_shape(bytes)
+}
+
+fn english_card_prefilter_candidate(bytes: &[u8]) -> bool {
+    static CARD_AC: OnceLock<AhoCorasick> = OnceLock::new();
+    let ac = CARD_AC.get_or_init(|| {
+        AhoCorasickBuilder::new()
+            .ascii_case_insensitive(true)
+            .build(["card"])
+            .expect("valid card keyword AhoCorasick")
+    });
+    let mut checked_until = 0usize;
+    for mat in ac.find_iter(bytes) {
+        let ws = mat.start().saturating_sub(KW_WINDOW_RADIUS);
+        let we = mat.end().saturating_add(KW_WINDOW_RADIUS).min(bytes.len());
+        if we <= checked_until {
+            continue;
+        }
+        let scan_start = ws.max(checked_until.saturating_sub(24));
+        if slice_matches_card_digit_shape(&bytes[scan_start..we]) {
+            return true;
+        }
+        checked_until = we;
+    }
+    false
+}
+
+/// Fast SIMD prefilter combining structured digit-shape candidates with unified Track A/B PII
+/// keywords so UTF-8 plaintext/CSV documents never bypass PII or employee roster inspection while
+/// ignoring common web/code English tokens (`bank`, `.card`, `driver`, `mobile`) and prose without
+/// a matching table/profile identity+contact pair.
+pub fn has_pii_prefilter_bytes(bytes: &[u8]) -> bool {
+    has_pii_prefilter_bytes_for_surface(bytes, true)
+}
+
+pub fn has_pii_prefilter_bytes_for_surface(bytes: &[u8], check_tabular_headers: bool) -> bool {
+    scan_digit_pii_candidate_bits(bytes) != 0
+        || pii_prefilter_ac().is_match(bytes)
+        || (check_tabular_headers && super::pii_tabular::has_tabular_or_profile_header_pair(bytes))
+        || english_card_prefilter_candidate(bytes)
+}
+
+/// Ultra-fast SIMD `memchr('-', bytes)` byte pre-check so unlabeled RRNs/FRNs and formatted payment
+/// cards trigger inspection without penalizing non-PII source code or text files.
+pub fn has_digit_pii_candidate_bytes(bytes: &[u8]) -> bool {
+    scan_digit_pii_candidate_bits(bytes) != 0
+}
+
+pub(super) fn scan_digit_pii_candidate_bits(bytes: &[u8]) -> u8 {
+    let mut bits = 0u8;
+    for idx in memchr_iter(b'-', bytes) {
+        if (bits & DIGIT_RRN_HYPHEN) == 0 && is_rrn_hyphen_byte_candidate(bytes, idx) {
+            bits |= DIGIT_RRN_HYPHEN;
+        }
+        if (bits & DIGIT_CARD_HYPHEN) == 0 && is_card_hyphen_byte_candidate(bytes, idx) {
+            bits |= DIGIT_CARD_HYPHEN;
+        }
+        if (bits & DIGIT_DRIVER_HYPHEN) == 0 && is_driver_hyphen_byte_candidate(bytes, idx) {
+            bits |= DIGIT_DRIVER_HYPHEN;
+        }
+        if bits == (DIGIT_RRN_HYPHEN | DIGIT_CARD_HYPHEN | DIGIT_DRIVER_HYPHEN) {
+            break;
+        }
+    }
+    bits
+}
+
+#[inline]
+fn is_bad_left_boundary(bytes: &[u8], start: usize) -> bool {
+    start > 0 && {
+        let prev = bytes[start - 1];
+        prev.is_ascii_alphanumeric() || matches!(prev, b'-' | b'_' | b'/' | b'.')
+    }
+}
+
+#[inline]
+fn is_bad_right_boundary(bytes: &[u8], end: usize) -> bool {
+    end < bytes.len() && {
+        let next = bytes[end];
+        next.is_ascii_alphanumeric()
+            || matches!(next, b'-' | b'_' | b'/')
+            || (next == b'.' && bytes.get(end + 1).is_some_and(u8::is_ascii_alphanumeric))
+    }
+}
+
+#[inline]
+pub(super) fn clean_span_boundaries(bytes: &[u8], start: usize, end: usize) -> bool {
+    !is_bad_left_boundary(bytes, start) && !is_bad_right_boundary(bytes, end)
+}
+
+#[inline]
+fn is_rrn_hyphen_byte_candidate(bytes: &[u8], dash_idx: usize) -> bool {
+    if dash_idx < 6 || dash_idx + 7 >= bytes.len() {
+        return false;
+    }
+    let start = dash_idx - 6;
+    let end = dash_idx + 8;
+    if !clean_span_boundaries(bytes, start, end) {
+        return false;
+    }
+    if !bytes[start..dash_idx].iter().all(u8::is_ascii_digit)
+        || !(b'1'..=b'8').contains(&bytes[dash_idx + 1])
+        || !bytes[dash_idx + 2..end].iter().all(u8::is_ascii_digit)
+    {
+        return false;
+    }
+    let mm = (bytes[start + 2] - b'0') * 10 + (bytes[start + 3] - b'0');
+    let dd = (bytes[start + 4] - b'0') * 10 + (bytes[start + 5] - b'0');
+    (1..=12).contains(&mm) && (1..=31).contains(&dd)
+}
+
+#[inline]
+fn is_card_hyphen_byte_candidate(bytes: &[u8], dash_idx: usize) -> bool {
+    if dash_idx < 4 {
+        return false;
+    }
+    let start = dash_idx - 4;
+    if is_bad_left_boundary(bytes, start)
+        || !bytes[start..dash_idx].iter().all(u8::is_ascii_digit)
+        || !matches!(bytes[start], b'2'..=b'6' | b'9')
+    {
+        return false;
+    }
+    if dash_idx + 14 < bytes.len()
+        && bytes[dash_idx + 5] == b'-'
+        && bytes[dash_idx + 10] == b'-'
+        && bytes[dash_idx + 1..dash_idx + 5]
+            .iter()
+            .all(u8::is_ascii_digit)
+        && bytes[dash_idx + 6..dash_idx + 10]
+            .iter()
+            .all(u8::is_ascii_digit)
+        && bytes[dash_idx + 11..dash_idx + 15]
+            .iter()
+            .all(u8::is_ascii_digit)
+        && !is_bad_right_boundary(bytes, dash_idx + 15)
+    {
+        return true;
+    }
+    dash_idx + 13 < bytes.len()
+        && bytes[dash_idx + 7] == b'-'
+        && bytes[dash_idx + 1..dash_idx + 7]
+            .iter()
+            .all(u8::is_ascii_digit)
+        && bytes[dash_idx + 8..dash_idx + 13]
+            .iter()
+            .all(u8::is_ascii_digit)
+        && !is_bad_right_boundary(bytes, dash_idx + 13)
+}
+
+#[inline]
+fn is_driver_hyphen_byte_candidate(bytes: &[u8], dash_idx: usize) -> bool {
+    if dash_idx < 2 || dash_idx + 12 >= bytes.len() {
+        return false;
+    }
+    let start = dash_idx - 2;
+    let end = dash_idx + 13;
+    if !clean_span_boundaries(bytes, start, end) {
+        return false;
+    }
+    bytes[start].is_ascii_digit()
+        && bytes[start + 1].is_ascii_digit()
+        && bytes[dash_idx + 1].is_ascii_digit()
+        && bytes[dash_idx + 2].is_ascii_digit()
+        && bytes[dash_idx + 3] == b'-'
+        && bytes[dash_idx + 4..dash_idx + 10]
+            .iter()
+            .all(u8::is_ascii_digit)
+        && bytes[dash_idx + 10] == b'-'
+        && bytes[dash_idx + 11].is_ascii_digit()
+        && bytes[dash_idx + 12].is_ascii_digit()
+}
+
+fn window_matches_digit_shape(slice: &[u8], bit: u8) -> bool {
+    match bit {
+        KW_RRN => {
+            let max_run = max_contiguous_digit_run(slice);
+            max_run >= 13 || (max_run >= 6 && slice.contains(&b'-'))
+        }
+        KW_CARD => has_card_digit_shape(slice),
+        KW_BANK => has_bank_digit_shape(slice),
+        KW_PASSPORT => slice
+            .windows(4)
+            .any(|w| matches!(w[0], b'M' | b'S' | b'R' | b'G' | b'D') && w[1..4].iter().all(u8::is_ascii_digit)),
+        KW_LICENSE => max_contiguous_digit_run(slice) >= 6 && slice.contains(&b'-'),
+        KW_NHI => max_contiguous_digit_run(slice) >= 10,
+        _ => false,
+    }
+}
+
+fn push_merged_window(
+    windows: &mut Vec<(usize, usize)>,
+    text: &str,
+    start: usize,
+    end: usize,
+    radius: usize,
+) {
+    let ws = snap_floor_char(text, start.saturating_sub(radius));
+    let we = snap_ceil_char(text, end.saturating_add(radius).min(text.len()));
+    if let Some(&mut (ref mut prev_s, ref mut prev_e)) = windows.last_mut()
+        && ws <= *prev_e
+    {
+        *prev_s = (*prev_s).min(ws);
+        *prev_e = (*prev_e).max(we);
+    } else {
+        windows.push((ws, we));
+    }
+}
+
+pub(super) struct PiiKeywordWindows {
+    pub(super) rrn: Vec<(usize, usize)>,
+    pub(super) card: Vec<(usize, usize)>,
+    pub(super) bank: Vec<(usize, usize)>,
+    pub(super) passport: Vec<(usize, usize)>,
+    pub(super) license: Vec<(usize, usize)>,
+    pub(super) nhi: Vec<(usize, usize)>,
+}
+
+impl PiiKeywordWindows {
+    pub(super) fn from_text(m: &PiiMatchers, text: &str) -> (u8, Self) {
+        let bytes = text.as_bytes();
+        let mut kw_hints = 0u8;
+        let small_doc = text.len() <= FULL_SCAN_FAST_THRESHOLD;
+        let mut windows = Self {
+            rrn: Vec::new(),
+            card: Vec::new(),
+            bank: Vec::new(),
+            passport: Vec::new(),
+            license: Vec::new(),
+            nhi: Vec::new(),
+        };
+        const KW_BITS_ORDER: [u8; 6] = [
+            KW_RRN, KW_CARD, KW_BANK, KW_PASSPORT, KW_LICENSE, KW_NHI,
+        ];
+        let mut last_checked_until = [0usize; 6];
+        for mat in m.kw_ac.find_iter(bytes) {
+            let bits = m.kw_bits[mat.pattern().as_usize()];
+            kw_hints |= bits;
+            if small_doc {
+                continue;
+            }
+            let ws = mat.start().saturating_sub(KW_WINDOW_RADIUS);
+            let we = mat.end().saturating_add(KW_WINDOW_RADIUS).min(bytes.len());
+            let mut buckets = [
+                &mut windows.rrn,
+                &mut windows.card,
+                &mut windows.bank,
+                &mut windows.passport,
+                &mut windows.license,
+                &mut windows.nhi,
+            ];
+            for (idx, (&bit, bucket)) in KW_BITS_ORDER.iter().zip(buckets.iter_mut()).enumerate() {
+                if (bits & bit) == 0 {
+                    continue;
+                }
+                if we <= last_checked_until[idx] && bucket.last().is_none_or(|&(_, pe)| pe < ws) {
+                    continue;
+                }
+                let scan_start = if bucket.last().is_some_and(|&(_, pe)| pe >= ws) {
+                    ws
+                } else {
+                    ws.max(last_checked_until[idx].saturating_sub(24))
+                };
+                if window_matches_digit_shape(&bytes[scan_start..we], bit) {
+                    push_merged_window(bucket, text, mat.start(), mat.end(), KW_WINDOW_RADIUS);
+                } else {
+                    last_checked_until[idx] = we;
+                }
+            }
+        }
+        if small_doc {
+            let full = (0, text.len());
+            let mut buckets = [
+                &mut windows.rrn,
+                &mut windows.card,
+                &mut windows.bank,
+                &mut windows.passport,
+                &mut windows.license,
+                &mut windows.nhi,
+            ];
+            for (&bit, bucket) in KW_BITS_ORDER.iter().zip(buckets.iter_mut()) {
+                if (kw_hints & bit) != 0 {
+                    bucket.push(full);
+                }
+            }
+        }
+        (kw_hints, windows)
+    }
+}
+
+pub(super) fn for_each_regex_window_match<'t>(
+    re: &Regex,
+    text: &'t str,
+    full_scan: bool,
+    windows: &[(usize, usize)],
+    mut on_match: impl FnMut(&'t str, usize, usize) -> bool,
+) {
+    let bytes = text.as_bytes();
+    if full_scan {
+        for mat in re.find_iter(text) {
+            if !clean_span_boundaries(bytes, mat.start(), mat.end()) {
+                continue;
+            }
+            if !on_match(mat.as_str(), mat.start(), mat.end()) {
+                break;
+            }
+        }
+        return;
+    }
+    for &(ws, we) in windows {
+        for mat in re.find_iter(&text[ws..we]) {
+            let abs_s = ws + mat.start();
+            let abs_e = ws + mat.end();
+            if !clean_span_boundaries(bytes, abs_s, abs_e) {
+                continue;
+            }
+            if !on_match(mat.as_str(), abs_s, abs_e) {
+                return;
+            }
+        }
+    }
+}

@@ -1,256 +1,22 @@
-use std::sync::OnceLock;
-
-use aho_corasick::{AhoCorasick, AhoCorasickBuilder};
-use memchr::memchr_iter;
-use regex::Regex;
+use memchr::{memchr_iter, memmem};
 use zeroize::Zeroizing;
 
 use crate::model::{FindingCategory, RawFinding, Severity};
 
 use super::TextScanOptions;
 use super::context::PreparedTextContext;
+pub(super) use super::pii_prefilter::PiiMatchers;
+use super::pii_prefilter::{
+    DIGIT_CARD_HYPHEN, DIGIT_DRIVER_HYPHEN, DIGIT_RRN_HYPHEN, PiiKeywordWindows,
+    for_each_regex_window_match, scan_digit_pii_candidate_bits,
+};
 use super::validators::{format_location, snap_ceil_char, snap_floor_char};
 
 pub(super) const CONFIDENCE_THRESHOLD: i32 = 75;
 pub(super) const MAX_PII_HITS_PER_RULE: usize = 8;
 
-const KW_RRN: u8 = 1 << 0;
-const KW_CARD: u8 = 1 << 1;
-const KW_BANK: u8 = 1 << 2;
-const KW_PASSPORT: u8 = 1 << 3;
-const KW_LICENSE: u8 = 1 << 4;
-const KW_NHI: u8 = 1 << 5;
-
-pub(super) struct PiiMatchers {
-    kw_ac: AhoCorasick,
-    kw_bits: Vec<u8>,
-    rrn_hyphen_re: Regex,
-    rrn_compact_re: Regex,
-    card_delim_re: Regex,
-    card_compact_re: Regex,
-    pub(super) bank_acct_re: Regex,
-    pub(super) bank_compact_re: Regex,
-    pub(super) passport_re: Regex,
-    pub(super) driver_re: Regex,
-    pub(super) nhi_re: Regex,
-}
-
-fn pii_matchers() -> &'static PiiMatchers {
-    static MATCHERS: OnceLock<PiiMatchers> = OnceLock::new();
-    MATCHERS.get_or_init(|| {
-        let specs: &[(&str, u8)] = &[
-            ("주민", KW_RRN),
-            ("외국인등록", KW_RRN),
-            ("생년월일", KW_RRN),
-            ("원천징수", KW_RRN),
-            ("연말정산", KW_RRN),
-            ("jumin", KW_RRN),
-            ("resident", KW_RRN),
-            ("rrn", KW_RRN),
-            ("카드", KW_CARD),
-            ("결제", KW_CARD),
-            ("유효기간", KW_CARD),
-            ("card", KW_CARD),
-            ("cvv", KW_CARD),
-            ("cvc", KW_CARD),
-            ("계좌", KW_BANK),
-            ("은행", KW_BANK),
-            ("뱅크", KW_BANK),
-            ("예금주", KW_BANK),
-            ("통장", KW_BANK),
-            ("우체국", KW_BANK),
-            ("새마을금고", KW_BANK),
-            ("신협", KW_BANK),
-            ("수협", KW_BANK),
-            ("kb국민", KW_BANK),
-            ("bank", KW_BANK),
-            ("여권", KW_PASSPORT),
-            ("passport", KW_PASSPORT),
-            ("운전면허", KW_LICENSE),
-            ("면허번호", KW_LICENSE),
-            ("driver", KW_LICENSE),
-            ("서울-", KW_LICENSE),
-            ("부산-", KW_LICENSE),
-            ("경기-", KW_LICENSE),
-            ("경기남부-", KW_LICENSE),
-            ("경기북부-", KW_LICENSE),
-            ("인천-", KW_LICENSE),
-            ("대구-", KW_LICENSE),
-            ("광주-", KW_LICENSE),
-            ("대전-", KW_LICENSE),
-            ("울산-", KW_LICENSE),
-            ("강원-", KW_LICENSE),
-            ("충북-", KW_LICENSE),
-            ("충남-", KW_LICENSE),
-            ("전북-", KW_LICENSE),
-            ("전남-", KW_LICENSE),
-            ("경북-", KW_LICENSE),
-            ("경남-", KW_LICENSE),
-            ("제주-", KW_LICENSE),
-            ("건강보험", KW_NHI),
-            ("보험증", KW_NHI),
-        ];
-        let kws: Vec<&str> = specs.iter().map(|&(k, _)| k).collect();
-        let kw_bits: Vec<u8> = specs.iter().map(|&(_, b)| b).collect();
-        let kw_ac = AhoCorasickBuilder::new()
-            .ascii_case_insensitive(true)
-            .build(&kws)
-            .expect("valid PII keyword AhoCorasick");
-        PiiMatchers {
-            kw_ac,
-            kw_bits,
-            rrn_hyphen_re: Regex::new(r"\d{6}\s*-\s*[1-8]\d{6}").expect("rrn hyphen regex"),
-            rrn_compact_re: Regex::new(r"\d{6}[1-8]\d{6}").expect("rrn compact regex"),
-            card_delim_re: Regex::new(
-                r"\d{4}-\d{4}-\d{4}-\d{4}|\d{4} \d{4} \d{4} \d{4}|\d{4}-\d{6}-\d{5}|\d{4} \d{6} \d{5}",
-            )
-            .expect("card delim regex"),
-            card_compact_re: Regex::new(r"\d{15,16}").expect("card compact regex"),
-            bank_acct_re: Regex::new(r"\d{2,6}-\d{2,7}-\d{1,7}(?:-\d{1,6})?")
-                .expect("bank account regex"),
-            bank_compact_re: Regex::new(r"\d{11,14}").expect("bank compact regex"),
-            passport_re: Regex::new(r"(?-i:[MSRGD])(?:\d{8}|\d{3}[A-HJ-NP-Z]\d{4})")
-                .expect("passport regex"),
-            driver_re: Regex::new(
-                r"(?:(?:1[1-9]|2[0-6]|28)|(?:서울|부산|경기남부|경기북부|경기|강원|충북|충남|전북|전남|경북|경남|제주|대구|인천|광주|대전|울산))-\d{2}-\d{6}-\d{2}",
-            )
-            .expect("driver license regex"),
-            nhi_re: Regex::new(r"[1-8]-?\d{10}").expect("nhi regex"),
-        }
-    })
-}
-
-fn pii_prefilter_ac() -> &'static AhoCorasick {
-    static AC: OnceLock<AhoCorasick> = OnceLock::new();
-    AC.get_or_init(|| {
-        const PATS: &[&str] = &[
-            // Track A: standalone PII entities & context keywords
-            "주민", "외국인등록", "생년월일", "원천징수", "연말정산", "jumin", "resident", "rrn",
-            "카드", "유효기간", "card", "cvv", "cvc",
-            "계좌", "은행", "뱅크", "예금주", "통장", "우체국", "새마을금고", "신협", "수협",
-            "kb국민", "bank",
-            "여권", "passport",
-            "운전면허", "면허번호", "driver", "서울-", "부산-", "경기-", "경기남부-", "경기북부-",
-            "인천-", "대구-", "광주-", "대전-", "울산-", "강원-", "충북-", "충남-", "전북-", "전남-",
-            "경북-", "경남-", "제주-",
-            "건강보험", "보험증",
-            // Track B: roster headers & vertical HR profile keys
-            "성명", "이름", "사원명", "직원명", "임직원", "대상자", "가입자", "지원자",
-            "fullname", "employeename", "staffname",
-            "사번", "직번", "empno", "employeeid", "staffid",
-            "휴대폰", "휴대전화", "핸드폰", "연락처", "전화번호", "모바일", "비상연락", "연락망",
-            "mobile", "cellphone", "phonenumber",
-            "출생일", "급여", "연봉", "기본급", "실수령액", "지급액", "인사평가", "고과",
-            "평가등급", "주소", "거주지", "이력서", "인사카드",
-        ];
-        AhoCorasickBuilder::new()
-            .ascii_case_insensitive(true)
-            .build(PATS)
-            .expect("valid unified PII prefilter AhoCorasick")
-    })
-}
-
-/// Fast SIMD prefilter combining structured digit-shape candidates with unified Track A/B PII
-/// keywords so UTF-8 plaintext/CSV documents never bypass PII or employee roster inspection.
-pub fn has_pii_prefilter_bytes(bytes: &[u8]) -> bool {
-    has_digit_pii_candidate_bytes(bytes) || pii_prefilter_ac().is_match(bytes)
-}
-
-/// Ultra-fast SIMD `memchr('-', bytes)` byte pre-check so unlabeled RRNs/FRNs and formatted payment
-/// cards trigger inspection without penalizing non-PII source code or text files.
-pub fn has_digit_pii_candidate_bytes(bytes: &[u8]) -> bool {
-    for idx in memchr_iter(b'-', bytes) {
-        if is_rrn_hyphen_byte_candidate(bytes, idx) || is_card_hyphen_byte_candidate(bytes, idx) {
-            return true;
-        }
-    }
-    false
-}
-
-#[inline]
-fn is_bad_left_boundary(bytes: &[u8], start: usize) -> bool {
-    start > 0 && {
-        let prev = bytes[start - 1];
-        prev.is_ascii_alphanumeric() || matches!(prev, b'-' | b'_' | b'/' | b'.')
-    }
-}
-
-#[inline]
-fn is_bad_right_boundary(bytes: &[u8], end: usize) -> bool {
-    end < bytes.len() && {
-        let next = bytes[end];
-        next.is_ascii_alphanumeric()
-            || matches!(next, b'-' | b'_' | b'/')
-            || (next == b'.' && bytes.get(end + 1).is_some_and(u8::is_ascii_alphanumeric))
-    }
-}
-
-#[inline]
-pub(super) fn clean_span_boundaries(bytes: &[u8], start: usize, end: usize) -> bool {
-    !is_bad_left_boundary(bytes, start) && !is_bad_right_boundary(bytes, end)
-}
-
-#[inline]
-fn is_rrn_hyphen_byte_candidate(bytes: &[u8], dash_idx: usize) -> bool {
-    if dash_idx < 6 || dash_idx + 7 >= bytes.len() {
-        return false;
-    }
-    let start = dash_idx - 6;
-    let end = dash_idx + 8;
-    if !clean_span_boundaries(bytes, start, end) {
-        return false;
-    }
-    if !bytes[start..dash_idx].iter().all(u8::is_ascii_digit)
-        || !(b'1'..=b'8').contains(&bytes[dash_idx + 1])
-        || !bytes[dash_idx + 2..end].iter().all(u8::is_ascii_digit)
-    {
-        return false;
-    }
-    let mm = (bytes[start + 2] - b'0') * 10 + (bytes[start + 3] - b'0');
-    let dd = (bytes[start + 4] - b'0') * 10 + (bytes[start + 5] - b'0');
-    (1..=12).contains(&mm) && (1..=31).contains(&dd)
-}
-
-#[inline]
-fn is_card_hyphen_byte_candidate(bytes: &[u8], dash_idx: usize) -> bool {
-    if dash_idx < 4 {
-        return false;
-    }
-    let start = dash_idx - 4;
-    if is_bad_left_boundary(bytes, start)
-        || !bytes[start..dash_idx].iter().all(u8::is_ascii_digit)
-        || !matches!(bytes[start], b'2'..=b'6' | b'9')
-    {
-        return false;
-    }
-    if dash_idx + 14 < bytes.len()
-        && bytes[dash_idx + 5] == b'-'
-        && bytes[dash_idx + 10] == b'-'
-        && bytes[dash_idx + 1..dash_idx + 5]
-            .iter()
-            .all(u8::is_ascii_digit)
-        && bytes[dash_idx + 6..dash_idx + 10]
-            .iter()
-            .all(u8::is_ascii_digit)
-        && bytes[dash_idx + 11..dash_idx + 15]
-            .iter()
-            .all(u8::is_ascii_digit)
-        && !is_bad_right_boundary(bytes, dash_idx + 15)
-    {
-        return true;
-    }
-    dash_idx + 13 < bytes.len()
-        && bytes[dash_idx + 7] == b'-'
-        && bytes[dash_idx + 1..dash_idx + 7]
-            .iter()
-            .all(u8::is_ascii_digit)
-        && bytes[dash_idx + 8..dash_idx + 13]
-            .iter()
-            .all(u8::is_ascii_digit)
-        && !is_bad_right_boundary(bytes, dash_idx + 13)
-}
-
 pub(super) fn scan_text_pii(
+    m: &PiiMatchers,
     text: &str,
     opts: &TextScanOptions<'_>,
     prep: &PreparedTextContext,
@@ -259,35 +25,38 @@ pub(super) fn scan_text_pii(
     if text.is_empty() || out.len() >= 64 {
         return;
     }
-    let m = pii_matchers();
-    let has_digit_cand = has_digit_pii_candidate_bytes(text.as_bytes());
-    let mut kw_hints = 0u8;
-    for mat in m.kw_ac.find_iter(text.as_bytes()) {
-        kw_hints |= m.kw_bits[mat.pattern().as_usize()];
-    }
-    if !has_digit_cand && kw_hints == 0 {
+    let digit_bits = scan_digit_pii_candidate_bits(text.as_bytes());
+    let (kw_hints, windows) = PiiKeywordWindows::from_text(m, text);
+    if digit_bits == 0 && kw_hints == 0 {
         return;
     }
 
     let mut line_tracker = LineOffsetTracker::new(text);
     let ctx = PiiScanCtx { text, opts, prep };
-    if (has_digit_cand || (kw_hints & KW_RRN) != 0) && out.len() < 64 {
-        scan_rrn_and_frn(m, &ctx, kw_hints, &mut line_tracker, out);
+    if ((digit_bits & DIGIT_RRN_HYPHEN) != 0 || !windows.rrn.is_empty()) && out.len() < 64 {
+        scan_rrn_and_frn(m, &ctx, digit_bits, &windows.rrn, &mut line_tracker, out);
     }
-    if (has_digit_cand || (kw_hints & KW_CARD) != 0) && out.len() < 64 {
-        scan_payment_cards(m, &ctx, kw_hints, &mut line_tracker, out);
+    if ((digit_bits & DIGIT_CARD_HYPHEN) != 0 || !windows.card.is_empty()) && out.len() < 64 {
+        scan_payment_cards(m, &ctx, digit_bits, &windows.card, &mut line_tracker, out);
     }
-    if (kw_hints & KW_BANK) != 0 && out.len() < 64 {
-        super::pii_gov_fin::scan_bank_accounts(m, &ctx, &mut line_tracker, out);
+    if !windows.bank.is_empty() && out.len() < 64 {
+        super::pii_gov_fin::scan_bank_accounts(m, &ctx, &windows.bank, &mut line_tracker, out);
     }
-    if (kw_hints & KW_PASSPORT) != 0 && out.len() < 64 {
-        super::pii_gov_fin::scan_passports(m, &ctx, &mut line_tracker, out);
+    if !windows.passport.is_empty() && out.len() < 64 {
+        super::pii_gov_fin::scan_passports(m, &ctx, &windows.passport, &mut line_tracker, out);
     }
-    if (kw_hints & KW_LICENSE) != 0 && out.len() < 64 {
-        super::pii_gov_fin::scan_driver_licenses(m, &ctx, &mut line_tracker, out);
+    if ((digit_bits & DIGIT_DRIVER_HYPHEN) != 0 || !windows.license.is_empty()) && out.len() < 64 {
+        super::pii_gov_fin::scan_driver_licenses(
+            m,
+            &ctx,
+            (digit_bits & DIGIT_DRIVER_HYPHEN) != 0,
+            &windows.license,
+            &mut line_tracker,
+            out,
+        );
     }
-    if (kw_hints & KW_NHI) != 0 && out.len() < 64 {
-        super::pii_gov_fin::scan_health_insurance(m, &ctx, &mut line_tracker, out);
+    if !windows.nhi.is_empty() && out.len() < 64 {
+        super::pii_gov_fin::scan_health_insurance(m, &ctx, &windows.nhi, &mut line_tracker, out);
     }
 }
 
@@ -326,10 +95,18 @@ pub(super) fn proximity_slice(text: &str, start: usize, end: usize, radius: usiz
     &text[ws..we]
 }
 
+const MAX_SAME_LINE_HALF_BYTES: usize = 1024;
+
 pub(super) fn same_line_slice(text: &str, start: usize, end: usize) -> &str {
     let b = text.as_bytes();
-    let ls = memchr::memrchr(b'\n', &b[..start]).map_or(0, |i| i + 1);
-    let le = memchr::memchr(b'\n', &b[end..]).map_or(b.len(), |i| end + i);
+    let left_bound = snap_floor_char(text, start.saturating_sub(MAX_SAME_LINE_HALF_BYTES));
+    let right_bound = snap_ceil_char(
+        text,
+        end.saturating_add(MAX_SAME_LINE_HALF_BYTES).min(b.len()),
+    );
+    let ls = memchr::memrchr(b'\n', &b[left_bound..start])
+        .map_or(left_bound, |i| left_bound + i + 1);
+    let le = memchr::memchr(b'\n', &b[end..right_bound]).map_or(right_bound, |i| end + i);
     &text[ls..le]
 }
 
@@ -344,7 +121,7 @@ pub(super) fn contains_ci(haystack: &str, needle: &str) -> bool {
             .windows(needle.len())
             .any(|w| w.eq_ignore_ascii_case(needle.as_bytes()))
     } else {
-        haystack.contains(needle)
+        memmem::find(haystack.as_bytes(), needle.as_bytes()).is_some()
     }
 }
 
@@ -461,35 +238,37 @@ pub(super) struct PiiScanCtx<'a> {
 fn scan_rrn_and_frn(
     m: &PiiMatchers,
     ctx: &PiiScanCtx<'_>,
-    kw_hints: u8,
+    digit_bits: u8,
+    rrn_windows: &[(usize, usize)],
     tracker: &mut LineOffsetTracker<'_>,
     out: &mut Vec<RawFinding>,
 ) {
     let mut hits = 0usize;
-    let bytes = ctx.text.as_bytes();
-    for mat in m.rrn_hyphen_re.find_iter(ctx.text) {
-        if hits >= MAX_PII_HITS_PER_RULE || out.len() >= 64 {
-            break;
-        }
-        if !clean_span_boundaries(bytes, mat.start(), mat.end()) {
-            continue;
-        }
-        if eval_rrn_match(ctx, (mat.start(), mat.end()), true, tracker, out) {
-            hits += 1;
-        }
-    }
-    if (kw_hints & KW_RRN) != 0 && hits < MAX_PII_HITS_PER_RULE && out.len() < 64 {
-        for mat in m.rrn_compact_re.find_iter(ctx.text) {
-            if hits >= MAX_PII_HITS_PER_RULE || out.len() >= 64 {
-                break;
-            }
-            if !clean_span_boundaries(bytes, mat.start(), mat.end()) {
-                continue;
-            }
-            if eval_rrn_match(ctx, (mat.start(), mat.end()), false, tracker, out) {
+    for_each_regex_window_match(
+        &m.rrn_hyphen_re,
+        ctx.text,
+        (digit_bits & DIGIT_RRN_HYPHEN) != 0,
+        rrn_windows,
+        |_, abs_s, abs_e| {
+            if eval_rrn_match(ctx, (abs_s, abs_e), true, tracker, out) {
                 hits += 1;
             }
-        }
+            hits < MAX_PII_HITS_PER_RULE && out.len() < 64
+        },
+    );
+    if !rrn_windows.is_empty() && hits < MAX_PII_HITS_PER_RULE && out.len() < 64 {
+        for_each_regex_window_match(
+            &m.rrn_compact_re,
+            ctx.text,
+            false,
+            rrn_windows,
+            |_, abs_s, abs_e| {
+                if eval_rrn_match(ctx, (abs_s, abs_e), false, tracker, out) {
+                    hits += 1;
+                }
+                hits < MAX_PII_HITS_PER_RULE && out.len() < 64
+            },
+        );
     }
 }
 
@@ -672,35 +451,37 @@ const CARD_KO_SAME_LINE_KWS: &[&str] = &["카드번호", "신용카드", "체크
 fn scan_payment_cards(
     m: &PiiMatchers,
     ctx: &PiiScanCtx<'_>,
-    kw_hints: u8,
+    digit_bits: u8,
+    card_windows: &[(usize, usize)],
     tracker: &mut LineOffsetTracker<'_>,
     out: &mut Vec<RawFinding>,
 ) {
     let mut hits = 0usize;
-    let bytes = ctx.text.as_bytes();
-    for mat in m.card_delim_re.find_iter(ctx.text) {
-        if hits >= MAX_PII_HITS_PER_RULE || out.len() >= 64 {
-            break;
-        }
-        if !clean_span_boundaries(bytes, mat.start(), mat.end()) {
-            continue;
-        }
-        if eval_card_match(ctx, (mat.start(), mat.end()), true, tracker, out) {
-            hits += 1;
-        }
-    }
-    if (kw_hints & KW_CARD) != 0 && hits < MAX_PII_HITS_PER_RULE && out.len() < 64 {
-        for mat in m.card_compact_re.find_iter(ctx.text) {
-            if hits >= MAX_PII_HITS_PER_RULE || out.len() >= 64 {
-                break;
-            }
-            if !clean_span_boundaries(bytes, mat.start(), mat.end()) {
-                continue;
-            }
-            if eval_card_match(ctx, (mat.start(), mat.end()), false, tracker, out) {
+    for_each_regex_window_match(
+        &m.card_delim_re,
+        ctx.text,
+        (digit_bits & DIGIT_CARD_HYPHEN) != 0,
+        card_windows,
+        |_, abs_s, abs_e| {
+            if eval_card_match(ctx, (abs_s, abs_e), true, tracker, out) {
                 hits += 1;
             }
-        }
+            hits < MAX_PII_HITS_PER_RULE && out.len() < 64
+        },
+    );
+    if !card_windows.is_empty() && hits < MAX_PII_HITS_PER_RULE && out.len() < 64 {
+        for_each_regex_window_match(
+            &m.card_compact_re,
+            ctx.text,
+            false,
+            card_windows,
+            |_, abs_s, abs_e| {
+                if eval_card_match(ctx, (abs_s, abs_e), false, tracker, out) {
+                    hits += 1;
+                }
+                hits < MAX_PII_HITS_PER_RULE && out.len() < 64
+            },
+        );
     }
 }
 

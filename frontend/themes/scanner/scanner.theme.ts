@@ -12,6 +12,10 @@ const MONO_FALLBACKS =
 export const scannerTheme = defineTheme({
   extends: scannerSettings,
   name: 'scanner',
+  motion: {
+    tempo: 0.85,
+    character: 'crisp',
+  },
   tokens: {
     '--color-background-body': ['#f5f5f7', '#0f0f11'],
     '--color-background-surface': ['#ffffff', '#1c1c1e'],
@@ -54,6 +58,14 @@ export const scannerTheme = defineTheme({
     '--color-border-green': ['#bae0c2', '#2f6540'],
     '--color-icon-green': ['#115826', '#8fda9f'],
     '--color-text-green': ['#115826', '#8fda9f'],
+    '--color-background-purple': ['#f3eefc', '#2b1f42'],
+    '--color-border-purple': ['#d8c5f7', '#5b3f8c'],
+    '--color-icon-purple': ['#6929c4', '#d4bbff'],
+    '--color-text-purple': ['#6929c4', '#d4bbff'],
+    '--color-background-orange': ['#fff3e6', '#3a2410'],
+    '--color-border-orange': ['#f9c99a', '#7c4a1d'],
+    '--color-icon-orange': ['#9a4400', '#ffb870'],
+    '--color-text-orange': ['#9a4400', '#ffb870'],
     '--radius-inner': '4px',
     '--radius-element': '6px',
     '--radius-container': '8px',
@@ -140,6 +152,11 @@ export const scannerTheme = defineTheme({
         animationIterationCount: 'infinite, infinite',
       },
     },
+    button: {
+      base: {
+        borderRadius: 'var(--radius-full)',
+      },
+    },
     'code-block': {
       base: {
         backgroundColor: 'var(--color-syntax-background)',
@@ -147,20 +164,30 @@ export const scannerTheme = defineTheme({
         borderWidth: '1px',
         borderStyle: 'solid',
         borderColor: 'var(--color-border)',
-        borderRadius: 'var(--radius-container)',
+        borderRadius: 'var(--radius-element)',
         fontSize: '0.8125rem',
         lineHeight: '1.6',
       },
     },
     card: {
+      base: {
+        borderRadius: 'var(--radius-container)',
+      },
       'variant:muted': {
+        borderRadius: 'var(--radius-inner)',
         borderWidth: '1px',
         borderStyle: 'solid',
         borderColor: 'var(--color-border)',
       },
     },
+    'banner-frame': {
+      base: {
+        borderRadius: 'var(--radius-element)',
+      },
+    },
     banner: {
       base: {
+        borderRadius: 'var(--radius-element)',
         borderWidth: '1px',
         borderStyle: 'solid',
         borderColor: 'var(--color-border)',
@@ -193,6 +220,11 @@ export const scannerTheme = defineTheme({
         backgroundColor: 'var(--color-background-body)',
       },
     },
+    'side-nav-item': {
+      base: {
+        borderRadius: 'var(--radius-element)',
+      },
+    },
     'layout-panel': {
       base: {
         backgroundColor: 'var(--color-background-surface)',
@@ -204,6 +236,9 @@ export const scannerTheme = defineTheme({
       },
     },
     item: {
+      base: {
+        borderRadius: 'var(--radius-element)',
+      },
       selected: {
         backgroundColor: 'var(--color-info-muted)',
         color: 'var(--color-text-primary)',
@@ -218,17 +253,42 @@ export const scannerTheme = defineTheme({
     },
     'radio-list-item': {
       base: {
-        paddingBlock: '7px',
+        paddingBlock: '8px',
         paddingInline: '12px',
-        borderRadius: 'var(--radius-element)',
+        borderRadius: 'var(--radius-inner)',
       },
       selected: {
         backgroundColor: 'var(--color-info-muted)',
         boxShadow: 'inset 0 0 0 1px var(--color-border-emphasized)',
+        borderRadius: 'var(--radius-inner)',
+      },
+    },
+    token: {
+      base: {
+        borderRadius: 'var(--radius-inner)',
+      },
+    },
+    'text-input': {
+      base: {
+        borderRadius: 'var(--radius-inner)',
+      },
+    },
+    'text-area': {
+      base: {
+        borderRadius: 'var(--radius-inner)',
       },
     },
     dialog: {
       base: {
+        borderRadius: 'var(--radius-container)',
+        borderStyle: 'solid',
+        borderWidth: '1px',
+        borderColor: 'var(--color-border-emphasized)',
+      },
+    },
+    'alert-dialog': {
+      base: {
+        borderRadius: 'var(--radius-container)',
         borderStyle: 'solid',
         borderWidth: '1px',
         borderColor: 'var(--color-border-emphasized)',

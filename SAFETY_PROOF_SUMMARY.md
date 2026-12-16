@@ -1,4 +1,4 @@
-# `Secret Scanner` (`secret-scanner v2.7.1`) 보안 안전성 요약 증명서 (임직원·보안팀 배포용)
+# `Secret Scanner` (`secret-scanner v2.7.2`) 보안 안전성 요약 증명서 (임직원·보안팀 배포용)
 
 > **"이 프로그램 실행해도 안전한가요? 비밀번호 찾다가 오히려 외부로 유출되는 건 아닌가요?"**  
 > 결론부터 말씀드리면, 본 도구는 **인터넷 전송 기능과 파일 삭제 기능 자체가 기계어(바이너리) 수준에서 제거**되어 있어 **물리적으로 외부 유출이나 오삭제가 불가능**합니다. **랜선을 뽑거나 비행기 모드**에서 실행하셔도 100% 동일하게 동작합니다.
@@ -8,7 +8,7 @@
 ## 1. 사내 공지·메신저 공유용 3줄 안심 안내문 (복사해서 바로 사용)
 
 ```text
-[보안 안내] 배포된 로컬 점검 도구(Secret Scanner / secret-scanner v2.7.1)는 외부 인터넷 통신 코드(connect/HTTP/TLS)와 파일 삭제 코드가 컴파일 단계에서 완전히 제거된 '100% 오프라인·읽기 전용' 단일 실행 파일입니다.
+[보안 안내] 배포된 로컬 점검 도구(Secret Scanner / secret-scanner v2.7.2)는 외부 인터넷 통신 코드(connect/HTTP/TLS)와 파일 삭제 코드가 컴파일 단계에서 완전히 제거된 '100% 오프라인·읽기 전용' 단일 실행 파일입니다.
 • 외부 유출 0%: 랜선을 뽑거나 Wi-Fi를 끈(비행기 모드) 상태에서도 100% 동일하게 작동합니다.
 • 자동 삭제 0%: 프로그램이 임의로 파일을 지우거나 수정하지 않으며, 탐색기 위치만 열어줍니다.
 • 평문 미보관: 발견된 시크릿·개인정보는 화면에 마스킹(AKIA****2345 · 900514-******* · 홍*동) 일부만 표시되고 메모리에서 즉시 파기(Zeroize)됩니다.
@@ -54,22 +54,22 @@
 
 ---
 
-## 5. 최신 검증 및 실측 최적화 요약 (`v2.7.1`)
+## 5. 최신 검증 및 실측 최적화 요약 (`v2.7.2`)
 
 - **로컬 크로스 빌드 & 100% Pure Rust (`dist/`, `opt-level = "s"` + Fat LTO + gzip UI + `Pretendard`)**:
-  - Linux ELF (`dist/secret-scanner`): **`4,610,920 B` (`4.40 MiB`)** · SHA-256 `8f3943526c09ad56270fce6300cb18d7fd059bd956d45d1d0de801c288016aaf`
-  - Windows MinGW PE32+ (`dist/secret-scanner.exe`): **`4,242,944 B` (`4.05 MiB`)** · SHA-256 `32a3ec34985945f318f9830b22a14e17716b37d8f6290f75b30da9a3d6b0a60e`
-- **자동화 테스트 & 아키텍처·보안 감사 (`cargo test --locked --all-targets`)**: 총 **125개 테스트 통과** (`단위 72 + 아키텍처 경계 4 + 통합 45 + 보안감사 4`, 실패 0건), `cargo clippy --all-targets -- -D warnings` 경고 **0건**, **`npx astryx doctor --built .`** 전 항목 `[ok]` (`0 warn, 0 fail`)
-- **20회 연속 스캔 메모리·HTTP 응답 지연 실증 기준 (`v2.6.0` 측정 이후 회귀 없음)**:
-  - glibc `mallopt`(`M_ARENA_MAX=4`, 128 KiB trim/mmap) + `Arc` 공유 룰 팩 + 스냅샷 사전 드롭 후 `trim_process_heap()` + 4 KiB 바이너리 헤더 선검사로 `RssAnon` `7,048 kB (C20)` 평탄 수렴 (`-58.6%`), OS 네이티브 `poll`/`select` 소켓 대기 전환으로 `/api/scan/status` `p50 0.375 ms`
-- **실제 PC / WSL 확장 룰 탐지·오탐 대조 결과 & `v2.7.1` `27종` 실제 시나리오 대조**:
-  - Linux `wsl-env` (`v2.7.1` warm): **`1,387개` 파일 / `144 ms` / `15건`** (`--no-pii` 대비 개인정보 오탐 **`0건`**)
-  - Linux 워크스페이스 (`v2.6.3` 기준): **`949개` 파일 / `89 ms` / `10건`** (`+0`)
-  - Windows `.exe` `full` (`v2.6.3` 기준): **`10,598개` 파일 / `10,763 ms` / `49건`** (`+0`)
-  - `v2.7.1` `27종` CLI 벤치마크: UTF-8/CP949 CSV 비상연락망·급여표, 단축 키워드 계좌·무하이픈/공백 카드·무하이픈 주민번호·지역 운전면허, 4열 Word 인사카드, `.hwpx`, CP949 PDF, 서류 파일명 `19종` 전원 탐지 / 2행 연락처·다중행 숫자·14자리 시각·사업자/법인번호/소스코드·빈 양식 `8종` 오탐 **0건**
-- **UI/UX · Chromium CDP 이중 엣지 S-커브 핑퐁 & 3단 개인정보 UI 검증 (`1440×900`, `v2.7.1`)**:
-  - `@property` `--scanner-start` / `--scanner-end` + `clip-path: inset(...) round 9999px` 기반 `1.2s` 양방향 S-커브(VDI `prefers-reduced-motion: reduce` 환경 `1.2s, 1.2s` 실측 일치), 좌측 **`개인정보`** 필터·KISA 마스킹·원문 노출 **0글자**·수평 오버플로 **0px**·`/api/shutdown` 정상 종료(`exit 0`)
-- **ELF / PE32+ 기계어 심볼 감사 (`v2.7.1`)**: Linux ELF(`nm -D`) 및 Windows PE32+(`objdump -p`) 모두 아웃바운드 `connect`·`WSAConnect`·`sendto`·DNS(`getaddrinfo`)·파일삭제(`DeleteFileW`/`RemoveDirectoryW`/`unlink`)·DPAPI(`CryptUnprotectData`) 심볼 **0건**
+  - Linux ELF (`dist/secret-scanner`): **`4,680,440 B` (`4.46 MiB`)** · SHA-256 `6e4f5fc3f53b9f2fe55270a523f16d8321672b868c83bf5946102c4dc5e90098`
+  - Windows MinGW PE32+ (`dist/secret-scanner.exe`): **`4,302,848 B` (`4.10 MiB`)** · SHA-256 `7e768c8de7aa9ecb66db23edba3a080948b35cd14613a40ca6007a681fc8f4bb`
+- **자동화 테스트 & 아키텍처·보안 감사 (`cargo test --locked --all-targets`)**: 총 **127개 활성 테스트 통과 + 1개 메모리 반환 벤치마크 통과** (`단위 73 + 아키텍처 경계 4 + 통합 46 + 보안감사 4`, 실패 0건), `cargo clippy --all-targets -- -D warnings` 경고 **0건**, **`npx astryx doctor --built .`** 전 항목 `[ok]` (`pass: 28, warn: 0, fail: 0`)
+- **속도 병목 해소 & 20회 연속 스캔 메모리 반환 실증 (`v2.7.2`)**:
+  - 스캔 단위 `PiiMatchers` 스코핑, 표면 게이트(`html`/`json`/`css`/소스코드 PII 표 스캔 배제), 단조 병합 키워드 창(`last_checked_until`), 경계 고정 `same_line_slice`로 `175.1 MB` 혼합 코퍼스(200파일) **`1.96 s`** (`--no-pii` `0.38 s`, 최대 RSS `16.8 MB`)·`26.5 MB` **`0.46 s`** 달성
+  - 20회 연속 스캔 + `clear_secrets()` 후 `trim_process_heap()`(Linux `malloc_trim(0)` + `mallopt`, Windows `GetProcessHeaps`/`HeapCompact` + `SetProcessWorkingSetSizeEx`) 실행 실측: 20회 전체 `1.63 s`, `VmHWM 16,356 kB`, `after_c1 RssAnon 8,524 kB → after_c20 8,808 kB` (`+284 kB` 평탄 수렴, 선형 누수 **0건**)
+- **실제 PC PII·한글 PDF `/ToUnicode` CMap · 페어링 정밀도 개선 (`v2.7.2`)**:
+  - 확장자 없는 캐시 파일(`e`/`s`) 32자리 hex MD5·36자리 UUID `ID` 오페어링 차단, 법령/빈 서식 표(`체육시설...`)·마스킹 이름(`홍*동`, `김○○`)·더미 번호(`010-1234-5678`, `010-0000-0000`)·단일 담당자 반복 표 오탐 **0건**
+  - PDF 중첩 딕셔너리(`/DecodeParms << /Predictor 1 >>`) 균형 파싱 + `2 MiB` 스트림 상한 + 오프라인 `/ToUnicode` CMap(`beginbfchar`/`beginbfrange`, `/Tf` 폰트별 매핑) 복호화로 FlateDecode 한글 전자문서 PDF 본문 `주민등록번호` `긴급` 탐지 확인
+  - 기존 Linux `wsl-env` (`v2.7.1` warm): **`1,387개` 파일 / `144 ms` / `15건`** (`--no-pii` 대비 개인정보 오탐 **`0건`**) · CLI 확장 시나리오 정밀도 검증 유지
+- **UI/UX · `ID/PW`(빨강)·`개인정보`(보라) 배지 및 `긴급`/`주의` 섹션 밴드 시각 구분 (`1440×900`, `v2.7.2`)**:
+  - `@property` `--scanner-start` / `--scanner-end` + `clip-path: inset(...) round 9999px` 기반 `1.2s` 양방향 S-커브(VDI `prefers-reduced-motion: reduce` 환경 `1.2s, 1.2s` 실측 일치), **`ID/PW`**(`red`) vs **`개인정보`**(`purple`) 토큰 구분·**`긴급`**/`주의` 틴트 섹션 헤더 밴드·원문 노출 **0글자**·수평 오버플로 **0px**
+- **ELF / PE32+ 기계어 심볼 감사 (`v2.7.2`)**: Linux ELF(`nm -D`) 및 Windows PE32+(`objdump -p`) 모두 아웃바운드 `connect`·`WSAConnect`·`sendto`·DNS(`getaddrinfo`)·파일삭제(`DeleteFileW`/`RemoveDirectoryW`/`unlink`)·DPAPI(`CryptUnprotectData`) 심볼 **0건**
 - **공식 GitHub Releases `v2.7.1` 바이너리 크기 · SHA-256 ([`SHA256SUMS.txt`](https://github.com/Abyssey/secret_scanner/releases/download/v2.7.1/SHA256SUMS.txt)) · SLSA 출처 증명**:
   - `secret-scanner.exe` / `secret-scanner-windows-x86_64.exe`: **`4,040,704 B` (`3.85 MiB`)** · `secret-scanner-macos-arm64`: **`3,928,384 B` (`3.75 MiB`)** · `secret-scanner-macos-x86_64`: **`4,125,384 B` (`3.93 MiB`)** · `secret-scanner-linux-x86_64`: **`4,585,584 B` (`4.37 MiB`)**
   - `gh attestation verify ./secret-scanner.exe --repo Abyssey/secret_scanner`로 GitHub Actions 공식 빌드 출처 검증 가능 (`actions/attest-build-provenance` v4.2.2 적용)

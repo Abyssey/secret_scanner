@@ -1,6 +1,6 @@
 use super::pii_tabular::{
     ColKind, ParsedRosterTable, classify_header_cell, collect_roster_rows,
-    extract_valid_kr_mobile, has_korean_address_marker, mask_person_name, normalize_header_token,
+    extract_valid_kr_mobile, mask_person_name, normalize_header_token, validate_address_cell,
     validate_identity_cell, validate_sensitive_hr_cell,
 };
 use super::validators::format_location;
@@ -23,7 +23,7 @@ impl ProfileHits {
         } else if matches!(
             norm_key,
             "주소" | "집주소" | "자택주소" | "거주지" | "현주소"
-        ) && has_korean_address_marker(val)
+        ) && validate_address_cell(val)
         {
             self.has_addr = true;
         } else if (norm_key.contains("급여")
@@ -149,25 +149,28 @@ fn extract_kv_pairs_on_line<'a>(lines: &'a [&'a str], idx: usize) -> Vec<(String
         }
     }
     if let Some((lhs, rhs)) = raw.split_once(':') {
-        let norm_k = normalize_header_token(lhs);
+        let lhs_trim = lhs.trim();
         let val = rhs.trim();
-        if !norm_k.is_empty() && !val.is_empty() && norm_k.chars().count() <= 14 {
-            return vec![(norm_k, val)];
+        if !lhs_trim.is_empty() && lhs_trim.len() <= 32 && !val.is_empty() && val.len() <= 160 {
+            let norm_k = normalize_header_token(lhs_trim);
+            if !norm_k.is_empty() && norm_k.chars().count() <= 14 && is_profile_kv_key(&norm_k) {
+                return vec![(norm_k, val)];
+            }
         }
     }
-    if !raw.contains([':', '\t', '|']) && idx + 1 < lines.len() {
-        let norm_k = normalize_header_token(raw);
+    if raw.len() <= 32 && !raw.contains([':', '\t', '|']) && idx + 1 < lines.len() {
         let next = lines[idx + 1].trim();
-        let next_norm = normalize_header_token(next);
-        if !norm_k.is_empty()
-            && norm_k.chars().count() <= 10
-            && is_profile_kv_key(&norm_k)
-            && !next.is_empty()
-            && next.len() <= 120
-            && !next.contains([':', '\t', '|'])
-            && !is_profile_kv_key(&next_norm)
-        {
-            return vec![(norm_k, next)];
+        if !next.is_empty() && next.len() <= 120 && !next.contains([':', '\t', '|']) {
+            let norm_k = normalize_header_token(raw);
+            if !norm_k.is_empty()
+                && norm_k.chars().count() <= 10
+                && is_profile_kv_key(&norm_k)
+            {
+                let next_norm = normalize_header_token(next);
+                if !is_profile_kv_key(&next_norm) {
+                    return vec![(norm_k, next)];
+                }
+            }
         }
     }
     Vec::new()
@@ -248,9 +251,12 @@ fn build_cell_per_line_meta(lines: &[&str], hdr_idx: usize, col_count: usize) ->
     let has_id = kinds
         .iter()
         .any(|k| matches!(k, ColKind::Identity | ColKind::EmployeeId));
-    let has_hr = kinds
-        .iter()
-        .any(|k| matches!(k, ColKind::SensitiveHr | ColKind::SensitiveHrText));
+    let has_hr = kinds.iter().any(|k| {
+        matches!(
+            k,
+            ColKind::StrongSensitiveHr | ColKind::BirthDate | ColKind::Address | ColKind::EvalGrade
+        )
+    });
     let has_contact = kinds.contains(&ColKind::Contact);
     if !has_id || (!has_hr && !has_contact) {
         return None;
@@ -279,7 +285,14 @@ fn build_cell_per_line_meta(lines: &[&str], hdr_idx: usize, col_count: usize) ->
         .iter()
         .enumerate()
         .filter_map(|(ci, &k)| {
-            matches!(k, ColKind::SensitiveHr | ColKind::SensitiveHrText).then_some(ci)
+            matches!(
+                k,
+                ColKind::StrongSensitiveHr
+                    | ColKind::BirthDate
+                    | ColKind::Address
+                    | ColKind::EvalGrade
+            )
+            .then_some(ci)
         })
         .collect();
     Some(ParsedRosterTable {

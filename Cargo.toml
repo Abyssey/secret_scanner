@@ -1,6 +1,6 @@
 [package]
 name = "secret-scanner"
-version = "2.7.1"
+version = "2.7.2"
 edition = "2024"
 description = "Offline, strictly read-only local credential, PII, password memo, and encrypted-file scanner"
 license = "MIT"

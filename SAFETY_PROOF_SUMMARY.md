@@ -71,13 +71,13 @@
   - `@property` `--scanner-start` / `--scanner-end` + `clip-path: inset(...) round 9999px` 기반 `1.2s` 양방향 S-커브(VDI `prefers-reduced-motion: reduce` 환경 `1.2s, 1.2s` 실측 일치), 좌측 **`개인정보`** 필터·KISA 마스킹·원문 노출 **0글자**·수평 오버플로 **0px**·`/api/shutdown` 정상 종료(`exit 0`)
 - **ELF / PE32+ 기계어 심볼 감사 (`v2.7.1`)**: Linux ELF(`nm -D`) 및 Windows PE32+(`objdump -p`) 모두 아웃바운드 `connect`·`WSAConnect`·`sendto`·DNS(`getaddrinfo`)·파일삭제(`DeleteFileW`/`RemoveDirectoryW`/`unlink`)·DPAPI(`CryptUnprotectData`) 심볼 **0건**
 - **공식 GitHub Releases `v2.7.1` 바이너리 크기 · SHA-256 ([`SHA256SUMS.txt`](https://github.com/Abyssey/secret_scanner/releases/download/v2.7.1/SHA256SUMS.txt)) · SLSA 출처 증명**:
-  - *(GitHub Releases `v2.7.1` 릴리스 빌드 완료 직후 공식 `SHA256SUMS.txt` 및 자산 크기 반영)*
+  - `secret-scanner.exe` / `secret-scanner-windows-x86_64.exe`: **`4,040,704 B` (`3.85 MiB`)** · `secret-scanner-macos-arm64`: **`3,928,384 B` (`3.75 MiB`)** · `secret-scanner-macos-x86_64`: **`4,125,384 B` (`3.93 MiB`)** · `secret-scanner-linux-x86_64`: **`4,585,584 B` (`4.37 MiB`)**
   - `gh attestation verify ./secret-scanner.exe --repo Abyssey/secret_scanner`로 GitHub Actions 공식 빌드 출처 검증 가능 (`actions/attest-build-provenance` v4.2.2 적용)
 
 ```text
-de6c85192f1c255a15cb979cb0f03242595784de6ef80f33b98467cdab086d52  secret-scanner.exe
-de6c85192f1c255a15cb979cb0f03242595784de6ef80f33b98467cdab086d52  secret-scanner-windows-x86_64.exe
-86d6625a6c92ec7568a7412193f4553f3a43812c8ddb457a928e384f399d8e97  secret-scanner-macos-arm64
-a127af0663b6cba3afd3272140ed2404294c56ebd00a6bcf76900485d1855fd8  secret-scanner-macos-x86_64
-b90c5f57a950ea9dd8cf1bdc10166c8984c85476252388aabaacdf6a3a70d458  secret-scanner-linux-x86_64
+7631675f8fbe5719f031c66f3df0c9f94c501960d0301c0ce08455d5f55de2bc  secret-scanner.exe
+7631675f8fbe5719f031c66f3df0c9f94c501960d0301c0ce08455d5f55de2bc  secret-scanner-windows-x86_64.exe
+1744e659e980034620f5adff219887dd8e08fac417f53e07572fbf2f875fe8e0  secret-scanner-macos-arm64
+9626c79942095c595f9932c0d29aee9b026a2a7d91a0b37c397abc2cf307a659  secret-scanner-macos-x86_64
+efc8d96e2077d7c6a99daf69a96f0c2ae909967563842eaf93043ee5f6f5ba5d  secret-scanner-linux-x86_64
 ```

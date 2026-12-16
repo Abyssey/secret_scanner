@@ -73,14 +73,14 @@
 - **UI/UX · Linear × Apple HIG Inset Grouped List 리디자인 & 포스터 린트 0건 (`1440×900`, `v2.7.3`)**:
   - 좌측 사이드바 필터, 중앙 Inset Grouped(`긴급 · 우선 조치` / `주의 · 추가 확인`) 섹션 그룹 카드·`ID/PW`(빨강)·`개인정보`(보라) 배지, 우측 고정 상단 + 스크롤 연동(`inspector-backdrop-shrink`) 탐지 근거 인스펙터, `@property` + `clip-path` 양방향 `1.2s` S-커브 진행 바 적용 (`impeccable detect --json` 경고 **`0건`**)
 - **ELF / PE32+ 기계어 심볼 감사 (`v2.7.3`)**: Linux ELF(`nm -D`) 및 Windows PE32+(`objdump -p`) 모두 아웃바운드 `connect`·`WSAConnect`·`sendto`·DNS(`getaddrinfo`)·파일삭제(`DeleteFileW`/`RemoveDirectoryW`/`unlink`)·DPAPI(`CryptUnprotectData`) 심볼 **0건**
-- **공식 GitHub Releases `v2.7.1` 이전 릴리스 바이너리 해시 (참고; `v2.7.3` 배포 후 갱신)**:
-  - `secret-scanner.exe` / `secret-scanner-windows-x86_64.exe`: **`4,040,704 B` (`3.85 MiB`)** · `secret-scanner-macos-arm64`: **`3,928,384 B` (`3.75 MiB`)** · `secret-scanner-macos-x86_64`: **`4,125,384 B` (`3.93 MiB`)** · `secret-scanner-linux-x86_64`: **`4,585,584 B` (`4.37 MiB`)**
+- **공식 GitHub Releases `v2.7.3` 바이너리 크기 · SHA-256 ([`SHA256SUMS.txt`](https://github.com/Abyssey/secret_scanner/releases/download/v2.7.3/SHA256SUMS.txt)) · SLSA 출처 증명**:
+  - `secret-scanner.exe` / `secret-scanner-windows-x86_64.exe`: **`4,995,072 B` (`4.76 MiB`)** · `secret-scanner-macos-arm64`: **`4,605,088 B` (`4.39 MiB`)** · `secret-scanner-macos-x86_64`: **`5,007,880 B` (`4.78 MiB`)** · `secret-scanner-linux-x86_64`: **`5,505,952 B` (`5.25 MiB`)**
   - `gh attestation verify ./secret-scanner.exe --repo Abyssey/secret_scanner`로 GitHub Actions 공식 빌드 출처 검증 가능 (`actions/attest-build-provenance` v4.2.2 적용)
 
 ```text
-7631675f8fbe5719f031c66f3df0c9f94c501960d0301c0ce08455d5f55de2bc  secret-scanner.exe
-7631675f8fbe5719f031c66f3df0c9f94c501960d0301c0ce08455d5f55de2bc  secret-scanner-windows-x86_64.exe
-1744e659e980034620f5adff219887dd8e08fac417f53e07572fbf2f875fe8e0  secret-scanner-macos-arm64
-9626c79942095c595f9932c0d29aee9b026a2a7d91a0b37c397abc2cf307a659  secret-scanner-macos-x86_64
-efc8d96e2077d7c6a99daf69a96f0c2ae909967563842eaf93043ee5f6f5ba5d  secret-scanner-linux-x86_64
+3a1e89f064e9d7502d9c892b67253257abfcaf56805b35c87865381753504043  secret-scanner.exe
+3a1e89f064e9d7502d9c892b67253257abfcaf56805b35c87865381753504043  secret-scanner-windows-x86_64.exe
+4b370e2252bf03bd09ce8266fe2d86ccf19b820f5bff300fcf542f995a642709  secret-scanner-macos-arm64
+8071a4624a4b3ed64aa4cb4eb706bd692b26ea07d173900e2e11ad85d483d141  secret-scanner-macos-x86_64
+b91c17e520e16a7ecfb72254c153966626e3191937009fd1ea08c6a45af33db1  secret-scanner-linux-x86_64
 ```

@@ -85,7 +85,7 @@ chmod +x ./secret-scanner-linux-x86_64
   - **편집·삭제 자동 재확인**: 파일 삭제뿐 아니라 문서·설정·스티커 메모(`notes.sdk_*.db-wal` 포함)에서 비밀번호만 편집해 제거한 뒤 창으로 돌아와도 변경 파일만 다시 읽어 자동 정리됩니다.
   - **오탐 제어**: 6개 언어(JS/TS/Python/Rust/Go/Bash) 구문·스코프 필터로 주석·타입·테스트 코드를 걸러내며, 벤더명·게임명 하드코딩 없이 만료된 단기 JWT, 진단 로그 노이즈, 자격증명 없는 URI, `Dockerfile`, 락파일, 자리표시자를 범용 보안 규칙으로 제외합니다.
   - **탐색기 연동**: Windows 로컬 경로뿐 아니라 WSL UNC 경로(`\\wsl.localhost\...`·긴 경로 `\\?\UNC\...`)도 Win32 Shell COM(`SHOpenFolderAndSelectItems`)으로 정확히 선택해 엽니다.
-  - **빠른 스캔·낮은 메모리 점유·초고속 로컬 UI 응답**: Win32 `FindFirstFileExW` 병렬 순회, OS·빌드 폴더 가지치기, OneDrive 미동기화 파일·바이너리 헤더 사전 스킵(`4 KiB` 선검사), 통합 단일 패스 SIMD Aho-Corasick 프리필터·`TextPrefilterHint`·Zero-Alloc 트리아지 분류, `CachedSnapshot` (`OnceLock` 사전 직렬화/gzip 및 `O(1)` ID 인덱스)·16 스레드 고정 HTTP Keep-Alive 워커 풀·`writev` 응답, 어리나 제한·사전 스냅샷 드롭 기반 힙 반환(`malloc_trim`/`HeapCompact`)을 적용했습니다. `opt-level = 3` + Fat LTO + 오프라인 `Pretendard` 폰트 내장 단일 실행 파일 크기는 **약 5.0~5.3 MiB**입니다.
+  - **빠른 스캔·낮은 메모리 점유·초고속 로컬 UI 응답**: Win32 `FindFirstFileExW` 병렬 순회, OS·빌드 폴더 가지치기, OneDrive 미동기화 파일·바이너리 헤더 사전 스킵(`4 KiB` 선검사), 통합 단일 패스 SIMD Aho-Corasick 프리필터·`TextPrefilterHint`·Zero-Alloc 트리아지 분류, `CachedSnapshot` (`OnceLock` 사전 직렬화/gzip 및 `O(1)` ID 인덱스)·16 스레드 고정 HTTP Keep-Alive 워커 풀·`writev` 응답, 어리나 제한·사전 스냅샷 드롭 기반 힙 반환(`malloc_trim`/`HeapCompact`)을 적용했습니다. `opt-level = 3` + Fat LTO + 오프라인 `Pretendard` 폰트 내장 단일 실행 파일 크기는 **약 4.4~5.3 MiB**입니다.
 
 ---
 

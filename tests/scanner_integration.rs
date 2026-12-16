@@ -4606,3 +4606,180 @@ fn end_to_end_pii_sparse_xlsx_docx_filename_and_toggle() {
         snap_no_pii.findings
     );
 }
+
+fn write_test_hwp_with_text(path: &Path, utf16_body: &str) {
+    let mut hwp_buf = Cursor::new(Vec::new());
+    {
+        let mut comp = CompoundFile::create(&mut hwp_buf).unwrap();
+        let mut fh = vec![0u8; 256];
+        fh[..17].copy_from_slice(b"HWP Document File");
+        comp.create_stream("/FileHeader").unwrap().write_all(&fh).unwrap();
+        comp.create_storage("/BodyText").unwrap();
+        let text_utf16: Vec<u8> = utf16_body
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        let header_word: u32 = 67 | ((text_utf16.len() as u32) << 20);
+        let mut sec = Vec::new();
+        sec.extend_from_slice(&header_word.to_le_bytes());
+        sec.extend_from_slice(&text_utf16);
+        comp.create_stream("/BodyText/Section0")
+            .unwrap()
+            .write_all(&sec)
+            .unwrap();
+        comp.flush().unwrap();
+    }
+    fs::write(path, hwp_buf.into_inner()).unwrap();
+}
+
+#[test]
+fn v271_utf8_csv_prefilter_parity_hwp_pdf_and_4col_profiles() {
+    let dir = TempDir::new("v271_pii_parity");
+
+    // 1. UTF-8 CSV 3-person roster & 1-row HR salary CSV (previously skipped by fast-reject!)
+    fs::write(
+        dir.path.join("contacts_utf8.csv"),
+        "성명,부서,휴대폰\n김철수,개발팀,010-2345-6789\n이영희,보안팀,010-8765-4321\n박민준,인사팀,010-5555-7777\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.path.join("pay_utf8.csv"),
+        "성명,부서,급여\n홍길동,개발팀,80000000\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.path.join("meeting_2rows.csv"),
+        "성명,부서,휴대폰\n김철수,총무팀,010-1111-2222\n이영희,보안팀,010-3333-4444\n",
+    )
+    .unwrap();
+
+    // 2. UTF-8 TXT short keywords & space/compact variants + negative noise
+    fs::write(
+        dir.path.join("short_keywords.txt"),
+        "우리은행 계좌: 1002-123-456789\n\
+         신한은행 110482910472\n\
+         급여계좌: 1002123456789\n\
+         새마을금고 9002-1234-5678-1\n\
+         카드: 9410382746192837\n\
+         법인카드 9410 3827 4619 2837\n\
+         주민: 9005141482913\n\
+         서울-24-482910-02\n",
+    )
+    .unwrap();
+    fs::write(dir.path.join("rrn_en.txt"), "rrn: 9005141482913\n").unwrap();
+    fs::write(
+        dir.path.join("noise.txt"),
+        "2400\n1234\n5678\n9010\n\
+         9410 3827 4619 2837\n\
+         급여계좌 생성시각 20261216143022\n\
+         신한은행 문의 01012345678\n",
+    )
+    .unwrap();
+
+    // 3. 4-column Word .docx HR side-by-side profile
+    {
+        let f = fs::File::create(dir.path.join("hr_card_4col.docx")).unwrap();
+        let mut zw = ZipWriter::new(f);
+        let opts = zip::write::SimpleFileOptions::default();
+        zw.start_file("[Content_Types].xml", opts).unwrap();
+        zw.write_all(b"<?xml version=\"1.0\"?><Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"></Types>").unwrap();
+        zw.start_file("word/document.xml", opts).unwrap();
+        zw.write_all(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>
+<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:body><w:tbl>
+<w:tr><w:tc><w:p><w:r><w:t>성명</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>홍길동</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>생년월일</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>1990-05-14</w:t></w:r></w:p></w:tc></w:tr>
+<w:tr><w:tc><w:p><w:r><w:t>휴대폰</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>010-1234-5678</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>자택주소</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>서울시 서초구 사평대로 100</w:t></w:r></w:p></w:tc></w:tr>
+</w:tbl></w:body></w:document>"
+                .as_bytes(),
+        )
+        .unwrap();
+        zw.finish().unwrap();
+    }
+
+    // 4. Legacy .hwp BodyText cell-per-line 3-person roster vs 2-person negative HWP
+    write_test_hwp_with_text(
+        &dir.path.join("hwp_roster_3.hwp"),
+        "성명\r부서\r휴대폰\r김철수\r개발\r010-2345-6789\r이영희\r보안\r010-8765-4321\r박민준\r인사\r010-5555-7777\r",
+    );
+    write_test_hwp_with_text(
+        &dir.path.join("hwp_meeting_2.hwp"),
+        "성명\r부서\r휴대폰\r김철수\r총무\r010-1111-2222\r이영희\r재무\r010-3333-4444\r",
+    );
+
+    // 5. CP949 & BOM-less UTF-16BE Korean PDF streams (post-2020 RRN requires decoded Korean label!)
+    {
+        let (cp949_bytes, _, _) = encoding_rs::EUC_KR.encode("주민등록번호: 210512-3849201");
+        let mut pdf = Vec::new();
+        pdf.extend_from_slice(b"%PDF-1.4\n1 0 obj << /Length ");
+        let mut stream = Vec::from(&b"BT /F1 12 Tf ("[..]);
+        stream.extend_from_slice(&cp949_bytes);
+        stream.extend_from_slice(b") Tj ET");
+        pdf.extend_from_slice(stream.len().to_string().as_bytes());
+        pdf.extend_from_slice(b" >>\nstream\n");
+        pdf.extend_from_slice(&stream);
+        pdf.extend_from_slice(b"\nendstream\nendobj\n%%EOF\n");
+        fs::write(dir.path.join("cp949_post2020.pdf"), pdf).unwrap();
+    }
+    {
+        let hex_u16be: String = "주민등록번호: 210512-3849201"
+            .encode_utf16()
+            .map(|u| format!("{u:04X}"))
+            .collect();
+        let stream = format!("BT /F1 12 Tf <{hex_u16be}> Tj ET");
+        let pdf = format!(
+            "%PDF-1.4\n1 0 obj << /Length {} >>\nstream\n{stream}\nendstream\nendobj\n%%EOF\n",
+            stream.len()
+        );
+        fs::write(dir.path.join("utf16be_bomless.pdf"), pdf).unwrap();
+    }
+
+    // 6. Expanded filenames + template exclusion
+    fs::write(dir.path.join("홍길동_운전면허증.jpg"), b"\xFF\xD8\xFF\xE0JFIF").unwrap();
+    fs::write(dir.path.join("2026_연봉계약서.pdf"), b"%PDF-1.4\n%%EOF\n").unwrap();
+    fs::write(dir.path.join("연봉계약서_양식.docx"), b"").unwrap();
+
+    let scanner = ScannerEngine::new();
+    let snap = scanner.run_blocking_scan(ScanRequest {
+        preset: ScanPreset::CustomPaths,
+        custom_paths: vec![dir.path.to_string_lossy().into_owned()],
+        include_encrypted: false,
+        include_pii: true,
+        custom_keywords: vec![],
+        include_test_files: false,
+        include_wide_memo: false,
+    });
+
+    for expected in [
+        "contacts_utf8.csv",
+        "pay_utf8.csv",
+        "short_keywords.txt",
+        "rrn_en.txt",
+        "hr_card_4col.docx",
+        "hwp_roster_3.hwp",
+        "cp949_post2020.pdf",
+        "utf16be_bomless.pdf",
+        "홍길동_운전면허증.jpg",
+        "2026_연봉계약서.pdf",
+    ] {
+        assert!(
+            snap.findings.iter().any(|f| f.file_name == expected),
+            "expected finding for {expected}: {:#?}",
+            snap.findings
+        );
+    }
+
+    let short_hits: Vec<_> = snap
+        .findings
+        .iter()
+        .filter(|f| f.file_name == "short_keywords.txt")
+        .collect();
+    assert_eq!(short_hits.len(), 8, "expected all 8 short_keywords hits: {short_hits:#?}");
+
+    for absent in ["meeting_2rows.csv", "noise.txt", "hwp_meeting_2.hwp", "연봉계약서_양식.docx"] {
+        assert!(
+            !snap.findings.iter().any(|f| f.file_name == absent),
+            "unexpected false positive for {absent}: {:#?}",
+            snap.findings
+        );
+    }
+}

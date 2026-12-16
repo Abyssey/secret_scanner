@@ -6,14 +6,14 @@ use crate::model::{FindingCategory, RawFinding, Severity};
 
 use super::context::PreparedTextContext;
 use super::filename::is_excluded_doc_filename;
-use super::paired_id::has_hangul_char;
+use super::pii_profile::{scan_cell_per_line_rosters, scan_vertical_hr_profiles};
 use super::validators::{format_location, split_line_strs};
 use super::{TextScanOptions, TextScanState};
 
 const MAX_PII_TABLE_SCAN_ROWS: usize = 512;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum ColKind {
+pub(super) enum ColKind {
     None,
     Identity,
     EmployeeId,
@@ -60,7 +60,11 @@ pub(super) fn scan_pii_tables_and_profiles<'t>(
     }
 
     if !prep.is_structured && out.len() < 64 {
-        scan_vertical_hr_profiles(lines, opts.section_label, &claimed, out);
+        scan_cell_per_line_rosters(lines, opts.section_label, &mut claimed, out);
+    }
+
+    if !prep.is_structured && out.len() < 64 {
+        scan_vertical_hr_profiles(lines, opts.section_label, &mut claimed, out);
     }
 }
 
@@ -151,7 +155,7 @@ fn is_md_separator_row(trimmed: &str) -> bool {
         && trimmed.contains('-')
 }
 
-fn normalize_header_token(raw: &str) -> String {
+pub(super) fn normalize_header_token(raw: &str) -> String {
     let mut s = String::with_capacity(raw.len());
     for ch in raw.chars() {
         if matches!(ch, ' ' | '\t' | '*' | '_' | '"' | '\'' | ':' | '-' | '/') {
@@ -166,7 +170,7 @@ fn normalize_header_token(raw: &str) -> String {
     s
 }
 
-fn classify_header_cell(raw: &str) -> ColKind {
+pub(super) fn classify_header_cell(raw: &str) -> ColKind {
     let norm = normalize_header_token(raw);
     if norm.is_empty() || norm.chars().count() > 24 {
         return ColKind::None;
@@ -259,13 +263,13 @@ fn is_sensitive_hr_text_header(norm: &str) -> bool {
         && !norm.contains("mac")
 }
 
-struct ParsedRosterTable {
-    delim: char,
-    col_kinds: Vec<ColKind>,
-    id_cols: Vec<usize>,
-    contact_cols: Vec<usize>,
-    hr_cols: Vec<usize>,
-    header_labels: Vec<String>,
+pub(super) struct ParsedRosterTable {
+    pub(super) delim: char,
+    pub(super) col_kinds: Vec<ColKind>,
+    pub(super) id_cols: Vec<usize>,
+    pub(super) contact_cols: Vec<usize>,
+    pub(super) hr_cols: Vec<usize>,
+    pub(super) header_labels: Vec<String>,
 }
 
 fn eval_delimited_roster_table(
@@ -394,7 +398,7 @@ fn collect_roster_rows_inner(
     (valid_rows, last_row_idx, first_preview)
 }
 
-fn collect_roster_rows(
+pub(super) fn collect_roster_rows(
     lines: &[&str],
     hdr_idx: usize,
     meta: &ParsedRosterTable,
@@ -452,168 +456,23 @@ fn collect_roster_rows(
     Some(last_row_idx)
 }
 
-fn scan_vertical_hr_profiles(
-    lines: &[&str],
-    section_label: Option<&str>,
-    claimed: &[bool],
-    out: &mut Vec<RawFinding>,
-) {
-    let mut idx = 0usize;
-    while idx < lines.len() && out.len() < 64 {
-        if claimed[idx] {
-            idx += 1;
-            continue;
-        }
-        if let Some(next_idx) = eval_vertical_profile_window(lines, idx, section_label, claimed, out) {
-            idx = next_idx;
-        } else {
-            idx += 1;
-        }
-    }
-}
-
-fn eval_vertical_profile_window(
-    lines: &[&str],
-    idx: usize,
-    section_label: Option<&str>,
-    claimed: &[bool],
-    out: &mut Vec<RawFinding>,
-) -> Option<usize> {
-    let (key, val) = parse_kv_entry(lines, idx)?;
-    if !matches!(
-        key.as_str(),
-        "성명" | "이름" | "지원자" | "지원자명" | "사원명"
-    ) || !validate_identity_cell(val, false)
-    {
-        return None;
-    }
-    let window_end = (idx + 24).min(lines.len());
-    let mut has_birth = false;
-    let mut has_addr = false;
-    let mut has_pay_acct = false;
-    let mut has_family_mil = false;
-    let mut has_contact = false;
-    let mut has_edu_career = false;
-
-    for (j, &is_claimed) in claimed.iter().enumerate().take(window_end).skip(idx + 1) {
-        if is_claimed {
-            continue;
-        }
-        let Some((k2, v2)) = parse_kv_entry(lines, j) else {
-            continue;
-        };
-        if k2.contains("생년월일") && validate_sensitive_hr_cell(v2, true) {
-            has_birth = true;
-        } else if matches!(
-            k2.as_str(),
-            "주소" | "집주소" | "자택주소" | "거주지" | "현주소"
-        ) && has_korean_address_marker(v2)
-        {
-            has_addr = true;
-        } else if (k2.contains("급여") || k2.contains("연봉") || k2.contains("계좌"))
-            && validate_sensitive_hr_cell(v2, true)
-        {
-            has_pay_acct = true;
-        } else if (k2.contains("병역") || k2.contains("가족"))
-            && validate_sensitive_hr_cell(v2, false)
-        {
-            has_family_mil = true;
-        } else if (k2.contains("휴대폰") || k2.contains("연락처") || k2.contains("핸드폰"))
-            && extract_valid_kr_mobile(v2).is_some()
-        {
-            has_contact = true;
-        } else if (k2.contains("학력") || k2.contains("경력"))
-            && validate_sensitive_hr_cell(v2, false)
-        {
-            has_edu_career = true;
-        }
-    }
-
-    let sensitive_count = usize::from(has_birth)
-        + usize::from(has_addr)
-        + usize::from(has_pay_acct)
-        + usize::from(has_family_mil);
-    let extra_count = usize::from(has_contact) + usize::from(has_edu_career);
-    if sensitive_count < 1 || (sensitive_count + extra_count) < 2 {
-        return None;
-    }
-
-    let masked_name = mask_person_name(val);
-    let mut tags = Vec::new();
-    if has_birth {
-        tags.push("생년월일");
-    }
-    if has_addr {
-        tags.push("자택주소");
-    }
-    if has_pay_acct {
-        tags.push("급여·계좌");
-    }
-    if has_family_mil {
-        tags.push("병역·가족");
-    }
-    if has_contact {
-        tags.push("휴대폰");
-    }
-    out.push(RawFinding {
-        severity: Severity::Critical,
-        category: FindingCategory::PersonalInfo,
-        rule_id: "pii.hr_profile_document".to_string(),
-        rule_name: "개인 이력서·인사 프로필 문서 감지".to_string(),
-        location: format_location(section_label, Some(idx + 1), "세로 인사 서식"),
-        masked_match: format!("{masked_name} · 민감서식 **** · 항목: 성명, {}", tags.join(", ")),
-        paired_id: None,
-        remediation_hint:
-            "개인 이력서 또는 인사기록 카드 서식이 포함되어 있습니다. 보관 기한 종료 시 삭제하거나 암호화하세요."
-                .to_string(),
-        secret_fp: None,
-    });
-    Some(window_end)
-}
-
-fn parse_kv_entry<'a>(lines: &'a [&'a str], idx: usize) -> Option<(String, &'a str)> {
-    let raw = lines[idx].trim();
-    if raw.is_empty() || raw.len() > 160 {
-        return None;
-    }
-    if let Some((lhs, rhs)) = raw.split_once(':').or_else(|| raw.split_once('\t')) {
-        let norm_key = normalize_header_token(lhs);
-        let val = rhs.trim();
-        if !norm_key.is_empty() && !val.is_empty() && norm_key.chars().count() <= 14 {
-            return Some((norm_key, val));
-        }
-    }
-    if idx + 1 < lines.len() {
-        let norm_key = normalize_header_token(raw);
-        let next = lines[idx + 1].trim();
-        if !norm_key.is_empty()
-            && norm_key.chars().count() <= 10
-            && !next.is_empty()
-            && next.len() <= 120
-            && !next.contains(':')
-        {
-            return Some((norm_key, next));
-        }
-    }
-    None
-}
-
-fn has_korean_address_marker(val: &str) -> bool {
+pub(super) fn has_korean_address_marker(val: &str) -> bool {
     let trimmed = val.trim();
     trimmed.chars().count() >= 6
-        && has_hangul_char(trimmed)
+        && trimmed.chars().any(is_hangul_syllable)
         && ["시", "도", "구", "군", "읍", "면", "동", "로", "길", "아파트"]
             .iter()
             .any(|m| trimmed.contains(m))
 }
 
-fn validate_identity_cell(raw: &str, allow_emp_id: bool) -> bool {
+pub(super) fn validate_identity_cell(raw: &str, allow_emp_id: bool) -> bool {
     let trimmed = raw.trim().trim_matches('"');
     if trimmed.is_empty() || trimmed.chars().count() > 40 {
         return false;
     }
     let core = trimmed.split(['(', '[']).next().unwrap_or(trimmed).trim();
     if core.is_empty()
+        || classify_header_cell(core) != ColKind::None
         || matches!(
             core,
             "-" | "/"
@@ -626,11 +485,29 @@ fn validate_identity_cell(raw: &str, allow_emp_id: bool) -> bool {
                 | "평균"
                 | "담당자"
                 | "관리자"
-                | "성명"
-                | "이름"
-                | "사번"
-                | "사원명"
-                | "직원명"
+                | "부서"
+                | "부서명"
+                | "소속"
+                | "직급"
+                | "직책"
+                | "직위"
+                | "구분"
+                | "항목"
+                | "분류"
+                | "내역"
+                | "내용"
+                | "근무지"
+                | "입사일"
+                | "퇴사일"
+                | "학력"
+                | "경력"
+                | "병역"
+                | "가족"
+                | "수당"
+                | "공제"
+                | "결재"
+                | "승인"
+                | "확인"
                 | "예시"
                 | "샘플"
                 | "테스트"
@@ -667,7 +544,7 @@ fn is_hangul_syllable(ch: char) -> bool {
     ('\u{AC00}'..='\u{D7A3}').contains(&ch)
 }
 
-fn validate_sensitive_hr_cell(raw: &str, prefer_digits: bool) -> bool {
+pub(super) fn validate_sensitive_hr_cell(raw: &str, prefer_digits: bool) -> bool {
     let trimmed = raw.trim().trim_matches('"');
     if trimmed.chars().count() < 2
         || matches!(
@@ -687,7 +564,7 @@ fn validate_sensitive_hr_cell(raw: &str, prefer_digits: bool) -> bool {
     }
 }
 
-fn extract_valid_kr_mobile(raw: &str) -> Option<Zeroizing<String>> {
+pub(super) fn extract_valid_kr_mobile(raw: &str) -> Option<Zeroizing<String>> {
     let trimmed = raw.trim();
     if trimmed.len() < 10 || trimmed.len() > 48 {
         return None;

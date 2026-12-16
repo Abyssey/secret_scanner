@@ -273,6 +273,85 @@ fn is_zero_ty_operand(before: &[u8]) -> bool {
     matches!(&prefix[tok_start..], b"0" | b"0.0" | b"-0" | b"-0.0")
 }
 
+fn is_valid_bomless_utf16be(raw: &[u8]) -> bool {
+    if raw.len() < 4 || !raw.len().is_multiple_of(2) {
+        return false;
+    }
+    let mut has_hangul = false;
+    let mut zero_hi_ascii = 0usize;
+    for &pair in raw.as_chunks::<2>().0 {
+        let cu = u16::from_be_bytes([pair[0], pair[1]]);
+        if cu == 0 {
+            return false;
+        }
+        if (0xAC00..=0xD7A3).contains(&cu) {
+            has_hangul = true;
+            continue;
+        }
+        if pair[0] == 0 && (0x20..=0x7E).contains(&pair[1]) {
+            zero_hi_ascii += 1;
+            continue;
+        }
+        let ok = matches!(cu, 0x0009 | 0x000A | 0x000D)
+            || (0x3131..=0x318E).contains(&cu)
+            || (0x3000..=0x303F).contains(&cu);
+        if !ok {
+            return false;
+        }
+    }
+    has_hangul || (zero_hi_ascii >= 4 && zero_hi_ascii * 2 == raw.len())
+}
+
+fn push_printable_runs(raw: &[u8], out: &mut String, trailing_space: bool) {
+    let before = out.len();
+    let mut run = Zeroizing::new(Vec::with_capacity(64));
+    for &b in raw {
+        if (0x20..=0x7E).contains(&b) || b == b'\t' || b == b'\n' {
+            run.push(b);
+        } else if run.len() >= 4 {
+            if let Ok(s) = std::str::from_utf8(&run) {
+                out.push_str(s);
+                out.push(' ');
+            }
+            run.clear();
+        } else {
+            run.clear();
+        }
+    }
+    if run.len() >= 4
+        && let Ok(s) = std::str::from_utf8(&run)
+    {
+        out.push_str(s);
+    }
+    if out.len() > before && trailing_space && !out.ends_with([' ', '\n', '\t']) {
+        out.push(' ');
+    }
+}
+
+fn push_filtered_text(
+    s: &str,
+    printable_buf: &mut Zeroizing<String>,
+    out: &mut String,
+    trailing_space: bool,
+) {
+    printable_buf.zeroize();
+    printable_buf.clear();
+    for ch in s.chars() {
+        if !ch.is_control() || ch == '\n' || ch == '\t' {
+            printable_buf.push(ch);
+        }
+    }
+    let trimmed = printable_buf.trim();
+    if !trimmed.is_empty() {
+        out.push_str(trimmed);
+        if trailing_space {
+            out.push(' ');
+        }
+    }
+    printable_buf.zeroize();
+    printable_buf.clear();
+}
+
 fn append_decoded_pdf_bytes(
     raw: &[u8],
     printable_buf: &mut Zeroizing<String>,
@@ -292,21 +371,28 @@ fn append_decoded_pdf_bytes(
     }
 
     if let Ok(s) = std::str::from_utf8(raw) {
-        printable_buf.zeroize();
-        printable_buf.clear();
-        for ch in s.chars() {
-            if !ch.is_control() || ch == '\n' || ch == '\t' {
-                printable_buf.push(ch);
-            }
-        }
-        let trimmed = printable_buf.trim();
-        if !trimmed.is_empty() {
-            out.push_str(trimmed);
-            if trailing_space {
-                out.push(' ');
-            }
-        }
-        printable_buf.zeroize();
-        printable_buf.clear();
+        push_filtered_text(s, printable_buf, out, trailing_space);
+        return;
     }
+
+    if is_valid_bomless_utf16be(raw) {
+        let (cow, _, _) = encoding_rs::UTF_16BE.decode(raw);
+        let s = cow.trim();
+        if !s.is_empty() {
+            out.push_str(s);
+            if trailing_space {
+                out.push('\n');
+            }
+        }
+        return;
+    }
+
+    if let Some(decoded) = super::text::decode_text_bytes(raw)
+        && !decoded.contains('\u{FFFD}')
+    {
+        push_filtered_text(&decoded, printable_buf, out, trailing_space);
+        return;
+    }
+
+    push_printable_runs(raw, out, trailing_space);
 }

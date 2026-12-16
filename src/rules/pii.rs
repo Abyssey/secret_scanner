@@ -29,6 +29,7 @@ pub(super) struct PiiMatchers {
     card_delim_re: Regex,
     card_compact_re: Regex,
     pub(super) bank_acct_re: Regex,
+    pub(super) bank_compact_re: Regex,
     pub(super) passport_re: Regex,
     pub(super) driver_re: Regex,
     pub(super) nhi_re: Regex,
@@ -45,7 +46,9 @@ fn pii_matchers() -> &'static PiiMatchers {
             ("연말정산", KW_RRN),
             ("jumin", KW_RRN),
             ("resident", KW_RRN),
+            ("rrn", KW_RRN),
             ("카드", KW_CARD),
+            ("결제", KW_CARD),
             ("유효기간", KW_CARD),
             ("card", KW_CARD),
             ("cvv", KW_CARD),
@@ -54,6 +57,12 @@ fn pii_matchers() -> &'static PiiMatchers {
             ("은행", KW_BANK),
             ("뱅크", KW_BANK),
             ("예금주", KW_BANK),
+            ("통장", KW_BANK),
+            ("우체국", KW_BANK),
+            ("새마을금고", KW_BANK),
+            ("신협", KW_BANK),
+            ("수협", KW_BANK),
+            ("kb국민", KW_BANK),
             ("bank", KW_BANK),
             ("여권", KW_PASSPORT),
             ("passport", KW_PASSPORT),
@@ -93,11 +102,13 @@ fn pii_matchers() -> &'static PiiMatchers {
             rrn_hyphen_re: Regex::new(r"\d{6}\s*-\s*[1-8]\d{6}").expect("rrn hyphen regex"),
             rrn_compact_re: Regex::new(r"\d{6}[1-8]\d{6}").expect("rrn compact regex"),
             card_delim_re: Regex::new(
-                r"\d{4}[-\s]\d{4}[-\s]\d{4}[-\s]\d{4}|\d{4}[-\s]\d{6}[-\s]\d{5}",
+                r"\d{4}-\d{4}-\d{4}-\d{4}|\d{4} \d{4} \d{4} \d{4}|\d{4}-\d{6}-\d{5}|\d{4} \d{6} \d{5}",
             )
             .expect("card delim regex"),
             card_compact_re: Regex::new(r"\d{15,16}").expect("card compact regex"),
-            bank_acct_re: Regex::new(r"\d{2,6}(?:-\d{2,7}){2,3}").expect("bank account regex"),
+            bank_acct_re: Regex::new(r"\d{2,6}-\d{2,7}-\d{1,7}(?:-\d{1,6})?")
+                .expect("bank account regex"),
+            bank_compact_re: Regex::new(r"\d{11,14}").expect("bank compact regex"),
             passport_re: Regex::new(r"(?-i:[MSRGD])(?:\d{8}|\d{3}[A-HJ-NP-Z]\d{4})")
                 .expect("passport regex"),
             driver_re: Regex::new(
@@ -107,6 +118,42 @@ fn pii_matchers() -> &'static PiiMatchers {
             nhi_re: Regex::new(r"[1-8]-?\d{10}").expect("nhi regex"),
         }
     })
+}
+
+fn pii_prefilter_ac() -> &'static AhoCorasick {
+    static AC: OnceLock<AhoCorasick> = OnceLock::new();
+    AC.get_or_init(|| {
+        const PATS: &[&str] = &[
+            // Track A: standalone PII entities & context keywords
+            "주민", "외국인등록", "생년월일", "원천징수", "연말정산", "jumin", "resident", "rrn",
+            "카드", "유효기간", "card", "cvv", "cvc",
+            "계좌", "은행", "뱅크", "예금주", "통장", "우체국", "새마을금고", "신협", "수협",
+            "kb국민", "bank",
+            "여권", "passport",
+            "운전면허", "면허번호", "driver", "서울-", "부산-", "경기-", "경기남부-", "경기북부-",
+            "인천-", "대구-", "광주-", "대전-", "울산-", "강원-", "충북-", "충남-", "전북-", "전남-",
+            "경북-", "경남-", "제주-",
+            "건강보험", "보험증",
+            // Track B: roster headers & vertical HR profile keys
+            "성명", "이름", "사원명", "직원명", "임직원", "대상자", "가입자", "지원자",
+            "fullname", "employeename", "staffname",
+            "사번", "직번", "empno", "employeeid", "staffid",
+            "휴대폰", "휴대전화", "핸드폰", "연락처", "전화번호", "모바일", "비상연락", "연락망",
+            "mobile", "cellphone", "phonenumber",
+            "출생일", "급여", "연봉", "기본급", "실수령액", "지급액", "인사평가", "고과",
+            "평가등급", "주소", "거주지", "이력서", "인사카드",
+        ];
+        AhoCorasickBuilder::new()
+            .ascii_case_insensitive(true)
+            .build(PATS)
+            .expect("valid unified PII prefilter AhoCorasick")
+    })
+}
+
+/// Fast SIMD prefilter combining structured digit-shape candidates with unified Track A/B PII
+/// keywords so UTF-8 plaintext/CSV documents never bypass PII or employee roster inspection.
+pub fn has_pii_prefilter_bytes(bytes: &[u8]) -> bool {
+    has_digit_pii_candidate_bytes(bytes) || pii_prefilter_ac().is_match(bytes)
 }
 
 /// Ultra-fast SIMD `memchr('-', bytes)` byte pre-check so unlabeled RRNs/FRNs and formatted payment
@@ -330,17 +377,31 @@ const NEGATIVE_ID_MARKERS: &[&str] = &[
     "fixture",
 ];
 
+const PLACEHOLDER_ID_MARKERS: &[&str] = &[
+    "예시",
+    "샘플",
+    "더미",
+    "sample",
+    "example",
+    "dummy",
+    "placeholder",
+    "fixture",
+];
+
 pub(super) fn negative_context_penalty(
     text: &str,
     start: usize,
     end: usize,
     tight_positive: &[&str],
 ) -> i32 {
+    let line = same_line_slice(text, start, end);
+    if has_any_ci(line, PLACEHOLDER_ID_MARKERS) {
+        return -65;
+    }
     let local_pos = proximity_slice(text, start, end, 48);
     if has_any_ci(local_pos, tight_positive) {
         return 0;
     }
-    let line = same_line_slice(text, start, end);
     if has_any_ci(line, NEGATIVE_ID_MARKERS) {
         return -65;
     }
@@ -483,6 +544,8 @@ fn eval_rrn_match(
         score += 45;
     } else if hyphenated && has_any_ci(win, RRN_MEDIUM_KWS) {
         score += 25;
+    } else if !hyphenated && id_ok && contains_ci(same_line, "주민") {
+        score += 35;
     }
     score += negative_context_penalty(text, start, end, RRN_STRONG_KWS);
     if !(prep.is_programming_source && strong_same_line) {
@@ -668,10 +731,21 @@ fn eval_card_match(
         return false;
     }
 
-    let mut score = if delimited { 75 } else { 35 };
+    let is_hyphen_delim = delimited && text[start..end].contains('-');
+    let mut score = if is_hyphen_delim {
+        75
+    } else if delimited {
+        60
+    } else {
+        35
+    };
     if has_strong_pos {
         score += 45;
-    } else if contains_ci(win, "카드") || contains_ci(win, "card") {
+    } else if contains_ci(same_line, "카드")
+        || (!prep.is_programming_source && contains_ci(same_line, "card"))
+    {
+        score += 40;
+    } else if contains_ci(win, "카드") || contains_ci(win, "card") || contains_ci(win, "결제") {
         score += 20;
     }
     score += negative_context_penalty(text, start, end, CARD_STRONG_KWS);

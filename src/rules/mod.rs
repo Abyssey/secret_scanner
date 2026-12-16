@@ -11,6 +11,7 @@ mod paired_id;
 mod patterns;
 mod pii;
 mod pii_gov_fin;
+mod pii_profile;
 mod pii_tabular;
 mod structured;
 mod tabular;
@@ -46,7 +47,7 @@ use self::validators::{
 use self::vendor::{CompiledVendorRule, compile_vendor_rules};
 
 pub use self::filename::check_manual_review_memo;
-pub use self::pii::has_digit_pii_candidate_bytes;
+pub use self::pii::{has_digit_pii_candidate_bytes, has_pii_prefilter_bytes};
 pub use self::validators::{is_placeholder, sanitize_paired_id, shannon_entropy};
 pub use self::vendor::{base62_encode_6, is_valid_github_token_crc32};
 
@@ -73,7 +74,6 @@ pub(crate) const B_AUTH_HEADER: u64 = 1 << 53;
 pub(crate) const B_EN: u64 = 1 << 54;
 pub(crate) const B_KO: u64 = 1 << 55;
 pub(crate) const B_PACK: u64 = 1 << 56;
-pub(crate) const B_PII: u64 = 1 << 57;
 
 pub(crate) const B_STRUCT_ANY: u64 = B_DISCORD
     | B_NPM_AUTH
@@ -378,8 +378,8 @@ impl RuleEngine {
         let prep = prepare_text_context(path, text, opts);
         let mut findings = Vec::new();
         let mut state = TextScanState::new();
-        let has_digit_pii =
-            opts.include_pii && pii::has_digit_pii_candidate_bytes(text.as_bytes());
+        let has_pii_cand =
+            opts.include_pii && pii::has_pii_prefilter_bytes(text.as_bytes());
 
         let drv = ScanDriver {
             path,
@@ -393,7 +393,7 @@ impl RuleEngine {
                 && !prep.is_tabular
                 && !prep.is_compact_memo_surface
                 && !prep.is_ai_cli
-                && !has_digit_pii
+                && !has_pii_cand
             {
                 return findings;
             }

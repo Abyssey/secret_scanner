@@ -1,4 +1,4 @@
-# `Secret Scanner` (`secret-scanner v2.7.0`) 보안 안전성 요약 증명서 (임직원·보안팀 배포용)
+# `Secret Scanner` (`secret-scanner v2.7.1`) 보안 안전성 요약 증명서 (임직원·보안팀 배포용)
 
 > **"이 프로그램 실행해도 안전한가요? 비밀번호 찾다가 오히려 외부로 유출되는 건 아닌가요?"**  
 > 결론부터 말씀드리면, 본 도구는 **인터넷 전송 기능과 파일 삭제 기능 자체가 기계어(바이너리) 수준에서 제거**되어 있어 **물리적으로 외부 유출이나 오삭제가 불가능**합니다. **랜선을 뽑거나 비행기 모드**에서 실행하셔도 100% 동일하게 동작합니다.
@@ -8,7 +8,7 @@
 ## 1. 사내 공지·메신저 공유용 3줄 안심 안내문 (복사해서 바로 사용)
 
 ```text
-[보안 안내] 배포된 로컬 점검 도구(Secret Scanner / secret-scanner v2.7.0)는 외부 인터넷 통신 코드(connect/HTTP/TLS)와 파일 삭제 코드가 컴파일 단계에서 완전히 제거된 '100% 오프라인·읽기 전용' 단일 실행 파일입니다.
+[보안 안내] 배포된 로컬 점검 도구(Secret Scanner / secret-scanner v2.7.1)는 외부 인터넷 통신 코드(connect/HTTP/TLS)와 파일 삭제 코드가 컴파일 단계에서 완전히 제거된 '100% 오프라인·읽기 전용' 단일 실행 파일입니다.
 • 외부 유출 0%: 랜선을 뽑거나 Wi-Fi를 끈(비행기 모드) 상태에서도 100% 동일하게 작동합니다.
 • 자동 삭제 0%: 프로그램이 임의로 파일을 지우거나 수정하지 않으며, 탐색기 위치만 열어줍니다.
 • 평문 미보관: 발견된 시크릿·개인정보는 화면에 마스킹(AKIA****2345 · 900514-******* · 홍*동) 일부만 표시되고 메모리에서 즉시 파기(Zeroize)됩니다.
@@ -38,7 +38,7 @@
 | 보안·암호학 보조 (3개) | `zeroize`, `getrandom`, `crc32fast` | 메모리 민감정보·스택 버퍼·HTTP 토큰/본문 0 소거, 256-bit 로컬 세션 난수, GitHub 토큰 오프라인 체크섬 |
 | 직렬화·경로 (2개) | `serde`, `dirs` | 로컬 UI JSON 직렬화 및 OS별 기본 문서/설정 폴더 경로 확인 |
 
-*(JS/TS/TSX/Python·`.pyi`/Rust/Go/Bash 6개 언어 구문·스코프 오탐 필터는 외부 C 크레이트 없이 `src/ast_filter/mod.rs` 내 Pure-Rust 단일 패스 렉서로 내장 구현했습니다. 전체 백엔드는 `src/{scanner,rules,extractors,targets,web,reveal,ast_filter,structured_config}` 계층의 70개 `.rs` 모듈로 분리되어 있으며 `tests/architecture_boundaries.rs`로 파일당 900줄 상한·비순환 경계를 자동 강제합니다.)*
+*(JS/TS/TSX/Python·`.pyi`/Rust/Go/Bash 6개 언어 구문·스코프 오탐 필터는 외부 C 크레이트 없이 `src/ast_filter/mod.rs` 내 Pure-Rust 단일 패스 렉서로 내장 구현했습니다. 전체 백엔드는 `src/{scanner,rules,extractors,targets,web,reveal,ast_filter,structured_config}` 계층의 71개 `.rs` 모듈로 분리되어 있으며 `tests/architecture_boundaries.rs`로 파일당 900줄 상한·비순환 경계를 자동 강제합니다.)*
 
 ---
 
@@ -54,24 +54,24 @@
 
 ---
 
-## 5. 최신 검증 및 실측 최적화 요약 (`v2.7.0`)
+## 5. 최신 검증 및 실측 최적화 요약 (`v2.7.1`)
 
 - **로컬 크로스 빌드 & 100% Pure Rust (`dist/`, `opt-level = "s"` + Fat LTO + gzip UI + `Pretendard`)**:
-  - Linux ELF (`dist/secret-scanner`): **`4,591,680 B` (`4.38 MiB`)** · SHA-256 `81b984a098a3b7fab0257d9fb9199ce6f491c48374e41fac563d4b84264fa53f`
-  - Windows MinGW PE32+ (`dist/secret-scanner.exe`): **`4,227,584 B` (`4.03 MiB`)** · SHA-256 `ae4e3337172f7cbceb6e39683179340074eac5f31829119d602b136b8500d7d4`
-- **자동화 테스트 & 아키텍처·보안 감사 (`cargo test --locked --all-targets`)**: 총 **122개 테스트 통과** (`단위 70 + 아키텍처 경계 4 + 통합 44 + 보안감사 4`, 실패 0건), `cargo clippy --all-targets -- -D warnings` 경고 **0건**, **`npx astryx doctor --built .`** 전 항목 `[ok]` (`0 warn, 0 fail`)
+  - Linux ELF (`dist/secret-scanner`): **`4,610,920 B` (`4.40 MiB`)** · SHA-256 `8f3943526c09ad56270fce6300cb18d7fd059bd956d45d1d0de801c288016aaf`
+  - Windows MinGW PE32+ (`dist/secret-scanner.exe`): **`4,242,944 B` (`4.05 MiB`)** · SHA-256 `32a3ec34985945f318f9830b22a14e17716b37d8f6290f75b30da9a3d6b0a60e`
+- **자동화 테스트 & 아키텍처·보안 감사 (`cargo test --locked --all-targets`)**: 총 **125개 테스트 통과** (`단위 72 + 아키텍처 경계 4 + 통합 45 + 보안감사 4`, 실패 0건), `cargo clippy --all-targets -- -D warnings` 경고 **0건**, **`npx astryx doctor --built .`** 전 항목 `[ok]` (`0 warn, 0 fail`)
 - **20회 연속 스캔 메모리·HTTP 응답 지연 실증 기준 (`v2.6.0` 측정 이후 회귀 없음)**:
   - glibc `mallopt`(`M_ARENA_MAX=4`, 128 KiB trim/mmap) + `Arc` 공유 룰 팩 + 스냅샷 사전 드롭 후 `trim_process_heap()` + 4 KiB 바이너리 헤더 선검사로 `RssAnon` `7,048 kB (C20)` 평탄 수렴 (`-58.6%`), OS 네이티브 `poll`/`select` 소켓 대기 전환으로 `/api/scan/status` `p50 0.375 ms`
-- **실제 PC / WSL 확장 룰 탐지·오탐 대조 결과 (`v2.6.3` 기준) & `v2.7.0` 합성 E2E 대조**:
-  - Linux `wsl-env`: **`1,379개` 파일 / `109 ms` / `15건`** (이전 기준선 대비 오탐 증가 **`+0`**)
-  - Linux 워크스페이스: **`949개` 파일 / `89 ms` / `10건`** (`+0`)
-  - Windows `.exe` `full`: **`10,598개` 파일 / `10,763 ms` / `49건`** (`+0`)
-  - `v2.7.0` 합성 7종 픽스처(`/tmp/pc-security-check`, `19 ms`): sparse 열 `.xlsx` 3인 비상연락망·Word `<w:tc>` 표·`2020.10` 이전 주민등록번호·Luhn 카드·서류 파일명 3건 탐지, 2행 일반 연락처 `.csv` 오탐 배제 **0건**, `--no-pii`·웹 UI 토글 OFF 시 개인정보 **0건**
-- **UI/UX · Chromium CDP 이중 엣지 S-커브 핑퐁 & 3단 개인정보 UI 검증 (`1440×900`, `v2.7.0`)**:
+- **실제 PC / WSL 확장 룰 탐지·오탐 대조 결과 & `v2.7.1` `27종` 실제 시나리오 대조**:
+  - Linux `wsl-env` (`v2.7.1` warm): **`1,387개` 파일 / `144 ms` / `15건`** (`--no-pii` 대비 개인정보 오탐 **`0건`**)
+  - Linux 워크스페이스 (`v2.6.3` 기준): **`949개` 파일 / `89 ms` / `10건`** (`+0`)
+  - Windows `.exe` `full` (`v2.6.3` 기준): **`10,598개` 파일 / `10,763 ms` / `49건`** (`+0`)
+  - `v2.7.1` `27종` CLI 벤치마크: UTF-8/CP949 CSV 비상연락망·급여표, 단축 키워드 계좌·무하이픈/공백 카드·무하이픈 주민번호·지역 운전면허, 4열 Word 인사카드, `.hwpx`, CP949 PDF, 서류 파일명 `19종` 전원 탐지 / 2행 연락처·다중행 숫자·14자리 시각·사업자/법인번호/소스코드·빈 양식 `8종` 오탐 **0건**
+- **UI/UX · Chromium CDP 이중 엣지 S-커브 핑퐁 & 3단 개인정보 UI 검증 (`1440×900`, `v2.7.1`)**:
   - `@property` `--scanner-start` / `--scanner-end` + `clip-path: inset(...) round 9999px` 기반 `1.2s` 양방향 S-커브(VDI `prefers-reduced-motion: reduce` 환경 `1.2s, 1.2s` 실측 일치), 좌측 **`개인정보`** 필터·KISA 마스킹·원문 노출 **0글자**·수평 오버플로 **0px**·`/api/shutdown` 정상 종료(`exit 0`)
-- **ELF / PE32+ 기계어 심볼 감사 (`v2.7.0`)**: Linux ELF(`nm -D`) 및 Windows PE32+(`objdump -p`) 모두 아웃바운드 `connect`·`WSAConnect`·`sendto`·DNS(`getaddrinfo`)·파일삭제(`DeleteFileW`/`RemoveDirectoryW`/`unlink`)·DPAPI(`CryptUnprotectData`) 심볼 **0건**
-- **공식 GitHub Releases `v2.7.0` 바이너리 크기 · SHA-256 ([`SHA256SUMS.txt`](https://github.com/Abyssey/secret_scanner/releases/download/v2.7.0/SHA256SUMS.txt)) · SLSA 출처 증명**:
-  - Windows (`secret-scanner.exe` / `secret-scanner-windows-x86_64.exe`): `4,025,344 B` (`3.84 MiB`) · Linux (`secret-scanner-linux-x86_64`): `4,566,328 B` (`4.35 MiB`) · macOS Apple Silicon (`arm64`): `3,928,336 B` (`3.75 MiB`) · macOS Intel (`x86_64`): `4,113,032 B` (`3.92 MiB`)
+- **ELF / PE32+ 기계어 심볼 감사 (`v2.7.1`)**: Linux ELF(`nm -D`) 및 Windows PE32+(`objdump -p`) 모두 아웃바운드 `connect`·`WSAConnect`·`sendto`·DNS(`getaddrinfo`)·파일삭제(`DeleteFileW`/`RemoveDirectoryW`/`unlink`)·DPAPI(`CryptUnprotectData`) 심볼 **0건**
+- **공식 GitHub Releases `v2.7.1` 바이너리 크기 · SHA-256 ([`SHA256SUMS.txt`](https://github.com/Abyssey/secret_scanner/releases/download/v2.7.1/SHA256SUMS.txt)) · SLSA 출처 증명**:
+  - *(GitHub Releases `v2.7.1` 릴리스 빌드 완료 직후 공식 `SHA256SUMS.txt` 및 자산 크기 반영)*
   - `gh attestation verify ./secret-scanner.exe --repo Abyssey/secret_scanner`로 GitHub Actions 공식 빌드 출처 검증 가능 (`actions/attest-build-provenance` v4.2.2 적용)
 
 ```text

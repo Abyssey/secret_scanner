@@ -158,6 +158,21 @@ fn filename_pii_detection_respects_toggle_and_templates() {
 
     assert!(
         engine
+            .scan_filename_with_options(Path::new("/tmp/pc/홍길동_운전면허증.jpg"), true)
+            .is_some()
+    );
+    assert!(
+        engine
+            .scan_filename_with_options(Path::new("/tmp/pc/2026_연봉계약서.pdf"), true)
+            .is_some()
+    );
+    assert!(
+        engine
+            .scan_filename_with_options(Path::new("/tmp/pc/연봉계약서_양식.docx"), true)
+            .is_none()
+    );
+    assert!(
+        engine
             .scan_filename_with_options(Path::new("/tmp/pc/주민등록증사본.jpg"), false)
             .is_none()
     );
@@ -166,4 +181,81 @@ fn filename_pii_detection_respects_toggle_and_templates() {
             .scan_filename_with_options(Path::new("/tmp/pc/비상연락망_양식.xlsx"), true)
             .is_none()
     );
+}
+
+#[test]
+fn prefilter_and_compact_formats_cover_short_keywords_and_reject_noise() {
+    for trigger in [
+        "성명,부서,휴대폰",
+        "우리은행 계좌: 1002-123-456789",
+        "카드: 9410382746192837",
+        "주민: 9005141482913",
+        "서울-24-482910-02",
+        "성명\t김철수\t급여\t80000000",
+    ] {
+        assert!(
+            crate::rules::has_pii_prefilter_bytes(trigger.as_bytes()),
+            "expected prefilter hit for {trigger:?}"
+        );
+    }
+
+    let positives = "\
+우리은행 계좌: 1002-123-456789\n\
+신한은행 110482910472\n\
+급여계좌: 1002123456789\n\
+새마을금고 9002-1234-5678-1\n\
+카드: 9410382746192837\n\
+법인카드 9410 3827 4619 2837\n\
+주민: 9005141482913\n\
+서울-24-482910-02\n";
+    let hits = scan_doc("/tmp/pc/short_kws.txt", positives, true);
+    let banks = hits.iter().filter(|h| h.rule_id == "pii.bank_account").count();
+    let cards = hits.iter().filter(|h| h.rule_id == "pii.payment_card").count();
+    let rrns = hits.iter().filter(|h| h.rule_id == "pii.resident_reg_no").count();
+    let dls = hits.iter().filter(|h| h.rule_id == "pii.driver_license").count();
+    assert_eq!(banks, 4, "expected 4 bank accounts: {hits:#?}");
+    assert_eq!(cards, 2, "expected 2 cards (compact + space): {hits:#?}");
+    assert_eq!(rrns, 1, "expected 1 compact rrn: {hits:#?}");
+    assert_eq!(dls, 1, "expected 1 regional DL: {hits:#?}");
+
+    let rrn_en = scan_doc("/tmp/pc/rrn_en.txt", "rrn: 9005141482913\n", true);
+    assert_eq!(rrn_en.len(), 1, "expected rrn lowercase keyword hit: {rrn_en:#?}");
+
+    let false_positives = "\
+2400\n1234\n5678\n9010\n\
+9410 3827 4619 2837\n\
+급여계좌 생성시각 20261216143022\n\
+신한은행 문의 01012345678\n\
+계좌번호 예시 110482910472\n";
+    let fp_hits = scan_doc("/tmp/pc/noise.txt", false_positives, true);
+    assert!(fp_hits.is_empty(), "expected zero FPs, got: {fp_hits:#?}");
+}
+
+#[test]
+fn four_column_profile_and_hwp_cell_per_line_rosters() {
+    let four_col_profile = "\
+이력서\n\
+성명\t홍길동\t생년월일\t1990-05-14\n\
+휴대폰\t010-1234-5678\t자택주소\t서울시 서초구 사평대로 100\n";
+    let prof_hits = scan_doc("/tmp/pc/profile_4col.docx", four_col_profile, true);
+    assert_eq!(prof_hits.len(), 1, "expected 4-col HR profile hit: {prof_hits:#?}");
+    assert_eq!(prof_hits[0].rule_id, "pii.hr_profile_document");
+    assert!(prof_hits[0].masked_match.contains("홍*동"));
+    assert!(!prof_hits[0].masked_match.contains("홍길동"));
+
+    let cell_per_line_3 = "\
+성명\n부서\n휴대폰\n\
+김철수\n개발팀\n010-2345-6789\n\
+이영희\n보안팀\n010-8765-4321\n\
+박민준\n인사팀\n010-5555-7777\n";
+    let hwp_hits = scan_doc("/tmp/pc/emergency.hwp", cell_per_line_3, true);
+    assert_eq!(hwp_hits.len(), 1, "expected 3-row cell-per-line roster: {hwp_hits:#?}");
+    assert_eq!(hwp_hits[0].rule_id, "pii.employee_roster_table");
+    assert!(hwp_hits[0].masked_match.contains("김*수"));
+
+    let cell_per_line_2 = "\
+성명\n부서\n휴대폰\n\
+김철수\n총무팀\n010-2345-6789\n\
+이영희\n보안팀\n010-8765-4321\n";
+    assert!(scan_doc("/tmp/pc/meeting.hwp", cell_per_line_2, true).is_empty());
 }

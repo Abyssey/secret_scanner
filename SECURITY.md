@@ -1,6 +1,6 @@
 # 보안 아키텍처 및 감사 가이드 (Security Audit Guide)
 
-`Secret Scanner` (`secret-scanner v2.7.0`)은 긴급 보안 공지 대응 시 **점검 도구 자체를 통한 2차 유출(역해킹)·오삭제·사내 EDR 오탐을 구조적으로 차단**하도록 설계된 100% 오프라인·읽기 전용 로컬 파일 보안 점검 도구입니다. (`src/{scanner,rules,extractors,targets,web,reveal,ast_filter,structured_config}` 계층 70개 Rust 모듈 + `tests/architecture_boundaries.rs` 경계 테스트 적용)
+`Secret Scanner` (`secret-scanner v2.7.1`)은 긴급 보안 공지 대응 시 **점검 도구 자체를 통한 2차 유출(역해킹)·오삭제·사내 EDR 오탐을 구조적으로 차단**하도록 설계된 100% 오프라인·읽기 전용 로컬 파일 보안 점검 도구입니다. (`src/{scanner,rules,extractors,targets,web,reveal,ast_filter,structured_config}` 계층 71개 Rust 모듈 + `tests/architecture_boundaries.rs` 경계 테스트 적용)
 
 ## 1. 5대 보안 불변 원칙 (Automated Audit Enforced)
 

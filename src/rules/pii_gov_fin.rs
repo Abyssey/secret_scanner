@@ -56,6 +56,107 @@ const NON_ACCOUNT_PHONE_PREFIXES: &[&str] = &[
     "1544", "1566", "1577", "1588", "1599", "1600", "1644", "1661", "1670", "1688", "1800", "1899",
 ];
 
+const COMPETING_LINE_KWS: &[&str] = &[
+    "운전면허",
+    "여권",
+    "카드",
+    "건강보험",
+    "주민등록",
+    "주민번호",
+    "외국인등록",
+    "사업자",
+    "법인등록",
+];
+
+fn is_valid_bank_digits(digits: &str, check_phone_prefix: bool) -> bool {
+    let b = digits.as_bytes();
+    if b.iter().all(|&x| x == b[0]) {
+        return false;
+    }
+    if check_phone_prefix && NON_ACCOUNT_PHONE_PREFIXES.iter().any(|p| digits.starts_with(p)) {
+        return false;
+    }
+    let asc = b.windows(2).all(|w| (w[0] - b'0' + 1) % 10 == (w[1] - b'0'));
+    let desc = b.windows(2).all(|w| (w[1] - b'0' + 1) % 10 == (w[0] - b'0'));
+    if asc || desc {
+        return false;
+    }
+    if digits.len() == 14 {
+        let yr: u16 = digits[..4].parse().unwrap_or(0);
+        let mo: u8 = digits[4..6].parse().unwrap_or(0);
+        let da: u8 = digits[6..8].parse().unwrap_or(0);
+        let hh: u8 = digits[8..10].parse().unwrap_or(99);
+        let mi: u8 = digits[10..12].parse().unwrap_or(99);
+        let ss: u8 = digits[12..14].parse().unwrap_or(99);
+        if (1990..=2039).contains(&yr)
+            && (1..=12).contains(&mo)
+            && (1..=31).contains(&da)
+            && hh <= 23
+            && mi <= 59
+            && ss <= 59
+        {
+            return false;
+        }
+    }
+    true
+}
+
+fn eval_bank_match(
+    ctx: &PiiScanCtx<'_>,
+    (start, end): (usize, usize),
+    delimited: bool,
+    tracker: &mut LineOffsetTracker<'_>,
+    out: &mut Vec<RawFinding>,
+) -> bool {
+    let text = ctx.text;
+    let raw = &text[start..end];
+    let mut digits = Zeroizing::new(String::with_capacity(16));
+    for ch in raw.bytes().filter(u8::is_ascii_digit) {
+        digits.push(ch as char);
+    }
+    let min_len = if delimited { 10 } else { 11 };
+    if !(min_len..=14).contains(&digits.len()) || !is_valid_bank_digits(&digits, !delimited) {
+        return false;
+    }
+    let same_line = same_line_slice(text, start, end);
+    if has_any_ci(same_line, COMPETING_LINE_KWS) {
+        return false;
+    }
+    let win = if delimited {
+        proximity_slice(text, start, end, 120)
+    } else {
+        same_line
+    };
+    let has_strong = has_any_ci(win, BANK_ACCOUNT_STRONG_KWS)
+        || (contains_ci(win, "계좌") && has_any_ci(win, SHORT_BANK_WITH_ACCOUNT))
+        || contains_ci(same_line, "계좌");
+    if !has_strong {
+        return false;
+    }
+    let mut score = 85 + negative_context_penalty(text, start, end, BANK_ACCOUNT_STRONG_KWS);
+    score += source_or_log_penalty(ctx.prep);
+    if score < CONFIDENCE_THRESHOLD {
+        return false;
+    }
+    let head = &digits[..digits.len().min(3)];
+    let tail = &digits[digits.len().saturating_sub(2)..];
+    let line_no = tracker.line_at(start);
+    out.push(RawFinding {
+        severity: Severity::High,
+        category: FindingCategory::PersonalInfo,
+        rule_id: "pii.bank_account".to_string(),
+        rule_name: "은행 계좌번호 노출".to_string(),
+        location: format_location(ctx.opts.section_label, Some(line_no), "문서 본문"),
+        masked_match: format!("{head}-****-****{tail}"),
+        paired_id: None,
+        remediation_hint:
+            "은행 계좌번호가 포함되어 있습니다. 개인정보·급여 정산 완료 후 불필요한 문서를 정리하세요."
+                .to_string(),
+        secret_fp: None,
+    });
+    true
+}
+
 pub(super) fn scan_bank_accounts(
     m: &PiiMatchers,
     ctx: &PiiScanCtx<'_>,
@@ -66,21 +167,19 @@ pub(super) fn scan_bank_accounts(
         return;
     }
     let mut hits = 0usize;
-    let text = ctx.text;
-    let bytes = text.as_bytes();
-    for mat in m.bank_acct_re.find_iter(text) {
+    let mut seen_spans: Vec<(usize, usize)> = Vec::new();
+    let bytes = ctx.text.as_bytes();
+    for mat in m.bank_acct_re.find_iter(ctx.text) {
         if hits >= MAX_PII_HITS_PER_RULE || out.len() >= 64 {
             break;
         }
         if !clean_span_boundaries(bytes, mat.start(), mat.end()) {
             continue;
         }
-        let raw = mat.as_str();
-        let segs: Vec<&str> = raw.split('-').collect();
+        let segs: Vec<&str> = mat.as_str().split('-').collect();
         if segs.len() < 3 || NON_ACCOUNT_PHONE_PREFIXES.contains(&segs[0]) {
             continue;
         }
-        // Exclude Business Reg No (3-2-5), Driver's License (2-2-6-2), and Payment Card (4-4-4-4) shapes
         if (segs.len() == 3 && segs[0].len() == 3 && segs[1].len() == 2 && segs[2].len() == 5)
             || (segs.len() == 4
                 && segs[0].len() == 2
@@ -91,53 +190,25 @@ pub(super) fn scan_bank_accounts(
         {
             continue;
         }
-        let mut digits = Zeroizing::new(String::with_capacity(16));
-        for ch in raw.bytes().filter(u8::is_ascii_digit) {
-            digits.push(ch as char);
+        seen_spans.push((mat.start(), mat.end()));
+        if eval_bank_match(ctx, (mat.start(), mat.end()), true, tracker, out) {
+            hits += 1;
         }
-        if !(10..=14).contains(&digits.len())
-            || digits.as_bytes().iter().all(|&b| b == digits.as_bytes()[0])
+    }
+    for mat in m.bank_compact_re.find_iter(ctx.text) {
+        if hits >= MAX_PII_HITS_PER_RULE || out.len() >= 64 {
+            break;
+        }
+        if !clean_span_boundaries(bytes, mat.start(), mat.end())
+            || seen_spans
+                .iter()
+                .any(|&(s, e)| mat.start() < e && mat.end() > s)
         {
             continue;
         }
-        let same_line = same_line_slice(text, mat.start(), mat.end());
-        if has_any_ci(
-            same_line,
-            &["운전면허", "여권", "카드", "건강보험", "주민등록", "주민번호"],
-        ) {
-            continue;
+        if eval_bank_match(ctx, (mat.start(), mat.end()), false, tracker, out) {
+            hits += 1;
         }
-        let win = proximity_slice(text, mat.start(), mat.end(), 120);
-        let has_strong = has_any_ci(win, BANK_ACCOUNT_STRONG_KWS)
-            || (contains_ci(win, "계좌") && has_any_ci(win, SHORT_BANK_WITH_ACCOUNT))
-            || contains_ci(same_line, "계좌");
-        if !has_strong {
-            continue;
-        }
-        let mut score =
-            85 + negative_context_penalty(text, mat.start(), mat.end(), BANK_ACCOUNT_STRONG_KWS);
-        score += source_or_log_penalty(ctx.prep);
-        if score < CONFIDENCE_THRESHOLD {
-            continue;
-        }
-        let head = &digits[..digits.len().min(3)];
-        let tail = &digits[digits.len().saturating_sub(2)..];
-        let masked = format!("{head}-****-****{tail}");
-        let line_no = tracker.line_at(mat.start());
-        out.push(RawFinding {
-            severity: Severity::High,
-            category: FindingCategory::PersonalInfo,
-            rule_id: "pii.bank_account".to_string(),
-            rule_name: "은행 계좌번호 노출".to_string(),
-            location: format_location(ctx.opts.section_label, Some(line_no), "문서 본문"),
-            masked_match: masked,
-            paired_id: None,
-            remediation_hint:
-                "은행 계좌번호가 포함되어 있습니다. 개인정보·급여 정산 완료 후 불필요한 문서를 정리하세요."
-                    .to_string(),
-            secret_fp: None,
-        });
-        hits += 1;
     }
 }
 

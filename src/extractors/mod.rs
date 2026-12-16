@@ -716,7 +716,7 @@ fn scan_plain_text_bytes(
         && !bytes.starts_with(&[0xFF, 0xFE])
         && !bytes.starts_with(&[0xFE, 0xFF])
         && !rules.prefilter_matches_bytes(bytes)
-        && !(opts.include_pii && crate::rules::has_digit_pii_candidate_bytes(bytes))
+        && !(opts.include_pii && crate::rules::has_pii_prefilter_bytes(bytes))
         && memchr::memchr(0, bytes).is_none()
         && (bytes.is_ascii() || std::str::from_utf8(bytes).is_ok())
     {

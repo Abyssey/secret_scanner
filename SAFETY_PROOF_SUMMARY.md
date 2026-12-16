@@ -71,13 +71,13 @@
   - `@property` `--scanner-start` / `--scanner-end` + `clip-path: inset(...) round 9999px` 기반 `1.2s` 양방향 S-커브(VDI `prefers-reduced-motion: reduce` 환경 `1.2s, 1.2s` 실측 일치), 좌측 **`개인정보`** 필터·KISA 마스킹·원문 노출 **0글자**·수평 오버플로 **0px**·`/api/shutdown` 정상 종료(`exit 0`)
 - **ELF / PE32+ 기계어 심볼 감사 (`v2.7.0`)**: Linux ELF(`nm -D`) 및 Windows PE32+(`objdump -p`) 모두 아웃바운드 `connect`·`WSAConnect`·`sendto`·DNS(`getaddrinfo`)·파일삭제(`DeleteFileW`/`RemoveDirectoryW`/`unlink`)·DPAPI(`CryptUnprotectData`) 심볼 **0건**
 - **공식 GitHub Releases `v2.7.0` 바이너리 크기 · SHA-256 ([`SHA256SUMS.txt`](https://github.com/Abyssey/secret_scanner/releases/download/v2.7.0/SHA256SUMS.txt)) · SLSA 출처 증명**:
-  - *(GitHub Releases `v2.7.0` 릴리스 빌드 완료 직후 공식 `SHA256SUMS.txt` 및 자산 크기 반영)*
+  - Windows (`secret-scanner.exe` / `secret-scanner-windows-x86_64.exe`): `4,025,344 B` (`3.84 MiB`) · Linux (`secret-scanner-linux-x86_64`): `4,566,328 B` (`4.35 MiB`) · macOS Apple Silicon (`arm64`): `3,928,336 B` (`3.75 MiB`) · macOS Intel (`x86_64`): `4,113,032 B` (`3.92 MiB`)
   - `gh attestation verify ./secret-scanner.exe --repo Abyssey/secret_scanner`로 GitHub Actions 공식 빌드 출처 검증 가능 (`actions/attest-build-provenance` v4.2.2 적용)
 
 ```text
-055d75ef5bfc78493010bc49594eccbd0717d5b6678984325447fe8c8bfc00b5  secret-scanner.exe
-055d75ef5bfc78493010bc49594eccbd0717d5b6678984325447fe8c8bfc00b5  secret-scanner-windows-x86_64.exe
-80137abf5178a2d6c84e853746d846471fc89ccac665ed60aa61667707038df6  secret-scanner-macos-arm64
-f27ba78b1f714de5fc794966452173a174f042aa189065e899bfc716d168c4a3  secret-scanner-macos-x86_64
-225aac638549a1efbad603f9719dcb16229b4410f12286078a6dff6de78e8bb2  secret-scanner-linux-x86_64
+de6c85192f1c255a15cb979cb0f03242595784de6ef80f33b98467cdab086d52  secret-scanner.exe
+de6c85192f1c255a15cb979cb0f03242595784de6ef80f33b98467cdab086d52  secret-scanner-windows-x86_64.exe
+86d6625a6c92ec7568a7412193f4553f3a43812c8ddb457a928e384f399d8e97  secret-scanner-macos-arm64
+a127af0663b6cba3afd3272140ed2404294c56ebd00a6bcf76900485d1855fd8  secret-scanner-macos-x86_64
+b90c5f57a950ea9dd8cf1bdc10166c8984c85476252388aabaacdf6a3a70d458  secret-scanner-linux-x86_64
 ```

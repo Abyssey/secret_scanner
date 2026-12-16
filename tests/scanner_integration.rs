@@ -76,6 +76,7 @@ fn scans_env_vendor_keys_and_suppresses_invalid_and_placeholders() {
         preset: ScanPreset::CustomPaths,
         custom_paths: vec![dir.path.to_string_lossy().into_owned()],
         include_encrypted: true,
+        include_pii: true,
         custom_keywords: vec![],
         include_test_files: false,
         include_wide_memo: false,
@@ -160,6 +161,7 @@ fn scans_cp949_korean_tabular_small_memos_and_recheck() {
         preset: ScanPreset::CustomPaths,
         custom_paths: vec![dir.path.to_string_lossy().into_owned()],
         include_encrypted: true,
+        include_pii: true,
         custom_keywords: vec![],
         include_test_files: false,
         include_wide_memo: true,
@@ -352,6 +354,7 @@ fn scans_plaintext_ooxml_hwp_and_pdf_documents() {
         preset: ScanPreset::CustomPaths,
         custom_paths: vec![dir.path.to_string_lossy().into_owned()],
         include_encrypted: true,
+        include_pii: true,
         custom_keywords: vec![],
         include_test_files: false,
         include_wide_memo: false,
@@ -472,6 +475,7 @@ fn detects_all_encrypted_file_formats() {
         preset: ScanPreset::CustomPaths,
         custom_paths: vec![dir.path.to_string_lossy().into_owned()],
         include_encrypted: true,
+        include_pii: true,
         custom_keywords: vec![],
         include_test_files: false,
         include_wide_memo: false,
@@ -535,6 +539,7 @@ fn detects_remote_db_tools_and_deduplicates_targets() {
         preset: ScanPreset::CustomPaths,
         custom_paths: vec![dir.path.to_string_lossy().into_owned()],
         include_encrypted: true,
+        include_pii: true,
         custom_keywords: vec![],
         include_test_files: false,
         include_wide_memo: false,
@@ -621,6 +626,7 @@ fn scans_unencrypted_zip_archive_legacy_xls_and_git_config_in_memory() {
         preset: ScanPreset::CustomPaths,
         custom_paths: vec![dir.path.to_string_lossy().into_owned()],
         include_encrypted: true,
+        include_pii: true,
         custom_keywords: vec![],
         include_test_files: false,
         include_wide_memo: false,
@@ -711,6 +717,7 @@ fn detects_all_five_unlabeled_memo_layers_and_avoids_false_positives() {
         preset: ScanPreset::CustomPaths,
         custom_paths: vec![dir.path.to_string_lossy().into_owned()],
         include_encrypted: true,
+        include_pii: true,
         custom_keywords: vec!["우리회사포털".to_string()],
         include_test_files: false,
         include_wide_memo: true,
@@ -847,6 +854,7 @@ fn suppresses_real_world_lockfile_code_doc_and_dummy_false_positives() {
         preset: ScanPreset::CustomPaths,
         custom_paths: vec![dir.path.to_string_lossy().into_owned()],
         include_encrypted: true,
+        include_pii: true,
         custom_keywords: vec![],
         include_test_files: false,
         include_wide_memo: true,
@@ -956,6 +964,7 @@ fn suppresses_dockerfile_test_templates_tableau_and_classifies_ai_cli_tokens() {
         preset: ScanPreset::CustomPaths,
         custom_paths: vec![dir.path.to_string_lossy().into_owned()],
         include_encrypted: true,
+        include_pii: true,
         custom_keywords: vec![],
         include_test_files: false,
         include_wide_memo: false,
@@ -1050,6 +1059,7 @@ fn suppresses_dockerfile_test_templates_tableau_and_classifies_ai_cli_tokens() {
         preset: ScanPreset::CustomPaths,
         custom_paths: vec![dir.path.to_string_lossy().into_owned()],
         include_encrypted: true,
+        include_pii: true,
         custom_keywords: vec![],
         include_test_files: true,
         include_wide_memo: false,
@@ -1132,6 +1142,7 @@ fn detects_2026_config_and_vpn_targets_while_skipping_toolchain_noise() {
         preset: ScanPreset::CustomPaths,
         custom_paths: vec![dir.path.to_string_lossy().into_owned()],
         include_encrypted: true,
+        include_pii: true,
         custom_keywords: vec![],
         include_test_files: false,
         include_wide_memo: false,
@@ -1194,6 +1205,7 @@ fn suppresses_firebase_public_key_indirect_jsonl_ref_and_long_prose_txt() {
         preset: ScanPreset::CustomPaths,
         custom_paths: vec![dir.path.to_string_lossy().into_owned()],
         include_encrypted: true,
+        include_pii: true,
         custom_keywords: vec![],
         include_test_files: false,
         include_wide_memo: true,
@@ -1398,6 +1410,7 @@ fn red_team_extractor_edge_cases_hwp_tab_biff8_odd_ooxml_pdf_kerning_zip_and_not
         preset: ScanPreset::CustomPaths,
         custom_paths: vec![dir.path.to_string_lossy().into_owned()],
         include_encrypted: true,
+        include_pii: true,
         custom_keywords: vec![],
         include_test_files: false,
         include_wide_memo: false,
@@ -1461,6 +1474,7 @@ fn high_precision_integration_eliminates_speculative_fp_and_supports_wide_memo_t
         preset: ScanPreset::CustomPaths,
         custom_paths: vec![dir.path.to_string_lossy().into_owned()],
         include_encrypted: true,
+        include_pii: true,
         custom_keywords: vec![],
         include_test_files: false,
         include_wide_memo: false,
@@ -1490,6 +1504,7 @@ fn high_precision_integration_eliminates_speculative_fp_and_supports_wide_memo_t
         preset: ScanPreset::CustomPaths,
         custom_paths: vec![dir.path.to_string_lossy().into_owned()],
         include_encrypted: true,
+        include_pii: true,
         custom_keywords: vec![],
         include_test_files: false,
         include_wide_memo: true,
@@ -1531,6 +1546,7 @@ fn detects_desktop_id_pw_pair_and_short_ko_memos_in_default_mode() {
         preset: ScanPreset::CustomPaths,
         custom_paths: vec![dir.path.to_string_lossy().into_owned()],
         include_encrypted: true,
+        include_pii: true,
         custom_keywords: vec![],
         include_test_files: false,
         include_wide_memo: false,
@@ -1678,6 +1694,7 @@ fn scans_outlook_msg_cfb_and_eml_emails_end_to_end() {
         preset: ScanPreset::CustomPaths,
         custom_paths: vec![dir.path.to_string_lossy().into_owned()],
         include_encrypted: true,
+        include_pii: true,
         custom_keywords: vec![],
         include_test_files: false,
         include_wide_memo: false,
@@ -1729,6 +1746,7 @@ fn scans_sticky_notes_sqlite_db_and_wal_in_memory() {
         preset: ScanPreset::CustomPaths,
         custom_paths: vec![dir.path.to_string_lossy().into_owned()],
         include_encrypted: true,
+        include_pii: true,
         custom_keywords: vec![],
         include_test_files: false,
         include_wide_memo: false,
@@ -1787,6 +1805,7 @@ fn scans_sticky_notes_anchored_ip_account_pw_without_pw_keyword_in_default_mode(
         preset: ScanPreset::CustomPaths,
         custom_paths: vec![dir.path.to_string_lossy().into_owned()],
         include_encrypted: false,
+        include_pii: true,
         custom_keywords: vec![],
         include_test_files: false,
         include_wide_memo: false,
@@ -1855,6 +1874,7 @@ fn scans_ide_backups_onenote_sections_and_recycle_bin_payloads() {
         preset: ScanPreset::CustomPaths,
         custom_paths: vec![dir.path.to_string_lossy().into_owned()],
         include_encrypted: true,
+        include_pii: true,
         custom_keywords: vec![],
         include_test_files: false,
         include_wide_memo: false,
@@ -1927,6 +1947,7 @@ describe("auth", () => {
         preset: ScanPreset::CustomPaths,
         custom_paths: vec![dir.path.to_string_lossy().into_owned()],
         include_encrypted: false,
+        include_pii: true,
         custom_keywords: vec![],
         include_test_files: false,
         include_wide_memo: false,
@@ -2012,6 +2033,7 @@ fn structured_config_skips_dotnet_public_key_and_catches_xml_appsettings() {
         preset: ScanPreset::CustomPaths,
         custom_paths: vec![dir.path.to_string_lossy().into_owned()],
         include_encrypted: false,
+        include_pii: true,
         custom_keywords: vec![],
         include_test_files: false,
         include_wide_memo: false,
@@ -2088,6 +2110,7 @@ remediation = "사내 SSO 토큰을 즉시 재발급하세요."
         preset: ScanPreset::CustomPaths,
         custom_paths: vec![target_dir.path.to_string_lossy().into_owned()],
         include_encrypted: false,
+        include_pii: true,
         custom_keywords: vec![],
         include_test_files: false,
         include_wide_memo: false,
@@ -2143,6 +2166,7 @@ fn red_team_msg_html_binary_stream_10130102_extraction() {
         preset: ScanPreset::CustomPaths,
         custom_paths: vec![dir.path.to_string_lossy().into_owned()],
         include_encrypted: false,
+        include_pii: true,
         custom_keywords: vec![],
         include_test_files: false,
         include_wide_memo: false,
@@ -2209,6 +2233,7 @@ fn red_team_tabular_csv_col0_masking_rfc4180_multi_row_and_hwp_vertical() {
         preset: ScanPreset::CustomPaths,
         custom_paths: vec![dir.path.to_string_lossy().into_owned()],
         include_encrypted: false,
+        include_pii: true,
         custom_keywords: vec![],
         include_test_files: false,
         include_wide_memo: false,
@@ -2292,6 +2317,7 @@ fn red_team_stage2_strong_pw_id_pairing_promotion_and_rank_one() {
         preset: ScanPreset::CustomPaths,
         custom_paths: vec![dir.path.to_string_lossy().into_owned()],
         include_encrypted: false,
+        include_pii: true,
         custom_keywords: vec![],
         include_test_files: false,
         include_wide_memo: false,
@@ -2399,6 +2425,7 @@ fn red_team_unified_ai_cli_session_tokens() {
         preset: ScanPreset::CustomPaths,
         custom_paths: vec![dir.path.to_string_lossy().into_owned()],
         include_encrypted: false,
+        include_pii: true,
         custom_keywords: vec![],
         include_test_files: false,
         include_wide_memo: false,
@@ -2505,6 +2532,7 @@ remediation = "Overridden remediation."
         preset: ScanPreset::CustomPaths,
         custom_paths: vec![target_dir.path.to_string_lossy().into_owned()],
         include_encrypted: false,
+        include_pii: true,
         custom_keywords: vec![],
         include_test_files: false,
         include_wide_memo: false,
@@ -2672,6 +2700,7 @@ fn red_team_recycle_bin_deleted_folder_dollar_r_resolution() {
         preset: ScanPreset::CustomPaths,
         custom_paths: vec![dir.path.to_string_lossy().into_owned()],
         include_encrypted: false,
+        include_pii: true,
         custom_keywords: vec![],
         include_test_files: false,
         include_wide_memo: false,
@@ -2750,6 +2779,7 @@ fn red_team_generic_fp_guards_and_six_tier_doc_id_pw_priority() {
         preset: ScanPreset::CustomPaths,
         custom_paths: vec![dir.path.to_string_lossy().into_owned()],
         include_encrypted: false,
+        include_pii: true,
         custom_keywords: vec![],
         include_test_files: false,
         include_wide_memo: false,
@@ -2887,6 +2917,7 @@ fn red_team_v241_recall_regressions_end_to_end() {
         preset: ScanPreset::CustomPaths,
         custom_paths: vec![dir.path.to_string_lossy().into_owned()],
         include_encrypted: false,
+        include_pii: true,
         custom_keywords: vec![],
         include_test_files: false,
         include_wide_memo: false,
@@ -2953,6 +2984,7 @@ remediation = "Remove token."
             preset: ScanPreset::CustomPaths,
             custom_paths: vec![dir.path.to_string_lossy().into_owned()],
             include_encrypted: false,
+            include_pii: true,
             custom_keywords: vec![],
             include_test_files: false,
             include_wide_memo: false,
@@ -3023,6 +3055,7 @@ fn red_team_v241_wave2_end_to_end() {
         preset: ScanPreset::CustomPaths,
         custom_paths: vec![dir.path.to_string_lossy().into_owned()],
         include_encrypted: false,
+        include_pii: true,
         custom_keywords: vec![],
         include_test_files: false,
         include_wide_memo: false,
@@ -3203,6 +3236,7 @@ fn v242_vendor_agnostic_log_jwt_uri_and_template_precision() {
         preset: ScanPreset::CustomPaths,
         custom_paths: vec![dir.path.to_string_lossy().into_owned()],
         include_encrypted: false,
+        include_pii: true,
         custom_keywords: vec![],
         include_test_files: false,
         include_wide_memo: false,
@@ -3310,6 +3344,7 @@ fn severity_first_ordering_separates_critical_high_medium_info() {
         preset: ScanPreset::CustomPaths,
         custom_paths: vec![dir.path.to_string_lossy().into_owned()],
         include_encrypted: false,
+        include_pii: true,
         custom_keywords: vec![],
         include_test_files: false,
         include_wide_memo: true,
@@ -3480,6 +3515,7 @@ fn scans_new_sticky_notes_notes_sdk_db_wal_and_legacy_snt_end_to_end() {
         preset: ScanPreset::CustomPaths,
         custom_paths: vec![dir.path.to_string_lossy().to_string()],
         include_encrypted: true,
+        include_pii: true,
         custom_keywords: vec![],
         include_test_files: false,
         include_wide_memo: false,
@@ -3551,6 +3587,7 @@ fn scans_new_sticky_notes_notes_sdk_db_wal_and_legacy_snt_end_to_end() {
         preset: ScanPreset::CustomPaths,
         custom_paths: vec![db_path.to_string_lossy().to_string()],
         include_encrypted: true,
+        include_pii: true,
         custom_keywords: vec![],
         include_test_files: false,
         include_wide_memo: false,
@@ -3616,6 +3653,7 @@ fn cross_file_reuse_groups_duplicate_real_secrets_and_zeroizes_salt() {
         preset: ScanPreset::CustomPaths,
         custom_paths: vec![dir.path.to_string_lossy().to_string()],
         include_encrypted: true,
+        include_pii: true,
         custom_keywords: vec![],
         include_test_files: false,
         include_wide_memo: false,
@@ -3711,6 +3749,7 @@ fn recheck_auto_clears_inplace_redacted_text_and_sticky_notes_wal() {
         preset: ScanPreset::CustomPaths,
         custom_paths: vec![dir.path.to_string_lossy().to_string()],
         include_encrypted: true,
+        include_pii: true,
         custom_keywords: vec![],
         include_test_files: false,
         include_wide_memo: false,
@@ -3875,6 +3914,7 @@ fn post_scan_reclaims_worker_threads_and_regex_caches() {
         preset: ScanPreset::CustomPaths,
         custom_paths: vec![dir.path.to_string_lossy().to_string()],
         include_encrypted: true,
+        include_pii: true,
         custom_keywords: vec![],
         include_test_files: false,
         include_wide_memo: false,
@@ -3986,6 +4026,7 @@ fn binary_header_prereject_skips_multimeg_binary_while_keeping_utf16le() {
         preset: ScanPreset::CustomPaths,
         custom_paths: vec![dir.path.to_string_lossy().to_string()],
         include_encrypted: true,
+        include_pii: true,
         custom_keywords: vec![],
         include_test_files: false,
         include_wide_memo: false,
@@ -4224,6 +4265,7 @@ mysql -h db.corp.internal -u app -pSqlP#6374!Rn9w prod_db\n";
         preset: ScanPreset::CustomPaths,
         custom_paths: vec![dir.path.to_string_lossy().to_string()],
         include_encrypted: true,
+        include_pii: true,
         custom_keywords: vec![],
         include_test_files: false,
         include_wide_memo: false,
@@ -4368,5 +4410,199 @@ mysql -h db.corp.internal -u app -pSqlP#6374!Rn9w prod_db\n";
         for_file(".zsh_history").is_empty(),
         "safe .zsh_history commands must have 0 findings: {:?}",
         for_file(".zsh_history")
+    );
+}
+
+#[test]
+fn end_to_end_pii_sparse_xlsx_docx_filename_and_toggle() {
+    let dir = TempDir::new("pii_e2e");
+    let opts = SimpleFileOptions::default();
+
+    // 1. Sparse Excel .xlsx employee roster (col C '비고' omitted in data rows so col D must align!)
+    {
+        let mut buf = Vec::new();
+        {
+            let mut zw = ZipWriter::new(Cursor::new(&mut buf));
+            zw.start_file("xl/sharedStrings.xml", opts).unwrap();
+            zw.write_all(
+                r#"<?xml version="1.0" encoding="UTF-8"?>
+<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" count="13" uniqueCount="13">
+  <si><t>성명</t></si>
+  <si><t>부서</t></si>
+  <si><t>비고</t></si>
+  <si><t>휴대폰</t></si>
+  <si><t>김철수</t></si>
+  <si><t>개발팀</t></si>
+  <si><t>010-2345-6789</t></si>
+  <si><t>이영희</t></si>
+  <si><t>보안팀</t></si>
+  <si><t>010-8765-4321</t></si>
+  <si><t>박민준</t></si>
+  <si><t>인사팀</t></si>
+  <si><t>010-5555-7777</t></si>
+</sst>"#
+                    .as_bytes(),
+            )
+            .unwrap();
+            zw.start_file("xl/worksheets/sheet1.xml", opts).unwrap();
+            zw.write_all(
+                br#"<?xml version="1.0" encoding="UTF-8"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <sheetData>
+    <row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c><c r="C1" t="s"><v>2</v></c><c r="D1" t="s"><v>3</v></c></row>
+    <row r="2"><c r="A2" t="s"><v>4</v></c><c r="B2" t="s"><v>5</v></c><c r="D2" t="s"><v>6</v></c></row>
+    <row r="3"><c r="A3" t="s"><v>7</v></c><c r="B3" t="s"><v>8</v></c><c r="D3" t="s"><v>9</v></c></row>
+    <row r="4"><c r="A4" t="s"><v>10</v></c><c r="B4" t="s"><v>11</v></c><c r="D4" t="s"><v>12</v></c></row>
+  </sheetData>
+</worksheet>"#,
+            )
+            .unwrap();
+            zw.finish().unwrap();
+        }
+        fs::write(dir.path.join("비상연락망_2026.xlsx"), buf).unwrap();
+    }
+
+    // 2. Word .docx with <w:tbl> sensitive HR salary table (multi-paragraph inside <w:tc>)
+    {
+        let mut buf = Vec::new();
+        {
+            let mut zw = ZipWriter::new(Cursor::new(&mut buf));
+            zw.start_file("word/document.xml", opts).unwrap();
+            zw.write_all(
+                r#"<?xml version="1.0" encoding="UTF-8"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:body>
+    <w:tbl>
+      <w:tr>
+        <w:tc><w:p><w:r><w:t>성명</w:t></w:r></w:p></w:tc>
+        <w:tc><w:p><w:r><w:t>부서</w:t></w:r></w:p></w:tc>
+        <w:tc><w:p><w:r><w:t>연봉</w:t></w:r></w:p></w:tc>
+      </w:tr>
+      <w:tr>
+        <w:tc><w:p><w:r><w:t>남궁민수</w:t></w:r></w:p></w:tc>
+        <w:tc><w:p><w:r><w:t>전략기획팀</w:t></w:r></w:p><w:p><w:r><w:t>(서울)</w:t></w:r></w:p></w:tc>
+        <w:tc><w:p><w:r><w:t>84000000</w:t></w:r></w:p></w:tc>
+      </w:tr>
+    </w:tbl>
+  </w:body>
+</w:document>"#
+                    .as_bytes(),
+            )
+            .unwrap();
+            zw.finish().unwrap();
+        }
+        fs::write(dir.path.join("급여테이블.docx"), buf).unwrap();
+    }
+
+    // 3. Routine 2-person business contact table (must NOT trigger)
+    fs::write(
+        dir.path.join("기안서_담당자.csv"),
+        "성명,부서,휴대폰\n홍길동,총무팀,010-1111-2222\n김영수,재무팀,010-3333-4444\n",
+    )
+    .unwrap();
+
+    // 4. Scanned ID card filename image (Stage 1 fallback)
+    fs::write(dir.path.join("신분증사본.jpg"), b"\xFF\xD8\xFF\xE0JFIF_DUMMY").unwrap();
+
+    // 5. Text note combining valid RRN and valid Corporate Registration Number (CRN must not trigger)
+    fs::write(
+        dir.path.join("메모.txt"),
+        "참고: 법인등록번호 110111-1482910\n담당자 번호: 900514-1482913\n",
+    )
+    .unwrap();
+
+    let engine = ScannerEngine::new();
+    let snap = engine.run_blocking_scan(ScanRequest {
+        preset: ScanPreset::CustomPaths,
+        custom_paths: vec![dir.path.to_string_lossy().into_owned()],
+        include_encrypted: true,
+        include_pii: true,
+        custom_keywords: vec![],
+        include_test_files: false,
+        include_wide_memo: false,
+    });
+    assert_eq!(snap.status, ScanStatus::Completed);
+
+    let xlsx_hits: Vec<_> = snap
+        .findings
+        .iter()
+        .filter(|f| f.file_name == "비상연락망_2026.xlsx")
+        .collect();
+    assert!(
+        xlsx_hits
+            .iter()
+            .any(|f| f.rule_id == "pii.employee_roster_table"
+                && f.severity == Severity::Critical
+                && f.category == FindingCategory::PersonalInfo
+                && f.masked_match.contains("김*수")
+                && f.masked_match.contains("010-****-6789")),
+        "expected sparse xlsx roster finding: {xlsx_hits:#?}"
+    );
+    assert!(
+        !xlsx_hits
+            .iter()
+            .any(|f| f.rule_id == "pii.personal_doc_filename"),
+        "content PII detection must subsume filename hint: {xlsx_hits:#?}"
+    );
+
+    let docx_hits: Vec<_> = snap
+        .findings
+        .iter()
+        .filter(|f| f.file_name == "급여테이블.docx")
+        .collect();
+    assert!(
+        docx_hits
+            .iter()
+            .any(|f| f.rule_id == "pii.hr_sensitive_table"
+                && f.severity == Severity::Critical
+                && f.masked_match.contains("남**수")),
+        "expected docx <w:tbl> HR sensitive finding: {docx_hits:#?}"
+    );
+
+    assert!(
+        !snap
+            .findings
+            .iter()
+            .any(|f| f.file_name == "기안서_담당자.csv"),
+        "2-person business contact table must have 0 findings: {:?}",
+        snap.findings
+    );
+
+    let jpg_hits: Vec<_> = snap
+        .findings
+        .iter()
+        .filter(|f| f.file_name == "신분증사본.jpg")
+        .collect();
+    assert_eq!(jpg_hits.len(), 1, "expected jpg filename finding: {jpg_hits:#?}");
+    assert_eq!(jpg_hits[0].rule_id, "pii.personal_doc_filename");
+    assert_eq!(jpg_hits[0].severity, Severity::High);
+
+    let memo_hits: Vec<_> = snap
+        .findings
+        .iter()
+        .filter(|f| f.file_name == "메모.txt")
+        .collect();
+    assert_eq!(memo_hits.len(), 1, "expected only RRN, zero CRN FPs: {memo_hits:#?}");
+    assert_eq!(memo_hits[0].rule_id, "pii.resident_reg_no");
+    assert_eq!(memo_hits[0].masked_match, "900514-*******");
+    assert!(!memo_hits[0].masked_match.contains("1482913"));
+
+    // Verify include_pii: false suppresses all PersonalInfo findings
+    let snap_no_pii = engine.run_blocking_scan(ScanRequest {
+        preset: ScanPreset::CustomPaths,
+        custom_paths: vec![dir.path.to_string_lossy().into_owned()],
+        include_encrypted: true,
+        include_pii: false,
+        custom_keywords: vec![],
+        include_test_files: false,
+        include_wide_memo: false,
+    });
+    assert!(
+        !snap_no_pii
+            .findings
+            .iter()
+            .any(|f| f.category == FindingCategory::PersonalInfo),
+        "include_pii: false must suppress all PersonalInfo findings: {:?}",
+        snap_no_pii.findings
     );
 }

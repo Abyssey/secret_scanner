@@ -173,6 +173,7 @@ fn rescan_modified_file(
     let mut present_counts: HashMap<(String, String), usize> = HashMap::new();
     let scan_opts = FileScanOptions {
         include_encrypted: opts.include_encrypted,
+        include_pii: opts.include_pii,
         custom_keywords: &opts.custom_keywords,
         include_test_files: opts.include_test_files,
         include_wide_memo: opts.include_wide_memo,

@@ -186,6 +186,21 @@ fn parse_xlsx_shared_strings<R: Read>(reader: R) -> Vec<String> {
     strings
 }
 
+fn parse_cell_col_index(cell_ref: &[u8]) -> Option<usize> {
+    let mut idx = 0usize;
+    let mut saw_letter = false;
+    for &b in cell_ref {
+        if b.is_ascii_alphabetic() {
+            saw_letter = true;
+            let val = usize::from(b.to_ascii_uppercase() - b'A') + 1;
+            idx = idx.saturating_mul(26).saturating_add(val);
+        } else {
+            break;
+        }
+    }
+    saw_letter.then(|| idx.saturating_sub(1).min(255))
+}
+
 fn parse_xlsx_sheet<R: Read>(reader: R, shared: &[String], max_bytes: usize) -> String {
     let mut xml = Reader::from_reader(BufReader::new(reader));
     xml.config_mut().trim_text(false);
@@ -194,6 +209,7 @@ fn parse_xlsx_sheet<R: Read>(reader: R, shared: &[String], max_bytes: usize) -> 
 
     let mut in_row = false;
     let mut cell_is_shared = false;
+    let mut cell_col_idx: Option<usize> = None;
     let mut in_val = false;
     let mut cell_buf = String::new();
     let mut row_cells: Vec<String> = Vec::new();
@@ -210,10 +226,15 @@ fn parse_xlsx_sheet<R: Read>(reader: R, shared: &[String], max_bytes: usize) -> 
                     in_row = true;
                     row_cells.clear();
                 } else if in_row && local == "c" {
-                    cell_is_shared = e
-                        .attributes()
-                        .flatten()
-                        .any(|a| a.key.as_ref() == "t" && a.value.as_ref() == "s");
+                    cell_is_shared = false;
+                    cell_col_idx = None;
+                    for attr in e.attributes().flatten() {
+                        if attr.key.as_ref() == "t" && attr.value.as_ref() == "s" {
+                            cell_is_shared = true;
+                        } else if attr.key.as_ref() == "r" {
+                            cell_col_idx = parse_cell_col_index(attr.value.as_ref().as_bytes());
+                        }
+                    }
                     cell_buf.clear();
                 } else if in_row && (local == "v" || local == "t") {
                     in_val = true;
@@ -225,23 +246,42 @@ fn parse_xlsx_sheet<R: Read>(reader: R, shared: &[String], max_bytes: usize) -> 
                 let local = local_name(qname.as_ref());
                 if local == "v" || local == "t" {
                     in_val = false;
-                    if row_cells.len() < 256 {
-                        if cell_is_shared {
-                            if let Ok(idx) = cell_buf.trim().parse::<usize>()
-                                && let Some(s) = shared.get(idx)
-                            {
-                                row_cells.push(s.replace(['\r', '\n'], " "));
+                    let resolved = if cell_is_shared {
+                        cell_buf
+                            .trim()
+                            .parse::<usize>()
+                            .ok()
+                            .and_then(|idx| shared.get(idx))
+                            .map(|s| s.trim().replace(['\r', '\n'], " "))
+                    } else {
+                        let trimmed = cell_buf.trim();
+                        (!trimmed.is_empty()).then(|| trimmed.replace(['\r', '\n'], " "))
+                    };
+                    if let Some(val) = resolved
+                        && !val.is_empty()
+                    {
+                        let target_col = cell_col_idx.unwrap_or(row_cells.len()).min(255);
+                        if target_col < 256 {
+                            while row_cells.len() < target_col {
+                                row_cells.push(String::new());
                             }
-                        } else if !cell_buf.trim().is_empty() {
-                            row_cells.push(cell_buf.trim().replace(['\r', '\n'], " "));
+                            if target_col < row_cells.len() {
+                                row_cells[target_col] = val;
+                            } else {
+                                row_cells.push(val);
+                            }
                         }
                     }
                     cell_buf.clear();
                 } else if local == "c" {
                     cell_is_shared = false;
+                    cell_col_idx = None;
                 } else if local == "row" {
                     in_row = false;
-                    if !row_cells.is_empty() {
+                    while row_cells.last().is_some_and(String::is_empty) {
+                        row_cells.pop();
+                    }
+                    if row_cells.iter().any(|c| !c.is_empty()) {
                         out.push_str(&row_cells.join("\t"));
                         out.push('\n');
                     }
@@ -384,6 +424,20 @@ fn for_each_hwpx<R: Read + Seek>(
     }
 }
 
+fn push_inline_control(local: &str, tc_depth: usize, out: &mut String) {
+    if local == "tab" && !out.ends_with('\t') && !out.ends_with('\n') {
+        out.push('\t');
+    } else if matches!(local, "br" | "lineBreak" | "cr") {
+        if tc_depth == 0 {
+            if !out.ends_with('\n') {
+                out.push('\n');
+            }
+        } else if !out.is_empty() && !out.ends_with([' ', '\t', '\n']) {
+            out.push(' ');
+        }
+    }
+}
+
 fn parse_text_nodes<R: Read>(
     reader: R,
     text_tag: &str,
@@ -396,6 +450,7 @@ fn parse_text_nodes<R: Read>(
     let mut buf = Vec::new();
     let mut out = String::new();
     let mut in_text = false;
+    let mut tc_depth: usize = 0;
 
     loop {
         if out.len() >= max_bytes {
@@ -407,31 +462,43 @@ fn parse_text_nodes<R: Read>(
                 let local = local_name(qname.as_ref());
                 if local == text_tag {
                     in_text = true;
-                } else if local == "tab" && !out.ends_with('\t') && !out.ends_with('\n') {
-                    out.push('\t');
-                } else if matches!(local, "br" | "lineBreak" | "cr") && !out.ends_with('\n') {
-                    out.push('\n');
+                } else if tab_tags.contains(&local) {
+                    tc_depth = tc_depth.saturating_add(1);
+                } else {
+                    push_inline_control(local, tc_depth, &mut out);
                 }
             }
             Ok(Event::Empty(e)) => {
                 let qname = e.name();
                 let local = local_name(qname.as_ref());
-                if local == "tab" && !out.ends_with('\t') && !out.ends_with('\n') {
-                    out.push('\t');
-                } else if matches!(local, "br" | "lineBreak" | "cr") && !out.ends_with('\n') {
-                    out.push('\n');
-                }
+                push_inline_control(local, tc_depth, &mut out);
             }
             Ok(Event::End(e)) => {
                 let qname = e.name();
                 let local = local_name(qname.as_ref());
                 if local == text_tag {
                     in_text = false;
-                } else if tab_tags.contains(&local) && !out.ends_with('\t') && !out.ends_with('\n')
-                {
-                    out.push('\t');
-                } else if newline_tags.contains(&local) && !out.ends_with('\n') {
-                    out.push('\n');
+                } else if tab_tags.contains(&local) {
+                    tc_depth = tc_depth.saturating_sub(1);
+                    while out.ends_with(' ') {
+                        out.pop();
+                    }
+                    if !out.ends_with('\n') {
+                        out.push('\t');
+                    }
+                } else if newline_tags.contains(&local) {
+                    if tc_depth > 0 && local != "tr" {
+                        if !out.is_empty() && !out.ends_with([' ', '\t', '\n']) {
+                            out.push(' ');
+                        }
+                    } else {
+                        while out.ends_with([' ', '\t']) {
+                            out.pop();
+                        }
+                        if !out.is_empty() && !out.ends_with('\n') {
+                            out.push('\n');
+                        }
+                    }
                 }
             }
             Ok(Event::Text(e)) if in_text => {

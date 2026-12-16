@@ -44,6 +44,7 @@ pub(crate) enum ScanFileOutcome {
 
 pub(crate) struct FileScanOptions<'a> {
     pub(crate) include_encrypted: bool,
+    pub(crate) include_pii: bool,
     pub(crate) custom_keywords: &'a [String],
     pub(crate) include_test_files: bool,
     pub(crate) include_wide_memo: bool,
@@ -177,7 +178,8 @@ pub(crate) fn scan_discovered_file(
         let mut results: Vec<RawFinding> = Vec::new();
 
         // Stage 1: Filename/path rules
-        if let Some(name_finding) = rules.scan_filename(logical_path) {
+        if let Some(name_finding) = rules.scan_filename_with_options(logical_path, opts.include_pii)
+        {
             results.push(name_finding);
         }
 
@@ -323,10 +325,11 @@ fn scan_zip_or_ooxml_file(
             return;
         }
         if target.ext == "zip" {
-            let mut hits = zip_scan::scan_zip_archive(
+            let mut hits = zip_scan::scan_zip_archive_with_pii(
                 &mut archive,
                 rules,
                 opts.include_encrypted,
+                opts.include_pii,
                 opts.custom_keywords,
                 opts.include_wide_memo,
             );
@@ -415,6 +418,7 @@ fn scan_notepad_tabstate_file(
                     allow_wide_memo: opts.include_wide_memo,
                     custom_keywords: opts.custom_keywords,
                     include_test_files: opts.include_test_files,
+                    include_pii: opts.include_pii,
                 },
             );
             results.append(&mut hits);
@@ -692,6 +696,7 @@ fn scan_text_section_into(
             allow_wide_memo: section.allow_wide_memo,
             custom_keywords: opts.custom_keywords,
             include_test_files: opts.include_test_files,
+            include_pii: opts.include_pii,
         },
     );
     results.append(&mut hits);
@@ -711,6 +716,7 @@ fn scan_plain_text_bytes(
         && !bytes.starts_with(&[0xFF, 0xFE])
         && !bytes.starts_with(&[0xFE, 0xFF])
         && !rules.prefilter_matches_bytes(bytes)
+        && !(opts.include_pii && crate::rules::has_digit_pii_candidate_bytes(bytes))
         && memchr::memchr(0, bytes).is_none()
         && (bytes.is_ascii() || std::str::from_utf8(bytes).is_ok())
     {
@@ -739,6 +745,7 @@ fn scan_plain_text_bytes(
             allow_wide_memo: opts.include_wide_memo,
             custom_keywords: opts.custom_keywords,
             include_test_files: opts.include_test_files,
+            include_pii: opts.include_pii,
         },
     );
     let has_actionable = !results.is_empty() || !hits.is_empty();
@@ -759,6 +766,12 @@ fn scan_plain_text_bytes(
 
 fn finalize_findings(recycle_orig: Option<&str>, results: Vec<RawFinding>) -> Vec<RawFinding> {
     let mut deduped = deduplicate_findings(results);
+    if deduped
+        .iter()
+        .any(|f| f.category == FindingCategory::PersonalInfo && f.rule_id != "pii.personal_doc_filename")
+    {
+        deduped.retain(|f| f.rule_id != "pii.personal_doc_filename");
+    }
     if !deduped.is_empty()
         && let Some(orig) = recycle_orig
     {

@@ -7,6 +7,7 @@ export type FindingCategory =
   | "private_key_cert"
   | "encrypted_file"
   | "password_document"
+  | "personal_info"
   | "shell_history"
   | "manual_review_memo";
 
@@ -85,6 +86,7 @@ export interface ScanStartPayload {
   preset: ScanPreset;
   custom_paths: string[];
   include_encrypted: boolean;
+  include_pii: boolean;
   custom_keywords: string[];
   include_test_files: boolean;
   include_wide_memo: boolean;
@@ -101,6 +103,7 @@ export interface FileGroup {
   firstId: string;
   hasPairedId: boolean;
   pairedIds: string[];
+  hasPersonalInfo: boolean;
   isEncryptedOnly: boolean;
   items: Finding[];
 }
@@ -117,5 +120,6 @@ export type ResultsTab =
   | "critical"
   | "warning"
   | "documents"
+  | "pii"
   | "configs"
   | "encrypted";

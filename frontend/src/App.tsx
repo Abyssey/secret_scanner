@@ -54,6 +54,7 @@ export function App() {
   const [customPaths, setCustomPaths] = useState("");
   const [keywords, setKeywords] = useState("");
   const [includeEncrypted, setIncludeEncrypted] = useState(true);
+  const [includePii, setIncludePii] = useState(true);
   const [includeTests, setIncludeTests] = useState(false);
   const [includeWideMemo, setIncludeWideMemo] = useState(false);
 
@@ -279,6 +280,7 @@ export function App() {
         preset,
         custom_paths: parsedPaths,
         include_encrypted: includeEncrypted,
+        include_pii: includePii,
         custom_keywords: parsedKeywords,
         include_test_files: includeTests,
         include_wide_memo: includeWideMemo,
@@ -518,6 +520,8 @@ export function App() {
           onKeywordsChange={setKeywords}
           includeEncrypted={includeEncrypted}
           onIncludeEncryptedChange={setIncludeEncrypted}
+          includePii={includePii}
+          onIncludePiiChange={setIncludePii}
           includeTests={includeTests}
           onIncludeTestsChange={setIncludeTests}
           includeWideMemo={includeWideMemo}

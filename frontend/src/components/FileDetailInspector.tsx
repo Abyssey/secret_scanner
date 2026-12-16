@@ -152,15 +152,19 @@ export function FileDetailInspector({
   ];
 
   const isEncryptedGroup = group.items.some((item) => item.category === "encrypted_file");
+  const isPersonalInfoPrimary = !group.hasPairedId && group.hasPersonalInfo;
   const isAppNoteDb = isAppNoteDatabasePath(group.path, group.fileName);
   const displayTitle = group.displayTitle;
   const baseBannerDescription = group.removed
     ? "사용한 계정·키의 재발급까지 마쳤다면 추가 조치가 필요하지 않습니다."
     : group.hasPairedId
       ? `함께 확인된 ID: ${group.pairedIds.join(", ")}. 실제 사용 중인 계정이라면 비밀번호를 먼저 변경한 뒤 PC에서 파일을 삭제하세요.`
-      : isEncryptedGroup
-        ? "비밀번호로 잠겨 있어 내부 확인이 불가합니다. 유출 시 공격자에게 '중요한 정보가 들어 있는 파일'이라는 표지판이자 오프라인 크래킹 표적이 되므로, 계정 정보가 있다면 교체 후 삭제를 권장합니다."
-        : uniqueHints.join(" ");
+      : isPersonalInfoPrimary
+        ? uniqueHints[0] ||
+          "보관 목적이 끝난 주민등록번호·연락처 명부·금융/신분증 파일은 PC·VDI에 평문으로 두지 말고 암호화 저장소로 이관하거나 삭제하세요."
+        : isEncryptedGroup
+          ? "비밀번호로 잠겨 있어 내부 확인이 불가합니다. 유출 시 공격자에게 '중요한 정보가 들어 있는 파일'이라는 표지판이자 오프라인 크래킹 표적이 되므로, 계정 정보가 있다면 교체 후 삭제를 권장합니다."
+          : uniqueHints.join(" ");
   const bannerDescription =
     !group.removed && isAppNoteDb
       ? `${baseBannerDescription} (스티커 메모·노트 앱을 열어 해당 메모를 직접 삭제하세요.)`
@@ -170,16 +174,22 @@ export function FileDetailInspector({
     ? "success"
     : group.hasPairedId
       ? "error"
-      : isEncryptedGroup
-        ? "warning"
-        : "info";
+      : isPersonalInfoPrimary
+        ? group.maxSeverity === "critical"
+          ? "error"
+          : "warning"
+        : isEncryptedGroup
+          ? "warning"
+          : "info";
   const bannerTitle = group.removed
     ? "파일 정리가 확인되었습니다"
     : group.hasPairedId
       ? "아이디와 비밀번호가 함께 확인되었습니다"
-      : isEncryptedGroup
-        ? "암호화 파일 조치 안내"
-        : "권장 조치 안내";
+      : isPersonalInfoPrimary
+        ? "개인정보·임직원 명부가 확인되었습니다"
+        : isEncryptedGroup
+          ? "암호화 파일 조치 안내"
+          : "권장 조치 안내";
   const severityLabel = group.removed ? "정리됨" : SEVERITY_LABELS[group.maxSeverity];
 
   const handleCopy = () => {

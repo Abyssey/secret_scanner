@@ -2,6 +2,7 @@ import {
   ArrowPathIcon,
   Cog6ToothIcon,
   DocumentTextIcon,
+  IdentificationIcon,
   KeyIcon,
   LockClosedIcon,
   ShieldCheckIcon,
@@ -157,6 +158,13 @@ export function ResultsSideNav({
           isSelected={tab === "documents"}
           onClick={() => onTabChange("documents")}
           endContent={countLabel(counts.documents)}
+        />
+        <SideNavItem
+          label="개인정보"
+          icon={IdentificationIcon}
+          isSelected={tab === "pii"}
+          onClick={() => onTabChange("pii")}
+          endContent={countLabel(counts.pii)}
         />
         <SideNavItem
           label="환경·설정 파일"

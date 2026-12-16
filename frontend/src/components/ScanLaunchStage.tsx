@@ -32,6 +32,8 @@ interface ScanLaunchStageProps {
   onKeywordsChange: (val: string) => void;
   includeEncrypted: boolean;
   onIncludeEncryptedChange: (checked: boolean) => void;
+  includePii: boolean;
+  onIncludePiiChange: (checked: boolean) => void;
   includeTests: boolean;
   onIncludeTestsChange: (checked: boolean) => void;
   includeWideMemo: boolean;
@@ -57,6 +59,8 @@ export function ScanLaunchStage({
   onKeywordsChange,
   includeEncrypted,
   onIncludeEncryptedChange,
+  includePii,
+  onIncludePiiChange,
   includeTests,
   onIncludeTestsChange,
   includeWideMemo,
@@ -123,7 +127,7 @@ export function ScanLaunchStage({
         <VStack gap={1}>
           <Heading level={1}>PC 계정·설정 파일 점검</Heading>
           <Text type="supporting" color="secondary">
-            문서·메모·환경변수·접속 설정 파일을 오프라인 읽기 전용으로 확인합니다.
+            문서·메모·개인정보·환경변수·접속 설정 파일을 오프라인 읽기 전용으로 확인합니다.
           </Text>
         </VStack>
 
@@ -144,8 +148,8 @@ export function ScanLaunchStage({
                   label="전체 검사"
                   description={
                     isWsl
-                      ? "Windows 드라이브와 WSL 홈의 문서·메모·.env·설정을 점검합니다."
-                      : "PC 전체 드라이브의 문서·메모·.env·접속 설정 파일을 점검합니다."
+                      ? "Windows 드라이브와 WSL 홈의 문서·메모·개인정보·.env·설정을 점검합니다."
+                      : "PC 전체 드라이브의 문서·메모·개인정보·.env·접속 설정 파일을 점검합니다."
                   }
                   endContent={<Badge variant="neutral" label="권장" />}
                 />
@@ -234,6 +238,15 @@ export function ScanLaunchStage({
                   autoComplete="off"
                   hasSpellCheck={false}
                   width="100%"
+                />
+                <Switch
+                  size="sm"
+                  labelPosition="start"
+                  labelSpacing="spread"
+                  width="100%"
+                  label="개인정보·임직원 명부(주민번호·카드·인사표 등) 포함"
+                  value={includePii}
+                  onChange={(checked) => onIncludePiiChange(checked)}
                 />
                 <Switch
                   size="sm"

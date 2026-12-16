@@ -6,7 +6,7 @@ use zip::ZipArchive;
 
 use crate::extractors::{encrypted, hwp, ole_strings, ooxml, pdf, text};
 use crate::model::{FindingCategory, RawFinding};
-use crate::rules::RuleEngine;
+use crate::rules::{RuleEngine, TextScanOptions};
 
 const MAX_ZIP_INSPECT_ENTRIES: usize = 128;
 const MAX_ZIP_CD_ENTRIES: usize = 20_000;
@@ -106,6 +106,7 @@ pub fn scan_zip_reader<R: Read + Seek>(
 struct ZipScanCtx<'a> {
     rules: &'a RuleEngine,
     include_encrypted: bool,
+    include_pii: bool,
     custom_keywords: &'a [String],
     include_wide_memo: bool,
 }
@@ -117,9 +118,28 @@ pub fn scan_zip_archive<R: Read + Seek>(
     custom_keywords: &[String],
     include_wide_memo: bool,
 ) -> Vec<RawFinding> {
+    scan_zip_archive_with_pii(
+        archive,
+        rules,
+        include_encrypted,
+        true,
+        custom_keywords,
+        include_wide_memo,
+    )
+}
+
+pub fn scan_zip_archive_with_pii<R: Read + Seek>(
+    archive: &mut ZipArchive<R>,
+    rules: &RuleEngine,
+    include_encrypted: bool,
+    include_pii: bool,
+    custom_keywords: &[String],
+    include_wide_memo: bool,
+) -> Vec<RawFinding> {
     let ctx = ZipScanCtx {
         rules,
         include_encrypted,
+        include_pii,
         custom_keywords,
         include_wide_memo,
     };
@@ -132,7 +152,7 @@ pub fn scan_zip_archive<R: Read + Seek>(
             break;
         }
         let Some((entry_name, inner_ext, uncomp_size)) =
-            inspect_zip_entry_meta(archive, idx, rules, &mut findings)
+            inspect_zip_entry_meta(archive, idx, &ctx, &mut findings)
         else {
             continue;
         };
@@ -171,7 +191,7 @@ pub fn scan_zip_archive<R: Read + Seek>(
 fn inspect_zip_entry_meta<R: Read + Seek>(
     archive: &mut ZipArchive<R>,
     idx: usize,
-    rules: &RuleEngine,
+    ctx: &ZipScanCtx<'_>,
     findings: &mut Vec<RawFinding>,
 ) -> Option<(String, String, u64)> {
     let (entry_name, is_dir, is_enc, uncomp_size) = {
@@ -188,7 +208,10 @@ fn inspect_zip_entry_meta<R: Read + Seek>(
         return None;
     }
     let inner_path = Path::new(&entry_name);
-    if let Some(mut name_hit) = rules.scan_filename(inner_path) {
+    if let Some(mut name_hit) = ctx
+        .rules
+        .scan_filename_with_options(inner_path, ctx.include_pii)
+    {
         name_hit.location = format!("ZIP 내부: {entry_name}");
         findings.push(name_hit);
     }
@@ -239,13 +262,17 @@ fn scan_zip_entry_bytes(
         "kdbx" | "gpg" | "pgp" | "age" | "p12" | "pfx" | "jks" | "keystore"
     ) && let Some(decoded) = text::decode_text_bytes(entry_bytes)
     {
-        let mut hits = ctx.rules.scan_text(
+        let mut hits = ctx.rules.scan_text_with_options(
             inner_path,
-            Some(&prefix),
             &decoded,
-            entry_bytes.len() as u64,
-            ctx.include_wide_memo,
-            ctx.custom_keywords,
+            &TextScanOptions {
+                section_label: Some(&prefix),
+                file_size: entry_bytes.len() as u64,
+                allow_wide_memo: ctx.include_wide_memo,
+                custom_keywords: ctx.custom_keywords,
+                include_test_files: true,
+                include_pii: ctx.include_pii,
+            },
         );
         findings.append(&mut hits);
     }
@@ -264,13 +291,17 @@ fn handle_zip_doc_section(
         return false;
     }
     let combined_label = format!("{prefix} · {sec_label}");
-    let mut hits = ctx.rules.scan_text(
+    let mut hits = ctx.rules.scan_text_with_options(
         inner_path,
-        Some(&combined_label),
         sec_zero,
-        entry_len,
-        false,
-        ctx.custom_keywords,
+        &TextScanOptions {
+            section_label: Some(&combined_label),
+            file_size: entry_len,
+            allow_wide_memo: false,
+            custom_keywords: ctx.custom_keywords,
+            include_test_files: true,
+            include_pii: ctx.include_pii,
+        },
     );
     findings.append(&mut hits);
     findings.len() < 64

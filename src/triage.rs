@@ -93,6 +93,7 @@ pub(crate) fn document_priority_tier(path: &Path, category: FindingCategory) -> 
     if matches!(
         category,
         FindingCategory::PasswordDocument
+            | FindingCategory::PersonalInfo
             | FindingCategory::EncryptedFile
             | FindingCategory::ManualReviewMemo
     ) || DOC_MEMO_EXTS.contains(&ext.as_str())
@@ -188,6 +189,15 @@ mod tests {
                 Path::new("/home/user/Desktop/memo.txt"),
                 FindingCategory::PasswordDocument,
                 "secret.generic_ko_password",
+                false
+            ),
+            3
+        );
+        assert_eq!(
+            finding_priority_tier(
+                Path::new("/home/user/Downloads/인사기록카드.pdf"),
+                FindingCategory::PersonalInfo,
+                "pii.resident_reg_no",
                 false
             ),
             3

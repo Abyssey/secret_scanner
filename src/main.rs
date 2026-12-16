@@ -17,6 +17,7 @@ struct CliArgs {
     keywords: Vec<String>,
     rules_path: Option<PathBuf>,
     include_encrypted: bool,
+    include_pii: bool,
     include_test_files: bool,
     include_wide_memo: bool,
     json_output: bool,
@@ -33,6 +34,7 @@ fn parse_args() -> Result<CliArgs, String> {
         keywords: Vec::new(),
         rules_path: None,
         include_encrypted: true,
+        include_pii: true,
         include_test_files: false,
         include_wide_memo: false,
         json_output: false,
@@ -46,6 +48,7 @@ fn parse_args() -> Result<CliArgs, String> {
         match arg.as_str() {
             "--cli" => cfg.cli_mode = true,
             "--no-encrypted" => cfg.include_encrypted = false,
+            "--no-pii" => cfg.include_pii = false,
             "--include-tests" => cfg.include_test_files = true,
             "--wide-memo" => cfg.include_wide_memo = true,
             "--json" => cfg.json_output = true,
@@ -104,6 +107,7 @@ fn print_help() {
            --keyword <단어>           사내 시스템명·아이디 추가 탐색 (쉼표 구분/중복 가능)\n  \
            --rules <TOML>             외부 TOML 추가 탐지 룰 파일 지정\n  \
            --no-encrypted             암호화 파일 탐지 비활성화\n  \
+           --no-pii                   개인정보·임직원 명부 탐지 비활성화\n  \
            --include-tests            개발 테스트 코드(tests/test_*.py 등)까지 포함 검사\n  \
            --wide-memo                추측성 메모 패턴까지 넓게 찾기 (오탐 포함)\n  \
            --json                     CLI 결과를 마스킹된 JSON으로 출력\n  \
@@ -156,6 +160,7 @@ fn main() -> ExitCode {
             preset: args.preset,
             custom_paths: args.paths,
             include_encrypted: args.include_encrypted,
+            include_pii: args.include_pii,
             custom_keywords: args.keywords,
             include_test_files: args.include_test_files,
             include_wide_memo: args.include_wide_memo,

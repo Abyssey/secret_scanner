@@ -24,6 +24,7 @@ export const CATEGORY_LABELS: Record<FindingCategory, string> = {
   private_key_cert: "개인키",
   encrypted_file: "암호화 파일",
   password_document: "문서·메모",
+  personal_info: "개인정보·명부",
   shell_history: "셸 기록",
   manual_review_memo: "일반 메모",
 };
@@ -151,6 +152,7 @@ export function computeTabCounts(
   findings: readonly Finding[],
 ): Record<ResultsTab, number> {
   const docFiles = new Set<string>();
+  const piiFiles = new Set<string>();
   const configFiles = new Set<string>();
   const encryptedFiles = new Set<string>();
   const fileMaxSeverity = collectFileMaxSeverity(findings);
@@ -161,6 +163,9 @@ export function computeTabCounts(
     }
     if (isDocumentCategory(f.category)) {
       docFiles.add(f.path);
+    }
+    if (f.category === "personal_info") {
+      piiFiles.add(f.path);
     }
     if (isConfigCategory(f.category)) {
       configFiles.add(f.path);
@@ -185,6 +190,7 @@ export function computeTabCounts(
     critical,
     warning,
     documents: docFiles.size,
+    pii: piiFiles.size,
     configs: configFiles.size,
     encrypted: encryptedFiles.size,
   };
@@ -245,6 +251,9 @@ export function groupFindings(
     if (tab === "documents" && !isDocumentCategory(f.category)) {
       continue;
     }
+    if (tab === "pii" && f.category !== "personal_info") {
+      continue;
+    }
     if (tab === "configs" && !isConfigCategory(f.category)) {
       continue;
     }
@@ -257,17 +266,22 @@ export function groupFindings(
 
     if (q) {
       const displayName = formatDisplayFileName(f.path, f.file_name);
-      const alias =
+      const noteAlias =
         displayName === "Windows 스티커 메모"
           ? " 스티커노트 sticky notes onenote notes.sdk"
           : "";
-      const hay = `${f.path} ${f.file_name} ${displayName} ${disambiguatedTitle}${alias} ${f.rule_name} ${f.location} ${f.paired_id ?? ""}`.toLowerCase();
+      const piiAlias =
+        f.category === "personal_info"
+          ? " 개인정보 주민번호 주민등록번호 외국인등록번호 명부 비상연락망 인사 급여 이력서 계좌 카드 여권 운전면허 건강보험 pii"
+          : "";
+      const hay = `${f.path} ${f.file_name} ${displayName} ${disambiguatedTitle}${noteAlias}${piiAlias} ${f.rule_name} ${f.location} ${f.paired_id ?? ""}`.toLowerCase();
       if (!hay.includes(q)) {
         continue;
       }
     }
 
     const pairedId = f.paired_id?.trim() || null;
+    const isPii = f.category === "personal_info";
     const existing = map.get(f.path);
     if (!existing) {
       map.set(f.path, {
@@ -281,6 +295,7 @@ export function groupFindings(
         firstId: f.id,
         hasPairedId: pairedId !== null,
         pairedIds: pairedId ? [pairedId] : [],
+        hasPersonalInfo: isPii,
         isEncryptedOnly: false,
         items: [f],
       });
@@ -293,6 +308,9 @@ export function groupFindings(
         if (!existing.pairedIds.includes(pairedId)) {
           existing.pairedIds.push(pairedId);
         }
+      }
+      if (isPii) {
+        existing.hasPersonalInfo = true;
       }
       existing.removed = existing.removed && f.removed;
       existing.items.push(f);
@@ -325,6 +343,9 @@ export function groupFindings(
 
     const pairedDiff = Number(b.hasPairedId) - Number(a.hasPairedId);
     if (pairedDiff !== 0) return pairedDiff;
+
+    const piiDiff = Number(b.hasPersonalInfo) - Number(a.hasPersonalInfo);
+    if (piiDiff !== 0) return piiDiff;
 
     const aiDiff = Number(isAiCliOnlyGroup(a)) - Number(isAiCliOnlyGroup(b));
     if (aiDiff !== 0) return aiDiff;
@@ -752,7 +773,7 @@ export function buildZeroSecretReceipt(params: {
   if (binarySha256 && binarySha256 !== "unavailable") {
     lines.push(`검증 바이너리(SHA-256 앞 16자리): ${binarySha256.slice(0, 16)}`);
   }
-  lines.push("* 파일 경로·파일명·계정 정보는 포함되지 않았습니다.");
+  lines.push("* 파일 경로·파일명·계정·개인정보는 포함되지 않았습니다.");
   return lines.join("\n");
 }
 

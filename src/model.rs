@@ -39,6 +39,7 @@ pub enum FindingCategory {
     PrivateKeyCert,
     EncryptedFile,
     PasswordDocument,
+    PersonalInfo,
     ShellHistory,
     ManualReviewMemo,
 }
@@ -52,6 +53,7 @@ impl FindingCategory {
             FindingCategory::PrivateKeyCert => "개인키·인증서",
             FindingCategory::EncryptedFile => "암호화 파일",
             FindingCategory::PasswordDocument => "비밀번호 문서",
+            FindingCategory::PersonalInfo => "개인정보·명부",
             FindingCategory::ShellHistory => "셸 명령 기록",
             FindingCategory::ManualReviewMemo => "수동 확인 메모",
         }
@@ -169,6 +171,8 @@ pub struct ScanRequest {
     pub custom_paths: Vec<String>,
     #[serde(default = "default_true")]
     pub include_encrypted: bool,
+    #[serde(default = "default_true")]
+    pub include_pii: bool,
     #[serde(default)]
     pub custom_keywords: Vec<String>,
     #[serde(default)]

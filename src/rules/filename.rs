@@ -134,6 +134,10 @@ const EXCLUDED_DOC_FILENAMES: &[&str] = &[
 
 /// Stage 1: Attacker-style filename/path classification before reading content.
 pub(crate) fn scan_filename(path: &Path) -> Option<RawFinding> {
+    scan_filename_with_options(path, true)
+}
+
+pub(crate) fn scan_filename_with_options(path: &Path, include_pii: bool) -> Option<RawFinding> {
     let name = path.file_name()?.to_string_lossy();
     let lower = name.to_ascii_lowercase();
     let ext = path_ext_lower(path);
@@ -143,6 +147,7 @@ pub(crate) fn scan_filename(path: &Path) -> Option<RawFinding> {
         .or_else(|| check_private_key_filename(&name, &lower, &ext))
         .or_else(|| check_remote_tool_filename(&name, &lower, &ext))
         .or_else(|| check_password_doc_filename(path, &name, &lower, &ext))
+        .or_else(|| include_pii.then(|| check_pii_doc_filename(path, &name, &lower, &ext)).flatten())
 }
 
 fn check_env_filename(name: &str, lower: &str, ext: &str) -> Option<RawFinding> {
@@ -338,6 +343,107 @@ fn check_password_doc_filename(
         paired_id: None,
         remediation_hint:
             "파일 내 기록된 비밀번호를 변경한 뒤 보안 공지에 따라 PC에서 영구 삭제하세요."
+                .to_string(),
+        secret_fp: None,
+    })
+}
+
+const PII_DOC_FILENAME_TOKENS: &[&str] = &[
+    "주민등록등본",
+    "주민등록초본",
+    "가족관계증명서",
+    "원천징수영수증",
+    "근로소득원천징수",
+    "연말정산간소화",
+    "급여명세서",
+    "임직원명부",
+    "사원명부",
+    "직원명부",
+    "비상연락망",
+    "인사기록카드",
+    "4대보험가입자명부",
+    "건강보험자격득실",
+    "신분증사본",
+    "주민등록증사본",
+    "여권사본",
+    "통장사본",
+    "운전면허증사본",
+    "면허증사본",
+];
+
+fn check_pii_doc_filename(
+    path: &Path,
+    name: &str,
+    lower: &str,
+    ext: &str,
+) -> Option<RawFinding> {
+    let allowed_ext = matches!(
+        ext,
+        "pdf"
+            | "hwp"
+            | "hwpx"
+            | "docx"
+            | "doc"
+            | "xlsx"
+            | "xls"
+            | "csv"
+            | "tsv"
+            | "txt"
+            | "rtf"
+            | "jpg"
+            | "jpeg"
+            | "png"
+            | "bmp"
+            | "tif"
+            | "tiff"
+    );
+    if !allowed_ext || is_excluded_doc_filename(lower) {
+        return None;
+    }
+    if lower.contains("sample")
+        || lower.contains("example")
+        || lower.contains("template")
+        || lower.contains("양식")
+        || lower.contains("샘플")
+        || lower.contains("예시")
+    {
+        return None;
+    }
+    let norm_path = path
+        .to_string_lossy()
+        .replace('\\', "/")
+        .to_ascii_lowercase();
+    if norm_path.contains("/.config/")
+        || norm_path.contains("/.local/")
+        || norm_path.contains("/.cache/")
+        || norm_path.contains("/appdata/")
+        || norm_path.contains("/library/application support/")
+        || norm_path.contains("/node_modules/")
+        || norm_path.contains("/target/")
+        || norm_path.contains("/.git/")
+    {
+        return None;
+    }
+    let compact: String = name
+        .chars()
+        .filter(|c| !matches!(c, '_' | '-' | ' '))
+        .collect();
+    if !PII_DOC_FILENAME_TOKENS
+        .iter()
+        .any(|&tok| compact.contains(tok))
+    {
+        return None;
+    }
+    Some(RawFinding {
+        severity: Severity::High,
+        category: FindingCategory::PersonalInfo,
+        rule_id: "pii.personal_doc_filename".to_string(),
+        rule_name: "개인정보 포함 가능 서류·사본 파일".to_string(),
+        location: "파일명 기준".to_string(),
+        masked_match: format!("파일명: {name}"),
+        paired_id: None,
+        remediation_hint:
+            "주민등록등본·원천징수·신분증 사본·인사명부 파일명으로 보입니다. 파일을 직접 열어 확인한 뒤 보관 목적이 끝났다면 삭제하거나 암호화하세요."
                 .to_string(),
         secret_fp: None,
     })

@@ -71,6 +71,7 @@ pub const MAX_TOTAL_FINDINGS: usize = 10_000;
 #[derive(Clone)]
 pub(super) struct LastScanOptions {
     pub(super) include_encrypted: bool,
+    pub(super) include_pii: bool,
     pub(super) custom_keywords: Zeroizing<Vec<String>>,
     pub(super) include_test_files: bool,
     pub(super) include_wide_memo: bool,
@@ -246,6 +247,7 @@ impl ScannerEngine {
         let keywords = Zeroizing::new(normalize_custom_keywords(&req.custom_keywords));
         let scan_opts = LastScanOptions {
             include_encrypted: req.include_encrypted,
+            include_pii: req.include_pii,
             custom_keywords: keywords.clone(),
             include_test_files: req.include_test_files,
             include_wide_memo: req.include_wide_memo,
@@ -265,6 +267,7 @@ impl ScannerEngine {
                 roots: &roots,
                 target_roots: &target_roots,
                 include_encrypted: req.include_encrypted,
+                include_pii: req.include_pii,
                 custom_keywords: &keywords,
                 include_test_files: req.include_test_files,
                 include_wide_memo: req.include_wide_memo,
@@ -319,6 +322,7 @@ impl ScannerEngine {
         let keywords = Zeroizing::new(normalize_custom_keywords(&req.custom_keywords));
         let scan_opts = LastScanOptions {
             include_encrypted: req.include_encrypted,
+            include_pii: req.include_pii,
             custom_keywords: keywords.clone(),
             include_test_files: req.include_test_files,
             include_wide_memo: req.include_wide_memo,
@@ -329,6 +333,7 @@ impl ScannerEngine {
             roots: &roots,
             target_roots: &target_roots,
             include_encrypted: req.include_encrypted,
+            include_pii: req.include_pii,
             custom_keywords: &keywords,
             include_test_files: req.include_test_files,
             include_wide_memo: req.include_wide_memo,
@@ -515,6 +520,7 @@ struct ScanExecCtx<'a> {
     roots: &'a [PathBuf],
     target_roots: &'a [String],
     include_encrypted: bool,
+    include_pii: bool,
     custom_keywords: &'a [String],
     include_test_files: bool,
     include_wide_memo: bool,
@@ -557,6 +563,7 @@ fn execute_scan(ctx: &ScanExecCtx<'_>) -> (ScanSnapshot, HashMap<PathBuf, FileSt
         let _salt_guard = SaltZeroizeGuard(&scan_rules);
         let file_opts = FileScanOptions {
             include_encrypted: ctx.include_encrypted,
+            include_pii: ctx.include_pii,
             custom_keywords: ctx.custom_keywords,
             include_test_files: ctx.include_test_files,
             include_wide_memo: ctx.include_wide_memo,

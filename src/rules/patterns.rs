@@ -8,8 +8,8 @@ use crate::rule_pack::RulePack;
 use super::vendor::CompiledVendorRule;
 use super::{
     B_AUTH_HEADER, B_AWS_ACCESS, B_AWS_SECRET, B_AZURE_KEY, B_DISCORD, B_EN, B_FILEZILLA, B_GCP_SA,
-    B_GITHUB_CLASSIC, B_JWT, B_KO, B_NPM_AUTH, B_PACK, B_PRIVATE_KEY, B_REMOTE_PASS, B_URI,
-    B_WIREGUARD,
+    B_GITHUB_CLASSIC, B_JWT, B_KO, B_NPM_AUTH, B_PACK, B_PII, B_PRIVATE_KEY, B_REMOTE_PASS,
+    B_URI, B_WIREGUARD,
 };
 
 const CORE_KEYWORD_SPECS: &[(&str, u64)] = &[
@@ -82,6 +82,39 @@ const CORE_KEYWORD_SPECS: &[(&str, u64)] = &[
     ("private_key_id", B_GCP_SA),
     ("connectionstring", B_EN),
     ("connstr", B_EN),
+    ("주민등록", B_PII),
+    ("주민번호", B_PII),
+    ("외국인등록", B_PII),
+    ("생년월일", B_PII),
+    ("운전면허", B_PII),
+    ("면허번호", B_PII),
+    ("여권번호", B_PII),
+    ("여권", B_PII),
+    ("카드번호", B_PII),
+    ("신용카드", B_PII),
+    ("체크카드", B_PII),
+    ("법인카드", B_PII),
+    ("계좌번호", B_PII),
+    ("급여계좌", B_PII),
+    ("입금계좌", B_PII),
+    ("건강보험", B_PII),
+    ("보험증", B_PII),
+    ("원천징수", B_PII),
+    ("연말정산", B_PII),
+    ("급여명세", B_PII),
+    ("인사평가", B_PII),
+    ("비상연락", B_PII),
+    ("연락망", B_PII),
+    ("사원명부", B_PII),
+    ("직원명부", B_PII),
+    ("임직원", B_PII),
+    ("이력서", B_PII),
+    ("인사카드", B_PII),
+    ("사원명", B_PII),
+    ("직원명", B_PII),
+    ("사번", B_PII),
+    ("passport", B_PII),
+    ("jumin", B_PII),
 ];
 
 const MEMO_KO_KEYWORDS: &[&str] = &[

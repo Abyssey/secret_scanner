@@ -169,7 +169,7 @@ export function ResultsSection({
   const allClearDescriptionBase =
     cleanedFileCount > 0
       ? `탐지된 ${formatCount(cleanedFileCount)}개 파일의 정리를 확인했습니다. 사용한 계정 비밀번호 변경과 휴지통 비우기까지 마치면 점검이 끝납니다.`
-      : `${formatCount(snapshot.scanned_files)}개 파일을 점검한 결과 평문 비밀번호·인증키나 암호화 파일이 발견되지 않았습니다.`;
+      : `${formatCount(snapshot.scanned_files)}개 파일을 점검한 결과 평문 비밀번호·인증키·개인정보나 암호화 파일이 발견되지 않았습니다.`;
   const allClearDescription =
     counts.documents > 0
       ? `${allClearDescriptionBase} ('문서·메모' 보기에서 일반 메모 항목도 함께 확인해 보세요.)`
@@ -178,11 +178,13 @@ export function ResultsSection({
   const emptyDescription =
     tab === "encrypted"
       ? "암호화된 파일이 탐지되지 않았습니다. 비밀번호로 잠긴 파일은 유출 시 오프라인 크래킹 표적이 되므로 별도 관리가 필요합니다."
-      : tab === "critical" || tab === "warning"
-        ? "해당 등급의 탐지 항목이 없습니다."
-        : tab === "unresolved" && counts.documents > 0
-          ? "좌측 사이드바의 '문서·메모' 항목에서 일반 메모 내역도 함께 확인해 보세요."
-          : "다른 필터를 선택하거나 검색어를 지워 보세요.";
+      : tab === "pii"
+        ? "탐지된 개인정보·임직원 명부 파일이 없습니다."
+        : tab === "critical" || tab === "warning"
+          ? "해당 등급의 탐지 항목이 없습니다."
+          : tab === "unresolved" && counts.documents > 0
+            ? "좌측 사이드바의 '문서·메모' 항목에서 일반 메모 내역도 함께 확인해 보세요."
+            : "다른 필터를 선택하거나 검색어를 지워 보세요.";
 
   return (
     <Layout
@@ -328,6 +330,9 @@ export function ResultsSection({
                                           <Token size="sm" color="green" label="정리됨" />
                                         ) : group.hasPairedId ? (
                                           <Token size="sm" color="red" label="ID/PW" />
+                                        ) : group.hasPersonalInfo &&
+                                          group.maxSeverity === "critical" ? (
+                                          <Token size="sm" color="red" label="개인정보" />
                                         ) : group.items.length > 1 ? (
                                           <Badge
                                             variant="neutral"

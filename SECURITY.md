@@ -1,6 +1,6 @@
 # 보안 아키텍처 및 감사 가이드 (Security Audit Guide)
 
-`Secret Scanner` (`secret-scanner v2.6.3`)은 긴급 보안 공지 대응 시 **점검 도구 자체를 통한 2차 유출(역해킹)·오삭제·사내 EDR 오탐을 구조적으로 차단**하도록 설계된 100% 오프라인·읽기 전용 로컬 파일 보안 점검 도구입니다. (`src/{scanner,rules,extractors,targets,web,reveal,ast_filter,structured_config}` 계층 65개 Rust 모듈 + `tests/architecture_boundaries.rs` 경계 테스트 적용)
+`Secret Scanner` (`secret-scanner v2.7.0`)은 긴급 보안 공지 대응 시 **점검 도구 자체를 통한 2차 유출(역해킹)·오삭제·사내 EDR 오탐을 구조적으로 차단**하도록 설계된 100% 오프라인·읽기 전용 로컬 파일 보안 점검 도구입니다. (`src/{scanner,rules,extractors,targets,web,reveal,ast_filter,structured_config}` 계층 70개 Rust 모듈 + `tests/architecture_boundaries.rs` 경계 테스트 적용)
 
 ## 1. 5대 보안 불변 원칙 (Automated Audit Enforced)
 
@@ -18,8 +18,8 @@
 3. **2차 유출 ("보물지도" 생성) 차단**
    - 탐지된 시크릿 원문, 파일/스트림 추출기 스레드 로컬 버퍼, 로컬 HTTP 서버 세션 토큰·요청 본문, 중복 시크릿 그룹핑용 256-bit 임시 솔트는 모두 `zeroize::Zeroizing`으로 감싸 마스킹·그룹핑 직후 즉시 `0`으로 소거하며 `Finding`/`RawFinding`/`RuleEngine`의 `Drop`에서도 일괄 덮어씁니다.
    - 중복 시크릿 추적은 8바이트 이상 비자리표시자 시크릿에 한해 스캔당 순환하는 메모리 솔트 기반 `u64` 지문으로만 비교한 뒤 불투명 그룹 ID(`dup-1`, `dup-2`…)만 남기고 해시값과 원문을 전혀 보관하지 않습니다.
-   - 평문 시크릿을 디스크 파일, 로그, API 응답, 웹 캐시(`Cache-Control: no-store`) 어디에도 남기지 않습니다. 별도 디스크 리포트·CSV 내보내기를 두지 않고 UI의 인라인 경로 복사 버튼과 마스킹된 로컬 상태 응답(`스캔당 최대 10,000건 상한`, `Arc<ScanSnapshot>`)만 제공합니다.
-   - `ID/PW` 동시 노출 시 함께 표시되는 `paired_id`도 `sanitize_paired_id`를 거쳐 토큰형 문자열은 마스킹 처리됩니다. `ManualReviewMemo` 항목은 파일 본문을 전혀 추출·노출하지 않고 메타데이터 구조 신호만 표시합니다.
+   - 평문 시크릿·고유식별정보를 디스크 파일, 로그, API 응답, 웹 캐시(`Cache-Control: no-store`) 어디에도 남기지 않습니다. 별도 디스크 리포트·CSV 내보내기를 두지 않고 UI의 인라인 경로 복사 버튼과 마스킹된 로컬 상태 응답(`스캔당 최대 10,000건 상한`, `Arc<ScanSnapshot>`)만 제공합니다.
+   - `ID/PW` 동시 노출 시 함께 표시되는 `paired_id`도 `sanitize_paired_id`를 거쳐 토큰형 문자열은 마스킹 처리되며, 개인정보·임직원 명부는 KISA 기준(`900514-*******`, `9410-12**-****-9010`, `홍*동`, `010-****-5678`)으로 마스킹해 원문 노출을 차단합니다. `ManualReviewMemo` 항목은 파일 본문을 전혀 추출·노출하지 않고 메타데이터 구조 신호만 표시합니다.
 
 4. **로컬 웹 UI 공격(DNS Rebinding / CSRF / Slowloris / 임의 경로 실행) 방어**
    - `127.0.0.1:0` 루프백 전용 바인딩 (`peer_addr == 127.0.0.1` 검증), 최대 `32`개 동시 연결 상한(`503 Service Unavailable`), `10초` 요청 전체 제한시간(`408 Request Timeout`)으로 Slowloris·소켓 고갈을 차단합니다.

@@ -4,13 +4,13 @@
       "name": "http_api_contract",
       "status": "200",
       "count": 12,
-      "payload_sha256": "09941dc1a696b9deb3cf6d7ef2c356abf4fc01607ae8e51c32236dfdc0ef2afd"
+      "payload_sha256": "71b3e37700393e94185936076c5fba900c954993254a306a51dea678751c1e60"
     },
     "lookup_finding_paths": {
       "name": "lookup_finding_paths",
       "status": "ok",
       "count": 13,
-      "payload_sha256": "cd57cbd92b61acce2f1a52d9375ce00f1138272f31beb397b10f8989f422de29"
+      "payload_sha256": "4dc4d2e2a1c6d18ee6df1c07b38a26d2e8796aa15a48ee0490c21e7c5b12711e"
     },
     "prop_000_csv": {
       "name": "prop_000_csv",
@@ -1396,37 +1396,37 @@
       "name": "recheck_state_transitions",
       "status": "ok",
       "count": 6,
-      "payload_sha256": "c3423078cb024a1e3bcc582724e8a819371fb895f47305b2c9bb1d5b8a5313ea"
+      "payload_sha256": "e501a8ce1c0bc7922d59fe983a6461a9b90534b8cead590dff7a7aeef3db9a2f"
     },
     "scan_flags_all_on": {
       "name": "scan_flags_all_on",
       "status": "Completed",
       "count": 14,
-      "payload_sha256": "9e3260fb0f212ee018a8be58dde2212d0a058fc8d990a38bff0299429711a199"
+      "payload_sha256": "743d27e1ca5a6349604ee8b5d5cf695378f0661ac317694a27e177c20ff626fc"
     },
     "scan_flags_default": {
       "name": "scan_flags_default",
       "status": "Completed",
       "count": 13,
-      "payload_sha256": "9207ec1813efeb725aaaa05883b82d496f139b4e3b07f20606ce97aacf32f890"
+      "payload_sha256": "de8fcbbb7fc9ae61b4d032e478caf75878ca836202b998e4223bc7e7e75f3e29"
     },
     "scan_flags_no_enc": {
       "name": "scan_flags_no_enc",
       "status": "Completed",
       "count": 13,
-      "payload_sha256": "9207ec1813efeb725aaaa05883b82d496f139b4e3b07f20606ce97aacf32f890"
+      "payload_sha256": "de8fcbbb7fc9ae61b4d032e478caf75878ca836202b998e4223bc7e7e75f3e29"
     },
     "scan_flags_no_pii": {
       "name": "scan_flags_no_pii",
       "status": "Completed",
       "count": 12,
-      "payload_sha256": "956eb9503850e78036fee067b9fa9a46a14ab7c47360eb73dcf2b7fdb3b27676"
+      "payload_sha256": "a5de74274560af2399398d00bdc89cc37fece24026f0f66be38a97178c45687c"
     },
     "scan_flags_wide_only": {
       "name": "scan_flags_wide_only",
       "status": "Completed",
       "count": 13,
-      "payload_sha256": "8ca855f8c20e0fe8339379a2347f316367a961cafe308e15aafb253ea1020a65"
+      "payload_sha256": "82711ce06c6d2ae39f990253f6bc9d402fc51bc31184fe90fb609ae805cc74d4"
     }
   },
   "telemetry": {
@@ -1434,66 +1434,66 @@
       "name": "get_api_info",
       "iterations": 400,
       "concurrency": 8,
-      "p50_ms": 2.0701,
-      "p95_ms": 3.0675,
-      "p99_ms": 4.229901,
-      "rps": 3595.033303310012,
-      "bytes_transferred": 344800,
-      "peak_rss_kb": 40612
+      "p50_ms": 2.2247999999999997,
+      "p95_ms": 3.1528,
+      "p99_ms": 3.4934990000000004,
+      "rps": 3407.16413841175,
+      "bytes_transferred": 340400,
+      "peak_rss_kb": 41012
     },
     "get_scan_status_5k": {
       "name": "get_scan_status_5k",
       "iterations": 200,
       "concurrency": 8,
-      "p50_ms": 7.399602,
-      "p95_ms": 12.519302,
-      "p99_ms": 16.871803,
-      "rps": 934.1205023574889,
+      "p50_ms": 7.321699,
+      "p95_ms": 12.225498,
+      "p99_ms": 15.822899000000001,
+      "rps": 941.3364977928601,
       "bytes_transferred": 252912800,
-      "peak_rss_kb": 39536
+      "peak_rss_kb": 39412
     },
     "get_scan_status_gzip": {
       "name": "get_scan_status_gzip",
       "iterations": 320,
       "concurrency": 8,
-      "p50_ms": 6.822601000000001,
-      "p95_ms": 11.399102,
-      "p99_ms": 14.617802,
-      "rps": 994.4937769816067,
+      "p50_ms": 6.946699,
+      "p95_ms": 11.339099000000001,
+      "p99_ms": 13.262298000000001,
+      "rps": 984.9873734314697,
       "bytes_transferred": 404660480,
-      "peak_rss_kb": 40612
+      "peak_rss_kb": 41012
     },
     "lookup_finding_path_20k": {
       "name": "lookup_finding_path_20k",
       "iterations": 20000,
       "concurrency": 1,
-      "p50_ms": 0.0036,
-      "p95_ms": 0.0081,
-      "p99_ms": 0.0094,
-      "rps": 255024.9120447769,
+      "p50_ms": 0.0035,
+      "p95_ms": 0.0086,
+      "p99_ms": 0.0097,
+      "rps": 243366.76207008792,
       "bytes_transferred": 0,
-      "peak_rss_kb": 40612
+      "peak_rss_kb": 41012
     },
     "post_recheck_1k_paths": {
       "name": "post_recheck_1k_paths",
       "iterations": 20,
       "concurrency": 1,
-      "p50_ms": 8.099401,
-      "p95_ms": 8.491501,
-      "p99_ms": 8.612001,
-      "rps": 121.90533924844858,
+      "p50_ms": 8.233099000000001,
+      "p95_ms": 8.709899,
+      "p99_ms": 9.139599,
+      "rps": 119.2169496936661,
       "bytes_transferred": 25291280,
-      "peak_rss_kb": 40612
+      "peak_rss_kb": 41012
     }
   },
   "scan_telemetry": {
     "files": 2000,
     "bytes": 16969642,
     "findings": 2500,
-    "wall_ms": 61.343711,
-    "mb_per_sec": 263.81696624139335,
-    "files_per_sec": 32603.179158822,
-    "walk_read_ms": 5.4217010000000005,
-    "peak_rss_kb": 19268
+    "wall_ms": 62.876293,
+    "mb_per_sec": 257.38654366930933,
+    "files_per_sec": 31808.490999938564,
+    "walk_read_ms": 6.496599,
+    "peak_rss_kb": 19296
   }
 }

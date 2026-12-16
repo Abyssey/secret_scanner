@@ -235,7 +235,9 @@ fn normalize_snapshot(snap: &ScanSnapshot, root: &Path) -> Value {
         .iter()
         .map(|p| normalize_path_str(p, root))
         .collect();
-    for f in &mut cloned.findings {
+    for (idx, f) in cloned.findings.iter_mut().enumerate() {
+        assert!(f.id.starts_with("f-"), "unexpected finding id: {}", f.id);
+        f.id = format!("f-{}", idx + 1);
         f.path = normalize_path_str(&f.path, root);
         f.location = normalize_path_str(&f.location, root);
         if f.reuse_group.is_some() {
@@ -249,6 +251,21 @@ fn normalize_info_json(body: &[u8]) -> Value {
     let mut v: Value = serde_json::from_slice(body).expect("parse /api/info");
     if let Some(obj) = v.as_object_mut() {
         obj.insert("version".to_string(), Value::String("VER".to_string()));
+        obj.insert("os".to_string(), Value::String("OS".to_string()));
+        obj.insert("arch".to_string(), Value::String("ARCH".to_string()));
+        obj.insert("is_wsl".to_string(), Value::Bool(false));
+        obj.insert(
+            "default_custom_hint".to_string(),
+            Value::String("<HINT>".to_string()),
+        );
+        if let Some(previews) = obj.get_mut("preset_previews").and_then(Value::as_array_mut) {
+            for item in previews {
+                if let Some(pobj) = item.as_object_mut() {
+                    pobj.insert("resolved_count".to_string(), Value::from(0));
+                    pobj.insert("sample_paths".to_string(), Value::Array(Vec::new()));
+                }
+            }
+        }
         if let Some(sp) = obj.get_mut("safety_proof").and_then(Value::as_object_mut) {
             sp.insert("pid".to_string(), Value::from(0));
             sp.insert(
@@ -548,15 +565,18 @@ fn generate_property_scenarios(engine: &RuleEngine, root: &Path) -> BTreeMap<Str
         include_test_files: true,
         include_wide_memo: false,
     });
-    let mut lookup_pairs = Vec::new();
-    for f in &lookup_snap.findings {
+    let mut lookup_pairs: Vec<(u64, String, Option<String>)> =
+        Vec::with_capacity(lookup_snap.findings.len() + 1);
+    for (idx, f) in lookup_snap.findings.iter().enumerate() {
+        assert!(f.id.starts_with("f-"), "unexpected finding id: {}", f.id);
         let resolved = scanner
             .lookup_finding_path(&f.id)
             .map(|p| normalize_path_str(&p.to_string_lossy(), root));
-        lookup_pairs.push((f.id.clone(), resolved));
+        lookup_pairs.push((idx as u64, normalize_path_str(&f.path, root), resolved));
     }
     lookup_pairs.push((
-        "f-999999".to_string(),
+        u64::MAX,
+        "<MISSING>".to_string(),
         scanner
             .lookup_finding_path("f-999999")
             .map(|p| normalize_path_str(&p.to_string_lossy(), root)),

@@ -60,7 +60,7 @@
   - Linux ELF (`dist/secret-scanner`): **`5,567,968 B` (`5.31 MiB`)** · SHA-256 `7758f53be482bea2dc1babcc86d3a41b5a97efd204f9d7e598ab61e46e322dcd`
   - Windows MinGW PE32+ (`dist/secret-scanner.exe`): **`5,263,872 B` (`5.02 MiB`)** · SHA-256 `05defda0ac6912adb9c13033f0884f623f8a203148b4157cb04a6672aa91f30b`
 - **자동화 테스트 & 아키텍처·보안 감사 (`cargo test --release --locked --all-targets`)**: 총 **132개 활성 테스트 + 2개 release 검증 벤치마크 통과** (`단위 75 + 아키텍처 경계 4 + 통합 48 + 보안감사 4 + 238개 동치성/동시성 1 + 메모리반환 1 + 100x 벤치 1`, 실패 0건), `cargo clippy --all-targets --locked -- -D warnings -D clippy::perf` 경고 **0건**, **`npx astryx doctor --built .`** 전 항목 `[ok]` (`0 warn, 0 fail`)
-- **`v2.7.4` 백엔드 10x~100x 아키텍처 최적화 & Amdahl's Law 프로파일링 실측 (`./scripts/verify_100x.sh`, 238개 동치성·동시성 시나리오 100% 일치)**:
+- **`v2.7.4` 백엔드 10x~100x 아키텍처 최적화 & Amdahl's Law 프로파일링 실측 (`cargo test --release --locked --test verify_100x_harness`, 238개 동치성·동시성 시나리오 100% 일치)**:
   - **`CachedSnapshot` (`OnceLock` JSON/gzip + 밀집 `O(1)` / 이진탐색 `O(log N)` ID 인덱스), 16스레드 고정 HTTP Keep-Alive 워커 풀 + `writev`, 단일-`stat` `FastFileMeta` + 병렬 `recheck`, 단일 패스 통합 `AhoCorasick` 프리필터 + `TextPrefilterHint`, Zero-Alloc 트리아지 분류, `opt-level = 3` 적용**:
     - `lookup_finding_path_20k`: `p95 0.0105 ms → 0.0002 ms` (**`52.5x`** 가속, `198,307.9 → 6,436,041.8 RPS`)
     - `get_api_info`: `p95 3.9161 ms → 0.0776 ms` (**`50.5x`** 가속, `2,932.2 → 101,732.0 RPS`)

@@ -469,29 +469,149 @@
   border-color: light-dark(rgba(15, 23, 42, 0.08), rgba(255, 255, 255, 0.1));
 }
 
-/* Capsule SegmentedControl track & balanced centered pills */
-[data-astryx-theme="scanner"] [data-scanner-role="list-pane"] .astryx-segmented-control {
+/* Capsule segmented TabList track, 1px hairline dividers, and label-vs-count pills */
+[data-astryx-theme="scanner"] .astryx-tab-list[data-scanner-role="severity-segmented"] {
   background-color: light-dark(rgba(15, 23, 42, 0.055), rgba(255, 255, 255, 0.06));
+  box-shadow: inset 0 0 0 1px light-dark(rgba(15, 23, 42, 0.06), rgba(255, 255, 255, 0.07));
   padding: 3px;
   border-radius: var(--radius-full);
 }
 
-[data-astryx-theme="scanner"] [data-scanner-role="list-pane"] .astryx-segmented-control-item {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-block-size: 26px;
-  block-size: auto;
-  padding-block: 3px;
-  border-radius: var(--radius-full);
+[data-astryx-theme="scanner"] [data-scanner-role="severity-segmented"] .astryx-tab-strip {
+  gap: 2px;
+  padding: 0;
+  margin: 0;
+  overflow: visible;
 }
 
-[data-astryx-theme="scanner"] [data-scanner-role="list-pane"] .astryx-segmented-control-item[data-selected="selected"] {
-  background-color: light-dark(#ffffff, #23262f);
+[data-astryx-theme="scanner"] [data-scanner-role="severity-segmented"] .astryx-tab {
+  position: relative;
+  min-block-size: 28px;
+  block-size: auto;
+  padding-block: 3px;
+  padding-inline: 8px;
+  gap: 6px;
+  border-radius: var(--radius-full);
+  color: var(--color-text-secondary);
+  transition:
+    background-color 90ms ease-out,
+    color 90ms ease-out,
+    box-shadow 90ms ease-out;
+}
+
+[data-astryx-theme="scanner"] [data-scanner-role="severity-segmented"] .astryx-tab-indicator {
+  display: none;
+}
+
+[data-astryx-theme="scanner"] [data-scanner-role="severity-segmented"] .astryx-tab > span:first-child {
+  border-radius: var(--radius-full);
+  min-block-size: 100%;
+}
+
+[data-astryx-theme="scanner"] [data-scanner-role="severity-segmented"] .astryx-tab:not(:first-child)::before {
+  content: "";
+  position: absolute;
+  inset-inline-start: -1.5px;
+  inset-block: 7px;
+  inline-size: 1px;
+  border-radius: 1px;
+  background-color: light-dark(rgba(15, 23, 42, 0.14), rgba(255, 255, 255, 0.15));
+  pointer-events: none;
+  transition: opacity 80ms ease-out;
+}
+
+[data-astryx-theme="scanner"] [data-scanner-role="severity-segmented"] .astryx-tab[data-selected="selected"]::before,
+[data-astryx-theme="scanner"] [data-scanner-role="severity-segmented"] .astryx-tab[data-selected="selected"] + .astryx-tab::before,
+[data-astryx-theme="scanner"] [data-scanner-role="severity-segmented"] .astryx-tab:hover::before,
+[data-astryx-theme="scanner"] [data-scanner-role="severity-segmented"] .astryx-tab:hover + .astryx-tab::before {
+  opacity: 0;
+}
+
+[data-astryx-theme="scanner"] [data-scanner-role="severity-segmented"] .astryx-tab[data-selected="selected"] {
+  background-color: light-dark(#ffffff, #242731);
+  color: var(--color-text-primary);
   box-shadow: light-dark(
-    0 1px 3px rgba(15, 23, 42, 0.09),
-    inset 0 1px 0 rgba(255, 255, 255, 0.08)
+    0 1px 3px rgba(15, 23, 42, 0.11),
+    0 0 0 1px rgba(255, 255, 255, 0.08)
   );
+}
+
+[data-astryx-theme="scanner"] [data-scanner-role="severity-segmented"] .astryx-tab[data-selected="selected"] > span:first-child {
+  opacity: 0;
+}
+
+[data-astryx-theme="scanner"] [data-scanner-role="seg-count"] {
+  min-inline-size: 20px;
+  padding: 1px 6px;
+  border-radius: var(--radius-full);
+  line-height: 1.25;
+  transition:
+    background-color 90ms ease-out,
+    color 90ms ease-out;
+}
+
+[data-astryx-theme="scanner"] [data-scanner-role="seg-count"] .astryx-text {
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.25;
+  color: inherit;
+  letter-spacing: -0.01em;
+}
+
+[data-astryx-theme="scanner"] [data-scanner-role="seg-count"][data-tone="neutral"] {
+  background-color: light-dark(rgba(15, 23, 42, 0.07), rgba(255, 255, 255, 0.09));
+  color: var(--color-text-secondary);
+}
+
+[data-astryx-theme="scanner"] [data-scanner-role="severity-segmented"] .astryx-tab[data-selected="selected"] [data-scanner-role="seg-count"][data-tone="neutral"] {
+  background-color: light-dark(rgba(15, 23, 42, 0.08), rgba(255, 255, 255, 0.13));
+  color: var(--color-text-primary);
+}
+
+[data-astryx-theme="scanner"] [data-scanner-role="seg-count"][data-tone="error"] {
+  background-color: light-dark(rgba(217, 45, 32, 0.10), rgba(255, 90, 82, 0.17));
+  color: var(--color-text-red);
+}
+
+[data-astryx-theme="scanner"] [data-scanner-role="seg-count"][data-tone="warning"] {
+  background-color: light-dark(rgba(207, 106, 0, 0.11), rgba(255, 159, 10, 0.17));
+  color: var(--color-text-warning);
+}
+
+[data-astryx-theme="scanner"] [data-scanner-role="seg-count"][data-tone="muted"] {
+  background-color: light-dark(rgba(15, 23, 42, 0.045), rgba(255, 255, 255, 0.06));
+  color: var(--color-text-secondary);
+  opacity: 0.72;
+}
+
+[data-astryx-theme="scanner"] [data-scanner-role="severity-sections"] > [data-section-hidden="false"] ~ [data-section-hidden="false"] {
+  margin-block-start: var(--spacing-5);
+}
+
+[data-astryx-theme="scanner"] [data-scanner-role="severity-sections"] > [data-section-hidden="true"] {
+  display: none;
+}
+
+@supports (content-visibility: hidden) {
+  [data-astryx-theme="scanner"] [data-scanner-role="severity-sections"] > [data-section-hidden="true"] {
+    display: block;
+    content-visibility: hidden;
+    block-size: 0;
+    overflow: hidden;
+    margin: 0;
+    padding: 0;
+  }
+}
+
+[data-astryx-theme="scanner"] [data-scanner-role="inset-group-card"] .astryx-item[data-list-deferred="true"] {
+  content-visibility: auto;
+  contain-intrinsic-size: auto none auto 58px;
+}
+
+@supports not (content-visibility: auto) {
+  [data-astryx-theme="scanner"] [data-scanner-role="inset-group-card"] .astryx-item[data-list-deferred="true"] {
+    contain: layout style paint;
+  }
 }
 
 /* Labeled pill button breathing room & accessible scrollbar contrast */
@@ -603,17 +723,6 @@
   }
 }
 
-@keyframes scanner-list-in {
-  from {
-    opacity: 0;
-    transform: translateY(4px);
-  }
-  to {
-    opacity: 1;
-    transform: none;
-  }
-}
-
 @media (prefers-reduced-motion: no-preference) {
   [data-astryx-theme="scanner"] {
     --scanner-spring-ease: linear(0, 0.24 12%, 0.72 28%, 1.035 48%, 1.015 66%, 0.996 82%, 1);
@@ -648,10 +757,6 @@
 
   [data-astryx-theme="scanner"] [data-inspector-role="evidence-enter"] {
     animation: scanner-masked-reveal 170ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
-  }
-
-  [data-astryx-theme="scanner"] [data-results-role="list-enter"] {
-    animation: scanner-list-in 150ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
   }
 
   [data-astryx-theme="scanner"] [data-motion-role="preset-slot"] {
@@ -860,13 +965,14 @@ html[data-theme="dark"] [data-astryx-theme="scanner"] [data-inspector-role="evid
 @media (forced-colors: active) {
   [data-astryx-theme="scanner"] [data-scanner-role="inset-group-card"],
   [data-astryx-theme="scanner"] [data-inspector-role="evidence-card"],
-  [data-astryx-theme="scanner"] [data-scanner-role="search-pill"] .astryx-input-group {
+  [data-astryx-theme="scanner"] [data-scanner-role="search-pill"] .astryx-input-group,
+  [data-astryx-theme="scanner"] [data-scanner-role="seg-count"] {
     border: 1px solid CanvasText;
   }
 
   [data-astryx-theme="scanner"] .astryx-item[data-selected="selected"],
   [data-astryx-theme="scanner"] .astryx-side-nav-item:where([aria-current="page"], [data-selected="selected"]),
-  [data-astryx-theme="scanner"] .astryx-segmented-control-item[data-selected="selected"] {
+  [data-astryx-theme="scanner"] [data-scanner-role="severity-segmented"] .astryx-tab[data-selected="selected"] {
     outline: 2px solid Highlight;
     outline-offset: -2px;
   }

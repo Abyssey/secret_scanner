@@ -65,6 +65,7 @@ pub(crate) fn match_generic_en(
     ctx: &LineMatchCtx<'_, '_>,
     ast_cache: &mut Option<Option<AstContextMap>>,
     hits: &mut Vec<LineHit>,
+    pw_hit_indices: &mut Vec<usize>,
 ) {
     let is_code = is_source_code_ext(ctx.ext);
     for cap in engine.generic_en_assign.captures_iter(ctx.line) {
@@ -121,13 +122,11 @@ pub(crate) fn match_generic_en(
         {
             continue;
         }
-        hits.push(build_en_hit(
-            ctx,
-            val,
-            val_start,
-            val_end,
-            key_flags.is_pw_key,
-        ));
+        let hit = build_en_hit(ctx, val, val_start, val_end, key_flags.is_pw_key);
+        if key_flags.is_pw_key && hit.rule_id == "secret.generic_en_password" {
+            pw_hit_indices.push(hits.len());
+        }
+        hits.push(hit);
     }
 }
 
@@ -196,6 +195,9 @@ fn en_candidate_passes(
             || has_ignored_filename_or_domain_suffix(val_lower)
     });
     !val_rejected
+        && !(ctx.flags.is_diagnostic_log
+            && !key_flags.is_pw_key
+            && is_natural_language_identifier(val))
         && !is_placeholder(val)
         && !is_indirect_reference(val, was_quoted, is_code)
         && !is_templated_secret(val)
@@ -265,7 +267,13 @@ fn build_en_hit(
     let is_ai_session = is_ai_cli_auth_file(ctx.path)
         && !val.starts_with("sk-ant-api")
         && !val.starts_with("sk-proj-")
-        && !val.starts_with("AKIA");
+        && !val.starts_with("AKIA")
+        && !val.starts_with("ghp_")
+        && !val.starts_with("gho_")
+        && !val.starts_with("github_pat_")
+        && !val.starts_with("glpat-")
+        && !val.starts_with("AIza")
+        && !val.starts_with("xox");
     if is_ai_session {
         return LineHit {
             severity: Severity::High,
@@ -304,6 +312,7 @@ pub(crate) fn match_generic_ko(
     engine: &RuleEngine,
     ctx: &LineMatchCtx<'_, '_>,
     hits: &mut Vec<LineHit>,
+    pw_hit_indices: &mut Vec<usize>,
 ) {
     let is_code = is_source_code_ext(ctx.ext);
     let is_explicit_ko_doc = !is_code
@@ -349,6 +358,7 @@ pub(crate) fn match_generic_ko(
             ko_fallback_candidate_passes(val, cap0_has_hangul, is_code)
         };
         if accepted {
+            pw_hit_indices.push(hits.len());
             hits.push(LineHit {
                 severity: Severity::High,
                 category: if ctx.flags.is_shell_history {

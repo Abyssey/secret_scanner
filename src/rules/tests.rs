@@ -1276,3 +1276,121 @@ password: myPass://Secret!99\n";
         "query/fragment secret URIs, opaque scheme-like secret, and password with :// must all be caught, got {uri_real_hits:#?}"
     );
 }
+
+#[test]
+fn detects_docker_x_api_key_mixed_case_mock_kr_pw_and_suppresses_league_log_noise() {
+    let engine = RuleEngine::new();
+
+    let docker_cfg = r#"{"auths":{"ghcr.io":{"auth":"dXNlcjpzdXBlclNlY3JldFBhc3N3b3JkOTk="}}}"#;
+    let docker_hits = engine.scan_text(
+        Path::new("/home/dev/.docker/config.json"),
+        None,
+        docker_cfg,
+        docker_cfg.len() as u64,
+        false,
+        &[],
+    );
+    assert!(
+        !docker_hits.is_empty(),
+        ".docker/config.json auth secret must be detected"
+    );
+
+    let http_req = "GET /v1/users HTTP/1.1\nX-API-Key: Sk9X-live-K8mP2vQ7rL4z99xB1n\n";
+    let http_hits = engine.scan_text(
+        Path::new("/home/dev/requests.http"),
+        None,
+        http_req,
+        http_req.len() as u64,
+        false,
+        &[],
+    );
+    assert!(
+        !http_hits.is_empty(),
+        "X-API-Key header must be detected, got {http_hits:#?}"
+    );
+
+    let stripe_with_mixed_mock =
+        format!("api_key = {}\n", ["sk", "live", "AbCdEfGhImOcK1234567890Qr"].join("_"));
+    let mixed_hits = engine.scan_text(
+        Path::new("/home/dev/app.env"),
+        None,
+        &stripe_with_mixed_mock,
+        stripe_with_mixed_mock.len() as u64,
+        false,
+        &[],
+    );
+    assert!(
+        !mixed_hits.is_empty(),
+        "mixed-case mOcK substring inside real Base64/Stripe token must not suppress it"
+    );
+
+    let bounded_mock =
+        format!("api_key = {}\n", ["sk", "live", "mock_token_1234567890abcdef"].join("_"));
+    let bounded_mock_hits = engine.scan_text(
+        Path::new("/home/dev/app.env"),
+        None,
+        &bounded_mock,
+        bounded_mock.len() as u64,
+        false,
+        &[],
+    );
+    assert!(
+        bounded_mock_hits.is_empty(),
+        "delimiter-bounded mock token must still be suppressed: {bounded_mock_hits:#?}"
+    );
+
+    let kr_pw = "password = P@ssw0rd!2026.kr\ncontact = support@example.co.kr\n";
+    let kr_hits = engine.scan_text(
+        Path::new("/home/dev/notes.txt"),
+        None,
+        kr_pw,
+        kr_pw.len() as u64,
+        false,
+        &[],
+    );
+    assert_eq!(
+        kr_hits.len(),
+        1,
+        "password ending in .kr with special symbols must be detected while domain email is ignored: {kr_hits:#?}"
+    );
+
+    let fake_aws_b64 = format!(
+        "000001.234| ALWAYS| telemetry b64 +{}ABcDeFgHiJkLmNo/{}XYZ123456789012/=\n",
+        "ASIA", "AKIA"
+    );
+    let league_noise = format!(
+        "{fake_aws_b64}\
+         000002.000| OKAY| Asset Pack ID: a1b2c3d4e5f6789012345678\n\
+         refresh_token=deadbeef01\n\
+         000003.000| OKAY| authToken=AuthenticationServiceReady state=connected\n"
+    );
+    let league_fp = engine.scan_text(
+        Path::new("/logs/2026-12-16_LeagueClient.log"),
+        None,
+        &league_noise,
+        league_noise.len() as u64,
+        false,
+        &[],
+    );
+    assert!(
+        league_fp.is_empty(),
+        "diagnostic LeagueClient.log telemetry/Asset Pack ID must produce 0 findings, got {league_fp:#?}"
+    );
+
+    let real_log_aws = format!(
+        "000004.000| WARN| aws_access_key_id = {}IOSFODNN7REAL99X\n",
+        "AKIA"
+    );
+    let log_aws_hits = engine.scan_text(
+        Path::new("/logs/2026-12-16_LeagueClient.log"),
+        None,
+        &real_log_aws,
+        real_log_aws.len() as u64,
+        false,
+        &[],
+    );
+    assert!(
+        log_aws_hits.iter().any(|h| h.rule_id == "secret.aws_access_key"),
+        "real standalone AWS key inside .log must still be detected: {log_aws_hits:#?}"
+    );
+}

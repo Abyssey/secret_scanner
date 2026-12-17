@@ -12,6 +12,7 @@ use zeroize::Zeroizing;
 pub(crate) const MAX_HEADER_BYTES: usize = 16 * 1024;
 pub(crate) const MAX_BODY_BYTES: usize = 64 * 1024;
 const HTTP_REQUEST_DEADLINE: Duration = Duration::from_secs(10);
+const HTTP_READ_IDLE_TIMEOUT: Duration = Duration::from_secs(5);
 const KEEP_ALIVE_IDLE_TIMEOUT: Duration = Duration::from_secs(2);
 const KEEP_ALIVE_IDLE_SLICE: Duration = Duration::from_millis(250);
 
@@ -68,7 +69,7 @@ pub(crate) fn read_http_request_next(
         return Ok(None);
     }
     let deadline = Instant::now() + HTTP_REQUEST_DEADLINE;
-    let header_end = match read_request_head_buf(stream, deadline, raw, chunk) {
+    let header_end = match read_request_head_buf(stream, deadline, shutdown, raw, chunk) {
         Ok(pos) => pos,
         Err(err) => {
             raw.fill(0);
@@ -112,7 +113,14 @@ pub(crate) fn read_http_request_next(
         }
         out
     } else {
-        let out = read_request_body(stream, deadline, &raw[body_start..], content_len, chunk);
+        let out = read_request_body(
+            stream,
+            deadline,
+            shutdown,
+            &raw[body_start..],
+            content_len,
+            chunk,
+        );
         raw.fill(0);
         raw.clear();
         out?
@@ -155,12 +163,20 @@ fn wait_followup_first_bytes(
 fn read_request_head_buf(
     stream: &mut TcpStream,
     deadline: Instant,
+    shutdown: &AtomicBool,
     raw: &mut Zeroizing<Vec<u8>>,
     chunk: &mut Zeroizing<[u8; 2048]>,
 ) -> Result<usize, HttpError> {
+    let mut idle_deadline = (Instant::now() + HTTP_READ_IDLE_TIMEOUT).min(deadline);
     loop {
         if let Some(pos) = find_header_end(raw) {
             return Ok(pos);
+        }
+        if shutdown.load(Ordering::Relaxed) {
+            return Err((
+                "503 Service Unavailable",
+                "서버가 종료 중입니다.".to_string(),
+            ));
         }
         if raw.len() > MAX_HEADER_BYTES {
             return Err((
@@ -168,21 +184,27 @@ fn read_request_head_buf(
                 "요청 헤더가 너무 큽니다.".to_string(),
             ));
         }
-        let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+        let Some(remaining) = idle_deadline.checked_duration_since(Instant::now()) else {
             return Err((
                 "408 Request Timeout",
                 "요청 제한 시간(10초)을 초과했습니다.".to_string(),
             ));
         };
-        let _ = stream.set_read_timeout(Some(remaining.min(Duration::from_secs(5))));
+        let _ = stream.set_read_timeout(Some(remaining.min(KEEP_ALIVE_IDLE_SLICE)));
         match stream.read(chunk.as_mut_slice()) {
             Ok(0) => return Err(("400 Bad Request", "빈 요청입니다.".to_string())),
-            Ok(n) => raw.extend_from_slice(&chunk[..n]),
+            Ok(n) => {
+                raw.extend_from_slice(&chunk[..n]);
+                idle_deadline = (Instant::now() + HTTP_READ_IDLE_TIMEOUT).min(deadline);
+            }
             Err(e) if matches!(e.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock) => {
-                return Err((
-                    "408 Request Timeout",
-                    "요청 제한 시간(10초)을 초과했습니다.".to_string(),
-                ));
+                if shutdown.load(Ordering::Relaxed) {
+                    return Err((
+                        "503 Service Unavailable",
+                        "서버가 종료 중입니다.".to_string(),
+                    ));
+                }
+                continue;
             }
             Err(e) => return Err(("400 Bad Request", format!("요청 읽기 실패: {e}"))),
         }
@@ -221,28 +243,42 @@ fn parse_request_head(head: &[u8]) -> Result<RequestHead, HttpError> {
 fn read_request_body(
     stream: &mut TcpStream,
     deadline: Instant,
+    shutdown: &AtomicBool,
     prefetched: &[u8],
     content_len: usize,
     chunk: &mut Zeroizing<[u8; 2048]>,
 ) -> Result<Zeroizing<Vec<u8>>, HttpError> {
     let mut body = Zeroizing::new(prefetched.to_vec());
+    let mut idle_deadline = (Instant::now() + HTTP_READ_IDLE_TIMEOUT).min(deadline);
     while body.len() < content_len {
-        let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+        if shutdown.load(Ordering::Relaxed) {
+            return Err((
+                "503 Service Unavailable",
+                "서버가 종료 중입니다.".to_string(),
+            ));
+        }
+        let Some(remaining) = idle_deadline.checked_duration_since(Instant::now()) else {
             return Err((
                 "408 Request Timeout",
                 "본문 수신 제한 시간(10초)을 초과했습니다.".to_string(),
             ));
         };
-        let _ = stream.set_read_timeout(Some(remaining.min(Duration::from_secs(5))));
+        let _ = stream.set_read_timeout(Some(remaining.min(KEEP_ALIVE_IDLE_SLICE)));
         let to_read = (content_len - body.len()).min(chunk.len());
         match stream.read(&mut chunk[..to_read]) {
             Ok(0) => break,
-            Ok(n) => body.extend_from_slice(&chunk[..n]),
+            Ok(n) => {
+                body.extend_from_slice(&chunk[..n]);
+                idle_deadline = (Instant::now() + HTTP_READ_IDLE_TIMEOUT).min(deadline);
+            }
             Err(e) if matches!(e.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock) => {
-                return Err((
-                    "408 Request Timeout",
-                    "본문 수신 제한 시간(10초)을 초과했습니다.".to_string(),
-                ));
+                if shutdown.load(Ordering::Relaxed) {
+                    return Err((
+                        "503 Service Unavailable",
+                        "서버가 종료 중입니다.".to_string(),
+                    ));
+                }
+                continue;
             }
             Err(e) => return Err(("400 Bad Request", format!("본문 읽기 실패: {e}"))),
         }

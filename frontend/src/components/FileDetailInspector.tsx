@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import {
   ArrowTopRightOnSquareIcon,
   CheckIcon,
@@ -44,7 +44,7 @@ interface FileDetailInspectorProps {
   onCopyPath: (path: string) => void;
 }
 
-export function FileDetailInspector({
+export const FileDetailInspector = memo(function FileDetailInspector({
   group,
   onOpenFile,
   onReveal,
@@ -56,19 +56,13 @@ export function FileDetailInspector({
   const headerRef = useRef<HTMLElement>(null);
   const bodyRef = useRef<HTMLElement>(null);
 
+  const hasGroup = group !== null;
+
   useEffect(() => {
-    setCopied(false);
-    if (copyTimerRef.current !== null) {
-      window.clearTimeout(copyTimerRef.current);
-      copyTimerRef.current = null;
-    }
     const scroller = findingsScrollRef.current;
     const headerEl = headerRef.current;
     const bodyEl = bodyRef.current;
-    scroller?.scrollTo({ top: 0 });
-    headerEl?.setAttribute("data-inspector-scrolled", "false");
-
-    if (!scroller || !headerEl) {
+    if (!hasGroup || !scroller || !headerEl) {
       return;
     }
 
@@ -80,8 +74,6 @@ export function FileDetailInspector({
       }
       return canScroll;
     };
-
-    syncScrollable();
 
     let resizeObserver: ResizeObserver | null = null;
     if (typeof ResizeObserver !== "undefined") {
@@ -116,6 +108,22 @@ export function FileDetailInspector({
       resizeObserver?.disconnect();
       scroller.removeEventListener("scroll", syncScrollState);
     };
+  }, [hasGroup]);
+
+  useEffect(() => {
+    setCopied(false);
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
+    const scroller = findingsScrollRef.current;
+    if (scroller && scroller.scrollTop > 0) {
+      scroller.scrollTo({ top: 0 });
+    }
+    const headerEl = headerRef.current;
+    if (headerEl && headerEl.getAttribute("data-inspector-scrolled") !== "false") {
+      headerEl.setAttribute("data-inspector-scrolled", "false");
+    }
   }, [group?.path]);
 
   useEffect(() => {
@@ -339,7 +347,6 @@ export function FileDetailInspector({
             data-inspector-role="body"
           >
             <VStack
-              key={group.path}
               gap={5}
               width="100%"
               data-inspector-role="evidence-enter"
@@ -469,4 +476,4 @@ export function FileDetailInspector({
       }
     />
   );
-}
+});

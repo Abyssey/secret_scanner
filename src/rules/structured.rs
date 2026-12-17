@@ -14,7 +14,7 @@ use crate::security::mask_secret;
 use crate::structured_config::{
     StructuredEntry, extract_structured_secret_entries, is_structured_config_ext,
 };
-use crate::text_util::path_bytes_contains_ci;
+use crate::text_util::{path_bytes_contains_ci, with_ascii_lower};
 
 use super::auth_headers::decode_basic_auth_pair;
 use super::filename::is_source_code_ext;
@@ -218,29 +218,32 @@ fn is_memo_app_path(path: &Path, ext: &str) -> bool {
 }
 
 pub(crate) fn is_structured_secret_key(leaf_key: &str, key_path: &str) -> bool {
-    let leaf_lower = leaf_key.to_ascii_lowercase();
-    let path_lower = key_path.to_ascii_lowercase();
-    if is_non_secret_en_key(&leaf_lower)
-        || leaf_lower.contains("public")
-        || path_lower.contains("publickey")
-        || path_lower.contains(".i18n.")
-        || path_lower.contains(".locale")
-        || path_lower.contains("translations.")
-        || path_lower.ends_with(".description")
-        || path_lower.ends_with(".title")
-        || path_lower.ends_with(".placeholder")
-    {
-        return false;
-    }
-    if leaf_lower == "auth" && path_lower.contains("auths.") {
-        return true;
-    }
-    STRUCTURED_SECRET_EXACT.contains(&leaf_lower.as_str())
-        || leaf_key.ends_with("Pass")
-        || leaf_key.ends_with("Pw")
-        || STRUCTURED_SECRET_SUFFIXES
-            .iter()
-            .any(|suf| leaf_lower.ends_with(suf))
+    with_ascii_lower(leaf_key.trim(), |leaf_lower| {
+        if is_non_secret_en_key(leaf_lower) || leaf_lower.contains("public") {
+            return false;
+        }
+        with_ascii_lower(key_path.trim(), |path_lower| {
+            if path_lower.contains("publickey")
+                || path_lower.contains(".i18n.")
+                || path_lower.contains(".locale")
+                || path_lower.contains("translations.")
+                || path_lower.ends_with(".description")
+                || path_lower.ends_with(".title")
+                || path_lower.ends_with(".placeholder")
+            {
+                return false;
+            }
+            if leaf_lower == "auth" && path_lower.contains("auths.") {
+                return true;
+            }
+            STRUCTURED_SECRET_EXACT.contains(&leaf_lower)
+                || leaf_key.ends_with("Pass")
+                || leaf_key.ends_with("Pw")
+                || STRUCTURED_SECRET_SUFFIXES
+                    .iter()
+                    .any(|suf| leaf_lower.ends_with(suf))
+        })
+    })
 }
 
 pub(crate) fn is_structured_password_leaf(leaf_lower: &str) -> bool {
@@ -542,7 +545,13 @@ fn push_structured_finding<'t>(
     let is_ai_session = ctx.is_ai_cli
         && !val.starts_with("sk-ant-api")
         && !val.starts_with("sk-proj-")
-        && !val.starts_with("AKIA");
+        && !val.starts_with("AKIA")
+        && !val.starts_with("ghp_")
+        && !val.starts_with("gho_")
+        && !val.starts_with("github_pat_")
+        && !val.starts_with("glpat-")
+        && !val.starts_with("AIza")
+        && !val.starts_with("xox");
     if is_ai_session {
         findings.push(RawFinding {
             severity: Severity::High,

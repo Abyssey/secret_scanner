@@ -141,9 +141,13 @@ fn collect_pdf_cmaps(
                 decompressed.as_mut_slice().zeroize();
                 decompressed.clear();
                 let mut dec = ZlibDecoder::new(stream_data).take(MAX_PDF_STREAM_BYTES);
-                let ok = dec.read_to_end(decompressed).is_ok() || !decompressed.is_empty();
-                let out = (ok && has_cmap_marker(decompressed))
-                    .then(|| parse_tounicode_cmap(decompressed));
+                let _ = dec.by_ref().take(4096).read_to_end(decompressed);
+                let out = if !decompressed.is_empty() && has_cmap_marker(decompressed) {
+                    let _ = dec.read_to_end(decompressed);
+                    Some(parse_tounicode_cmap(decompressed))
+                } else {
+                    None
+                };
                 decompressed.as_mut_slice().zeroize();
                 decompressed.clear();
                 out

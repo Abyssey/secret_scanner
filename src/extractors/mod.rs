@@ -20,7 +20,6 @@ use std::path::{Path, PathBuf};
 use zeroize::{Zeroize, Zeroizing};
 use zip::ZipArchive;
 
-use crate::ast_filter::AstContextMap;
 use crate::fast_walk::FastFileMeta;
 use crate::model::{FindingCategory, RawFinding};
 use crate::rules::{
@@ -30,7 +29,7 @@ use crate::rules::{
 use crate::targets::is_test_source_file;
 use crate::text_util::with_file_ext_lower;
 
-pub(crate) use self::file_types::companion_sqlite_path;
+pub(crate) use self::file_types::{companion_sqlite_path, is_always_structured_target};
 pub use self::file_types::{
     file_ext_lower, is_ide_backup_file, is_lockfile_or_generated_artifact,
     is_notepad_tabstate_file, is_skip_binary_ext, is_target_note_sqlite, should_skip_content_open,
@@ -203,7 +202,7 @@ pub(crate) fn scan_discovered_file(
             || meta.is_cloud_placeholder
             || should_skip_content_open(logical_path, ext, opts.include_encrypted)
         {
-            return ScanFileOutcome::Hits(finalize_findings(recycle_orig.as_deref(), results));
+            return ScanFileOutcome::Hits(finalize_findings(recycle_orig.as_deref(), ext, results));
         }
 
         let target = OpenedScanTarget {
@@ -216,7 +215,7 @@ pub(crate) fn scan_discovered_file(
             is_note_sqlite,
         };
         let hits = scan_opened_file(&target, rules, opts, results);
-        ScanFileOutcome::Hits(finalize_findings(recycle_orig.as_deref(), hits))
+        ScanFileOutcome::Hits(finalize_findings(recycle_orig.as_deref(), ext, hits))
     })
 }
 
@@ -326,13 +325,15 @@ fn scan_zip_or_ooxml_file(
             if opts.include_encrypted {
                 push_encrypted_finding(results, enc_hit);
             }
-            return;
+            if target.ext != "zip" {
+                return;
+            }
         }
         if target.ext == "zip" {
             let mut hits = zip_scan::scan_zip_archive_with_pii(
                 &mut archive,
                 rules,
-                opts.include_encrypted,
+                opts.include_encrypted && results.iter().all(|f| f.rule_id != "enc.zip"),
                 opts.include_pii,
                 opts.custom_keywords,
                 opts.include_wide_memo,
@@ -707,6 +708,58 @@ fn scan_text_section_into(
     results.len() < 64
 }
 
+fn prepare_plain_utf8_hint<'b>(
+    target: &OpenedScanTarget<'_>,
+    bytes: &'b [u8],
+    rules: &RuleEngine,
+    opts: &FileScanOptions<'_>,
+    allow_tabular_pii: bool,
+) -> Option<(Option<&'b str>, Option<TextPrefilterHint>)> {
+    let is_utf16_bom = bytes.starts_with(&[0xFF, 0xFE]) || bytes.starts_with(&[0xFE, 0xFF]);
+    if is_utf16_bom {
+        return Some((None, None));
+    }
+    if memchr::memchr(0, bytes).is_some() {
+        return None;
+    }
+    let first_mat = (!rules.has_keywordless_pack_rules())
+        .then(|| rules.find_first_prefilter_match(bytes));
+    let fast_reject_eligible = !opts.include_wide_memo
+        && opts.custom_keywords.is_empty()
+        && !rules.has_keywordless_pack_rules()
+        && !is_always_structured_target(target.logical_path, target.ext);
+    let mut precomputed_pii: Option<PiiPrecheckResult> = None;
+    let utf8_res = std::str::from_utf8(bytes);
+    if fast_reject_eligible && matches!(first_mat, Some(None)) {
+        let pii_hit = if opts.include_pii {
+            let r = scan_pii_prefilter_bytes_for_surface(bytes, allow_tabular_pii);
+            let hit = r.any_for_surface(allow_tabular_pii);
+            precomputed_pii = Some(r);
+            hit
+        } else {
+            false
+        };
+        if !pii_hit && utf8_res.is_ok() {
+            return None;
+        }
+    } else if opts.include_pii && opts.custom_keywords.is_empty() && utf8_res.is_ok() {
+        precomputed_pii = Some(scan_pii_prefilter_bytes_for_surface(
+            bytes,
+            allow_tabular_pii,
+        ));
+    }
+    if let Ok(full_str) = utf8_res {
+        let stripped = full_str.strip_prefix('\u{FEFF}');
+        let no_bom = stripped.is_none();
+        let hint = no_bom.then_some(TextPrefilterHint {
+            first_secret_match: first_mat,
+            pii: precomputed_pii,
+        });
+        return Some((Some(stripped.unwrap_or(full_str)), hint));
+    }
+    Some((None, None))
+}
+
 fn scan_plain_text_bytes(
     target: &OpenedScanTarget<'_>,
     bytes: &[u8],
@@ -720,49 +773,11 @@ fn scan_plain_text_bytes(
             | "js" | "ts" | "tsx" | "jsx" | "go" | "java" | "c" | "cpp" | "h" | "hpp" | "cs"
             | "php" | "rb" | "sh" | "ps1" | "bat" | "sql" | "vue" | "svelte"
     );
-    let is_utf16_bom = bytes.starts_with(&[0xFF, 0xFE]) || bytes.starts_with(&[0xFE, 0xFF]);
-    let mut borrowed_utf8: Option<&str> = None;
-    let mut hint: Option<TextPrefilterHint> = None;
-
-    if !is_utf16_bom {
-        if memchr::memchr(0, bytes).is_some() {
-            return;
-        }
-        let first_mat = if rules.has_keywordless_pack_rules() {
-            None
-        } else {
-            Some(rules.find_first_prefilter_match(bytes))
-        };
-        let fast_reject_eligible = !opts.include_wide_memo
-            && opts.custom_keywords.is_empty()
-            && !rules.has_keywordless_pack_rules();
-        let mut precomputed_pii: Option<PiiPrecheckResult> = None;
-        let utf8_res = std::str::from_utf8(bytes);
-        if fast_reject_eligible && matches!(first_mat, Some(None)) {
-            let pii_res = if opts.include_pii {
-                let r = scan_pii_prefilter_bytes_for_surface(bytes, allow_tabular_pii);
-                let hit = r.any_for_surface(allow_tabular_pii);
-                precomputed_pii = Some(r);
-                hit
-            } else {
-                false
-            };
-            if !pii_res && utf8_res.is_ok() {
-                return;
-            }
-        }
-        if let Ok(full_str) = utf8_res {
-            let stripped = full_str.strip_prefix('\u{FEFF}');
-            let no_bom = stripped.is_none();
-            borrowed_utf8 = Some(stripped.unwrap_or(full_str));
-            if no_bom {
-                hint = Some(TextPrefilterHint {
-                    first_secret_match: first_mat,
-                    pii: precomputed_pii,
-                });
-            }
-        }
-    }
+    let Some((borrowed_utf8, hint)) =
+        prepare_plain_utf8_hint(target, bytes, rules, opts, allow_tabular_pii)
+    else {
+        return;
+    };
 
     let owned_decoded;
     let decoded_str: &str = match borrowed_utf8 {
@@ -776,7 +791,7 @@ fn scan_plain_text_bytes(
         }
     };
     let redacted_rs = if target.ext == "rs" && !opts.include_test_files {
-        blank_rust_test_ranges(decoded_str)
+        text::blank_rust_test_ranges(decoded_str)
     } else {
         None
     };
@@ -814,8 +829,12 @@ fn scan_plain_text_bytes(
     }
 }
 
-fn finalize_findings(recycle_orig: Option<&str>, results: Vec<RawFinding>) -> Vec<RawFinding> {
-    let mut deduped = deduplicate_findings(results);
+fn finalize_findings(
+    recycle_orig: Option<&str>,
+    ext: &str,
+    results: Vec<RawFinding>,
+) -> Vec<RawFinding> {
+    let mut deduped = deduplicate_findings(ext, results);
     if deduped
         .iter()
         .any(|f| f.category == FindingCategory::PersonalInfo && f.rule_id != "pii.personal_doc_filename")
@@ -832,32 +851,6 @@ fn finalize_findings(recycle_orig: Option<&str>, results: Vec<RawFinding>) -> Ve
     deduped
 }
 
-fn blank_rust_test_ranges(text: &str) -> Option<Zeroizing<String>> {
-    let map = AstContextMap::parse_if_supported("rs", text)?;
-    let ranges = map.test_byte_ranges();
-    if ranges.is_empty() {
-        return None;
-    }
-    let mut buf = Zeroizing::new(text.as_bytes().to_vec());
-    for &(s, e) in ranges {
-        let mut start = (s as usize).min(buf.len());
-        let mut end = (e as usize).min(buf.len());
-        while start > 0 && !text.is_char_boundary(start) {
-            start -= 1;
-        }
-        while end < buf.len() && !text.is_char_boundary(end) {
-            end += 1;
-        }
-        for b in &mut buf[start..end] {
-            if *b != b'\n' && *b != b'\r' {
-                *b = b' ';
-            }
-        }
-    }
-    let raw = std::mem::take(&mut *buf);
-    String::from_utf8(raw).ok().map(Zeroizing::new)
-}
-
 fn fnv1a_hash_parts(parts: &[&str]) -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     for part in parts {
@@ -871,11 +864,16 @@ fn fnv1a_hash_parts(parts: &[&str]) -> u64 {
     h
 }
 
-fn deduplicate_findings(items: Vec<RawFinding>) -> Vec<RawFinding> {
+fn deduplicate_findings(ext: &str, items: Vec<RawFinding>) -> Vec<RawFinding> {
+    let line_agnostic = matches!(ext, "jsonl" | "ndjson");
     let mut seen: HashSet<u64> = HashSet::with_capacity(items.len());
     let mut deduped = Vec::with_capacity(items.len());
     for item in items {
-        let key = fnv1a_hash_parts(&[&item.rule_id, &item.location, &item.masked_match]);
+        let key = if line_agnostic {
+            fnv1a_hash_parts(&[&item.rule_id, &item.masked_match])
+        } else {
+            fnv1a_hash_parts(&[&item.rule_id, &item.location, &item.masked_match])
+        };
         if seen.insert(key) {
             deduped.push(item);
         }

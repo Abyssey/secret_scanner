@@ -657,9 +657,33 @@ const IGNORED_FILE_OR_DOMAIN_SUFFIXES: &[&str] = &[
 ];
 
 pub(crate) fn has_ignored_filename_or_domain_suffix(lower: &str) -> bool {
+    if lower.bytes().any(|b| {
+        !(b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b'/' | b'\\' | b'@'))
+    }) {
+        return false;
+    }
     IGNORED_FILE_OR_DOMAIN_SUFFIXES
         .iter()
         .any(|ext| lower.ends_with(ext))
+}
+
+pub(crate) fn current_utc_year() -> u16 {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let mut days = secs / 86_400;
+    let mut year: u16 = 1970;
+    loop {
+        let leap = year.is_multiple_of(4)
+            && (!year.is_multiple_of(100) || year.is_multiple_of(400));
+        let year_days = if leap { 366 } else { 365 };
+        if days < year_days {
+            break;
+        }
+        days -= year_days;
+        year = year.saturating_add(1);
+    }
+    year.max(2026)
 }
 
 pub(crate) fn is_eligible_for_reuse_fingerprint(raw: &str) -> bool {

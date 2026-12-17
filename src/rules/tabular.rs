@@ -4,6 +4,7 @@ use crate::model::{FindingCategory, RawFinding, Severity};
 
 use super::RuleEngine;
 use super::filename::is_excluded_doc_filename;
+use super::paired_id::is_uuid_or_hex_digest;
 use super::validators::{
     format_location, is_dummy_id_pw_pair, is_valid_paired_pw_val, sanitize_paired_id,
     trim_trailing_punct,
@@ -336,10 +337,14 @@ fn is_valid_tabular_account_cell(cell: &str) -> bool {
     let len = trimmed.chars().count();
     (1..=40).contains(&len)
         && !trimmed.starts_with("---")
+        && !is_uuid_or_hex_digest(trimmed)
         && trimmed.chars().any(char::is_alphanumeric)
 }
 
 fn parse_csv_cells(row: &str) -> Vec<Cow<'_, str>> {
+    if !row.contains('"') {
+        return row.split(',').map(|c| Cow::Borrowed(c.trim())).collect();
+    }
     let mut out = Vec::new();
     let mut cur = String::new();
     let mut in_quotes = false;

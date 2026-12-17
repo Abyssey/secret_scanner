@@ -79,27 +79,32 @@ impl ScannerEngine {
 
         if batch.any_rescanned {
             release_worker_tls();
-            trim_process_heap();
         }
         if !batch.any_effective_change {
             return current_cached;
         }
 
-        let mut guard = self.state.write().expect("state lock");
-        if self.run_seq.load(Ordering::SeqCst) != seq_before
-            || !Arc::ptr_eq(&guard, &current_cached)
-        {
-            return Arc::clone(&guard);
-        }
+        let updated_next = {
+            let mut guard = self.state.write().expect("state lock");
+            if self.run_seq.load(Ordering::SeqCst) != seq_before
+                || !Arc::ptr_eq(&guard, &current_cached)
+            {
+                return Arc::clone(&guard);
+            }
 
-        let mut updated = (**current).clone();
-        apply_recheck_outcomes(&mut updated.findings, &mut batch.outcomes);
-        recompute_active_reuse_counts(&mut updated.findings);
-        update_cached_file_stamps(&self.file_stamps, batch.outcomes);
+            let mut updated = (**current).clone();
+            apply_recheck_outcomes(&mut updated.findings, &mut batch.outcomes);
+            recompute_active_reuse_counts(&mut updated.findings);
+            update_cached_file_stamps(&self.file_stamps, batch.outcomes);
 
-        let next_cached = CachedSnapshot::new(updated);
-        *guard = Arc::clone(&next_cached);
-        next_cached
+            let next_cached = CachedSnapshot::new(updated);
+            let prev = std::mem::replace(&mut *guard, Arc::clone(&next_cached));
+            (next_cached, prev)
+        };
+        drop(current_cached);
+        drop(updated_next.1);
+        trim_process_heap();
+        updated_next.0
     }
 }
 
@@ -128,6 +133,42 @@ fn probe_single_recheck_path(
 ) -> Option<(String, PathRecheck, bool, bool)> {
     let p = Path::new(path_str);
     let Ok(meta) = std::fs::metadata(p) else {
+        if is_target_note_sqlite(p)
+            && let Some(comp) = companion_sqlite_path(p)
+            && let Ok(comp_meta) = std::fs::metadata(&comp)
+        {
+            let comp_stamp = single_stamp_from_meta(&comp_meta);
+            let new_stamp = FileStamp {
+                primary: SingleStamp {
+                    size_bytes: 0,
+                    modified_nanos: None,
+                },
+                companion: Some(comp_stamp),
+            };
+            if cached_stamps.get(p) == Some(&new_stamp) {
+                return None;
+            }
+            let o = opts?;
+            let rules_ref = recheck_rules.get_or_insert_with(|| rules.fresh_scan_instance());
+            let mut present_counts: HashMap<(String, String), usize> = HashMap::new();
+            collect_path_hit_counts(&comp, fast_meta_from_fs(&comp_meta), rules_ref, o, &mut present_counts);
+            let eff = was_all_removed != present_counts.is_empty() || !present_counts.is_empty();
+            return Some((
+                path_str.to_string(),
+                PathRecheck::Rescanned {
+                    present_counts,
+                    new_stamp,
+                    size_bytes: 0,
+                    modified_epoch: comp_meta
+                        .modified()
+                        .ok()
+                        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                        .map(|d| d.as_secs()),
+                },
+                true,
+                eff || !was_all_removed,
+            ));
+        }
         return Some((path_str.to_string(), PathRecheck::Deleted, false, !was_all_removed));
     };
 
@@ -243,14 +284,35 @@ fn evaluate_recheck_paths(
     }
 }
 
-fn rescan_modified_file(
+fn single_stamp_from_meta(meta: &std::fs::Metadata) -> SingleStamp {
+    let modified_nanos = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos());
+    SingleStamp {
+        size_bytes: meta.len(),
+        modified_nanos,
+    }
+}
+
+fn fast_meta_from_fs(meta: &std::fs::Metadata) -> FastFileMeta {
+    let modified_dur = meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok());
+    FastFileMeta {
+        size_bytes: meta.len(),
+        modified_epoch: modified_dur.map(|d| d.as_secs()),
+        modified_nanos: modified_dur.map(|d| d.as_nanos()),
+        is_cloud_placeholder: false,
+    }
+}
+
+fn collect_path_hit_counts(
     path: &Path,
-    new_stamp: FileStamp,
     meta: FastFileMeta,
     rules_ref: &RuleEngine,
     opts: &LastScanOptions,
-) -> PathRecheck {
-    let mut present_counts: HashMap<(String, String), usize> = HashMap::new();
+    present_counts: &mut HashMap<(String, String), usize>,
+) {
     let scan_opts = FileScanOptions {
         include_encrypted: opts.include_encrypted,
         include_pii: opts.include_pii,
@@ -265,6 +327,30 @@ fn rescan_modified_file(
                 .entry((hit.rule_id.clone(), hit.masked_match.clone()))
                 .or_insert(0) += 1;
         }
+    }
+}
+
+fn rescan_modified_file(
+    path: &Path,
+    new_stamp: FileStamp,
+    meta: FastFileMeta,
+    rules_ref: &RuleEngine,
+    opts: &LastScanOptions,
+) -> PathRecheck {
+    let mut present_counts: HashMap<(String, String), usize> = HashMap::new();
+    collect_path_hit_counts(path, meta, rules_ref, opts, &mut present_counts);
+    if is_target_note_sqlite(path)
+        && let Some(comp) = companion_sqlite_path(path)
+        && let Ok(comp_meta) = std::fs::metadata(&comp)
+        && comp_meta.len() > 0
+    {
+        collect_path_hit_counts(
+            &comp,
+            fast_meta_from_fs(&comp_meta),
+            rules_ref,
+            opts,
+            &mut present_counts,
+        );
     }
     PathRecheck::Rescanned {
         present_counts,

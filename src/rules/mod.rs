@@ -80,6 +80,7 @@ pub(crate) const B_AUTH_HEADER: u64 = 1 << 53;
 pub(crate) const B_EN: u64 = 1 << 54;
 pub(crate) const B_KO: u64 = 1 << 55;
 pub(crate) const B_PACK: u64 = 1 << 56;
+pub(crate) const B_STRUCTURED_HINT: u64 = 1 << 57;
 
 pub(crate) const B_STRUCT_ANY: u64 = B_DISCORD
     | B_NPM_AUTH
@@ -219,7 +220,7 @@ impl RuleEngine {
     /// pools and a zeroed ephemeral salt.
     pub fn fresh_scan_instance(&self) -> Self {
         Self {
-            pack: Arc::clone(&self.pack),
+            pack: self.pack.fresh_scan_instance(),
             ephemeral_salt: RwLock::new(Zeroizing::new([0u8; 32])),
             prefilter: self.prefilter.clone(),
             prefilter_masks: Arc::clone(&self.prefilter_masks),
@@ -426,6 +427,10 @@ impl RuleEngine {
             opts,
             prep: &prep,
         };
+        let is_always_structured = prep.ext == "tfstate"
+            || prep.file_name_lower == "config.json"
+            || prep.file_name_lower == "auth.json"
+            || prep.file_name_lower.contains("mcp");
         let text_has_prefilter = if !self.pack.has_keywordless_rules() {
             let first_mat = hint
                 .as_ref()
@@ -434,6 +439,7 @@ impl RuleEngine {
             if first_mat.is_none()
                 && !prep.is_compact_memo_surface
                 && !prep.is_ai_cli
+                && !is_always_structured
                 && !has_pii_cand
             {
                 return findings;
@@ -465,10 +471,6 @@ impl RuleEngine {
             false
         };
 
-        let is_always_structured = prep.ext == "tfstate"
-            || prep.file_name_lower == "config.json"
-            || prep.file_name_lower == "auth.json"
-            || prep.file_name_lower.contains("mcp");
         let structured_active = prep.is_structured
             && (self.pack.has_keywordless_rules()
                 || text_has_prefilter
@@ -487,7 +489,12 @@ impl RuleEngine {
         }
 
         if !state.stage2_pw_targets.is_empty() {
-            self.attach_nearby_paired_ids(text, &mut state, &mut findings);
+            self.attach_nearby_paired_ids(
+                text,
+                prep.line_flags.is_diagnostic_log,
+                &mut state,
+                &mut findings,
+            );
         }
         self.run_stage3_memo_passes(
             text,
@@ -625,7 +632,7 @@ impl RuleEngine {
         }
         let idx = line_no - 1;
         if trimmed.len() > 8192 {
-            for (ws, we) in self.extract_long_line_windows(line) {
+            for (ws, we) in self.extract_long_line_windows(line, force_pack) {
                 if findings.len() >= 64 {
                     break;
                 }
@@ -635,7 +642,7 @@ impl RuleEngine {
                     mask |= B_PACK;
                     pack_mask = u64::MAX;
                 }
-                if mask == 0 {
+                if (mask & !B_STRUCTURED_HINT) == 0 {
                     continue;
                 }
                 let before = findings.len();
@@ -676,7 +683,7 @@ impl RuleEngine {
             mask |= B_PACK;
             pack_mask = u64::MAX;
         }
-        if mask == 0 {
+        if (mask & !B_STRUCTURED_HINT) == 0 {
             return;
         }
         let before = findings.len();
@@ -714,6 +721,7 @@ impl RuleEngine {
     fn attach_nearby_paired_ids<'t>(
         &self,
         text: &'t str,
+        is_diagnostic_log: bool,
         state: &mut TextScanState<'t>,
         findings: &mut [RawFinding],
     ) {
@@ -727,9 +735,14 @@ impl RuleEngine {
             {
                 continue;
             }
-            if let Some(id_val) =
-                find_nearby_paired_id(self, lines, line_idx, (pw_start, pw_end), pw_val)
-                && let Some(clean_id) = sanitize_paired_id(id_val)
+            if let Some(id_val) = find_nearby_paired_id(
+                self,
+                lines,
+                line_idx,
+                (pw_start, pw_end),
+                pw_val,
+                is_diagnostic_log,
+            ) && let Some(clean_id) = sanitize_paired_id(id_val)
             {
                 findings[f_idx].paired_id = Some(clean_id);
                 findings[f_idx].severity = Severity::Critical;
@@ -819,21 +832,41 @@ impl RuleEngine {
         (mask, pack_mask)
     }
 
-    fn extract_long_line_windows(&self, line: &str) -> Vec<(usize, usize)> {
+    fn extract_long_line_windows(&self, line: &str, force_pack: bool) -> Vec<(usize, usize)> {
         let mut windows: Vec<(usize, usize)> = Vec::new();
+        if force_pack {
+            let mut pos = 0usize;
+            while pos < line.len() && windows.len() < 256 {
+                let end = snap_ceil_char(line, (pos + 4096).min(line.len()));
+                windows.push((pos, end));
+                if end >= line.len() {
+                    break;
+                }
+                pos = snap_floor_char(line, end.saturating_sub(256));
+            }
+            return windows;
+        }
         for mat in self.prefilter.find_iter(line) {
             let ws = snap_floor_char(line, mat.start().saturating_sub(128));
             let we = snap_ceil_char(line, mat.end().saturating_add(384).min(line.len()));
             if let Some(&mut (prev_s, ref mut prev_e)) = windows.last_mut()
                 && ws <= *prev_e
-                && we.saturating_sub(prev_s) <= 4096
             {
-                *prev_e = (*prev_e).max(we);
+                if we.saturating_sub(prev_s) <= 8192 {
+                    *prev_e = (*prev_e).max(we);
+                    continue;
+                }
+                let safe_ws = snap_floor_char(line, mat.start().saturating_sub(64))
+                    .max(snap_floor_char(line, prev_e.saturating_sub(128)))
+                    .min(we);
+                if safe_ws < we {
+                    windows.push((safe_ws, we));
+                }
             } else {
                 windows.push((ws, we));
-                if windows.len() >= 64 {
-                    break;
-                }
+            }
+            if windows.len() >= 256 {
+                break;
             }
         }
         windows

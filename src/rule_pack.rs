@@ -3,6 +3,7 @@
 //! an external audited rule pack via `--rules <path>` without touching built-in safety rules.
 
 use std::path::Path;
+use std::sync::Arc;
 
 use regex::{Regex, RegexBuilder};
 use serde::Deserialize;
@@ -116,6 +117,10 @@ impl RulePack {
             }
         }
         self
+    }
+
+    pub fn fresh_scan_instance(&self) -> Arc<Self> {
+        Arc::new(self.clone())
     }
 
     pub fn has_keywordless_rules(&self) -> bool {

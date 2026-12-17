@@ -514,20 +514,23 @@ pub fn should_skip_dir(path: &Path) -> bool {
         return false;
     }
 
-    let raw_norm = path.to_string_lossy().replace('\\', "/");
-    let path_str = raw_norm.strip_prefix("//?/").unwrap_or(&raw_norm);
-    let path_lower = path_str.to_ascii_lowercase();
-
-    should_skip_appdata_local(&path_lower)
-        || should_skip_appdata_roaming(&path_lower)
-        || should_skip_uwp_packages(&path_lower, is_uwp_cache_name, is_uwp_local_cache)
-        || should_skip_ai_cli_subdir(&path_lower)
-        || should_skip_macos_library(&path_lower)
-        || should_skip_known_subpath(&path_lower)
-        || matches!(
-            path_str,
-            "/proc" | "/sys" | "/dev" | "/run" | "/usr" | "/snap" | "/tmp" | "/var/tmp"
-        )
+    crate::text_util::with_path_norm_lower(path, |norm_lower| {
+        let path_lower = norm_lower.strip_prefix("//?/").unwrap_or(norm_lower);
+        should_skip_appdata_local(path_lower)
+            || should_skip_appdata_roaming(path_lower)
+            || should_skip_uwp_packages(path_lower, is_uwp_cache_name, is_uwp_local_cache)
+            || should_skip_ai_cli_subdir(path_lower)
+            || should_skip_macos_library(path_lower)
+            || should_skip_known_subpath(path_lower)
+            || (matches!(
+                path_lower,
+                "/proc" | "/sys" | "/dev" | "/run" | "/usr" | "/snap" | "/tmp" | "/var/tmp"
+            ) && !path
+                .as_os_str()
+                .as_encoded_bytes()
+                .iter()
+                .any(u8::is_ascii_uppercase))
+    })
 }
 
 pub(super) fn is_root_anchored_home_container(gp: &Path) -> bool {
@@ -602,32 +605,30 @@ pub fn is_manual_memo_priority_dir(path: &Path) -> bool {
     if !ac.is_match(path.as_os_str().as_encoded_bytes()) {
         return false;
     }
-    let lower = path
-        .to_string_lossy()
-        .replace('\\', "/")
-        .to_ascii_lowercase();
-    const MARKERS: &[&str] = &[
-        "/desktop/",
-        "/documents/",
-        "/downloads/",
-        "/onedrive/",
-        "/onedrive - ",
-        "/tabstate/",
-        "/notepad++/backup/",
-        "/microsoft.microsoftstickynotes_",
-        "/microsoft.office.onenote_",
-        "/microsoft/onenote/",
-        "/microsoft/stickynotes/",
-        "/microsoft/sticky notes/",
-        "/microsoft/notes/",
-        "/notes.sdk",
-        "/backups/",
-        "/scratches/",
-        "/바탕 화면/",
-        "/문서/",
-        "/다운로드/",
-    ];
-    MARKERS.iter().any(|m| lower.contains(m))
+    crate::text_util::with_path_norm_lower(path, |lower| {
+        const MARKERS: &[&str] = &[
+            "/desktop/",
+            "/documents/",
+            "/downloads/",
+            "/onedrive/",
+            "/onedrive - ",
+            "/tabstate/",
+            "/notepad++/backup/",
+            "/microsoft.microsoftstickynotes_",
+            "/microsoft.office.onenote_",
+            "/microsoft/onenote/",
+            "/microsoft/stickynotes/",
+            "/microsoft/sticky notes/",
+            "/microsoft/notes/",
+            "/notes.sdk",
+            "/backups/",
+            "/scratches/",
+            "/바탕 화면/",
+            "/문서/",
+            "/다운로드/",
+        ];
+        MARKERS.iter().any(|m| lower.contains(m))
+    })
 }
 
 /// Returns true only for automated unit/integration test *source code* files (never documents,
@@ -695,20 +696,18 @@ pub fn is_test_source_file(path: &Path) -> bool {
         return false;
     }
 
-    let norm_path = path
-        .to_string_lossy()
-        .replace('\\', "/")
-        .to_ascii_lowercase();
-    [
-        "/tests/",
-        "/test/",
-        "/__tests__/",
-        "/spec/",
-        "/specs/",
-        "/fixtures/",
-        "/testdata/",
-        "/e2e/",
-    ]
-    .iter()
-    .any(|seg| norm_path.contains(seg))
+    crate::text_util::with_path_norm_lower(path, |norm_path| {
+        [
+            "/tests/",
+            "/test/",
+            "/__tests__/",
+            "/spec/",
+            "/specs/",
+            "/fixtures/",
+            "/testdata/",
+            "/e2e/",
+        ]
+        .iter()
+        .any(|seg| norm_path.contains(seg))
+    })
 }

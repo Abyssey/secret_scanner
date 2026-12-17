@@ -329,3 +329,67 @@ fn statutory_forms_audit_reports_and_single_poc_tables_do_not_false_positive() {
     let eval_hits = scan_doc("/tmp/pc/eval_with_birth.csv", grade_with_birth, true);
     assert_eq!(eval_hits.len(), 1, "expected 1 HR hit when eval grade paired with birth date: {eval_hits:#?}");
 }
+
+#[test]
+fn detects_slash_card_driver_and_spaced_headers_while_ignoring_blank_statutory_forms() {
+    let slash_memo = "법인카드/9410-3827-4619-2837/비자\n주민번호/900514-1482913/확인\n";
+    let slash_hits = scan_doc("/tmp/pc/slash_memo.txt", slash_memo, true);
+    assert!(
+        slash_hits.iter().any(|h| h.rule_id == "pii.payment_card"),
+        "slash-delimited card must be detected: {slash_hits:#?}"
+    );
+    assert!(
+        slash_hits.iter().any(|h| h.rule_id == "pii.resident_reg_no"),
+        "slash-delimited RRN must be detected: {slash_hits:#?}"
+    );
+
+    let url_card = "https://cdn.example.com/assets/9410-3827-4619-2837/thumb.png\n";
+    assert!(
+        scan_doc("/tmp/pc/urls.txt", url_card, true).is_empty(),
+        "card digits inside URL path must remain suppressed"
+    );
+
+    let spaced_long_card = format!("card {}4532 0151 1283 0366\n", "note ".repeat(180));
+    let long_card_hits = scan_doc("/tmp/pc/long_card.txt", &spaced_long_card, true);
+    assert!(
+        long_card_hits.iter().any(|h| h.rule_id == "pii.payment_card"),
+        "spaced card within 2048B line context must be detected: {long_card_hits:#?}"
+    );
+
+    assert!(
+        super::pii_prefilter::has_pii_prefilter_bytes(b"driver 282448291002"),
+        "driver Track-A prefilter token must trigger"
+    );
+    let driver_hits = scan_doc("/tmp/pc/dl.txt", "driver license 28-24-482910-02\n", true);
+    assert!(
+        driver_hits.iter().any(|h| h.rule_id == "pii.driver_license"),
+        "driver license context must trigger: {driver_hits:#?}"
+    );
+
+    let justified_ko = "성 명 | 생 년 월 일 | 휴 대 폰\n김철수 | 1990-05-14 | 010-2345-6789\n이영희 | 1992-07-11 | 010-8765-4321\n";
+    let justified_hits = scan_doc("/tmp/pc/justified.txt", justified_ko, true);
+    assert!(
+        !justified_hits.is_empty(),
+        "justified Korean tabular PII headers must be detected: {justified_hits:#?}"
+    );
+
+    let spaced_en = "Employee Name,Department,Phone-Number\n김철수,개발팀,010-2345-6789\n이영희,보안팀,010-8765-4321\n박민준,인사팀,010-5555-7777\n";
+    let spaced_en_hits = scan_doc("/tmp/pc/spaced_en.csv", spaced_en, true);
+    assert!(
+        !spaced_en_hits.is_empty(),
+        "spaced English tabular PII headers must be detected: {spaced_en_hits:#?}"
+    );
+
+    let statutory_blank = "\
+[별지 제17호서식]\n\
+성명(법인명) | | 생년월일 |\n\
+상호(명칭) | | 전화번호 |\n\
+업종 | 당구장 | 개업일 |\n\
+수수료 | 20,000원 | | 비고\n\
+210mm×297mm[백상지(80g/㎡)]\n";
+    let blank_hits = scan_doc("/tmp/pc/법령_서식.txt", statutory_blank, true);
+    assert!(
+        blank_hits.is_empty(),
+        "blank Korean statutory form with facility nouns must produce 0 findings: {blank_hits:#?}"
+    );
+}

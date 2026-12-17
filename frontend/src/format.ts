@@ -18,6 +18,11 @@ const RECEIPT_TIME_FMT = new Intl.DateTimeFormat("ko-KR", {
   dateStyle: "medium",
   timeStyle: "short",
 });
+const KO_CI_COLLATOR = new Intl.Collator("ko-KR", {
+  numeric: true,
+  sensitivity: "accent",
+});
+const KO_COLLATOR = new Intl.Collator("ko-KR", { numeric: true });
 
 export const CATEGORY_LABELS: Record<FindingCategory, string> = {
   secret_pattern: "API·인증키",
@@ -328,24 +333,19 @@ export function groupFindings(
     const itemCountDiff = b.items.length - a.items.length;
     if (itemCountDiff !== 0) return itemCountDiff;
 
-    const nameDiff = a.fileName
-      .toLowerCase()
-      .localeCompare(b.fileName.toLowerCase(), "ko-KR", { numeric: true });
+    const nameDiff = KO_CI_COLLATOR.compare(a.fileName, b.fileName);
     if (nameDiff !== 0) return nameDiff;
 
-    const titleDiff = a.displayTitle
-      .toLowerCase()
-      .localeCompare(b.displayTitle.toLowerCase(), "ko-KR", { numeric: true });
+    const titleDiff = KO_CI_COLLATOR.compare(a.displayTitle, b.displayTitle);
     if (titleDiff !== 0) return titleDiff;
 
-    const parentDiff = rawParentPath(a.path)
-      .toLowerCase()
-      .localeCompare(rawParentPath(b.path).toLowerCase(), "ko-KR", {
-        numeric: true,
-      });
+    const parentDiff = KO_CI_COLLATOR.compare(
+      rawParentPath(a.path),
+      rawParentPath(b.path),
+    );
     if (parentDiff !== 0) return parentDiff;
 
-    return a.path.localeCompare(b.path, "ko-KR", { numeric: true });
+    return KO_COLLATOR.compare(a.path, b.path);
   });
   return groups;
 }

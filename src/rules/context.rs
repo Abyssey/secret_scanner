@@ -5,8 +5,9 @@ use crate::structured_config::is_structured_config_ext;
 use crate::targets::is_manual_memo_priority_dir;
 
 use super::filename::{
-    is_excluded_doc_filename, is_explicit_pair_document_ext, is_memo_candidate_ext,
-    is_personal_memo_app_section, is_source_code_ext, is_tabular_document_ext,
+    is_allowed_extensionless_doc, is_excluded_doc_filename, is_explicit_pair_document_ext,
+    is_memo_candidate_ext, is_personal_memo_app_section, is_source_code_ext,
+    is_tabular_document_ext,
 };
 use super::log_uri_filter::{is_ai_cli_auth_file, is_diagnostic_log_file};
 use super::validators::path_ext_lower;
@@ -69,7 +70,9 @@ pub(super) fn prepare_text_context(
     let is_sticky_or_notepad_tab = opts
         .section_label
         .is_some_and(|s| s == "메모장 임시탭" || s.starts_with("Sticky Notes"));
+    let ext_doc_ok = is_allowed_extensionless_doc(path, &ext, &file_name_lower);
     let allow_heuristic_layers = opts.allow_wide_memo
+        && ext_doc_ok
         && !is_dotfile
         && !matches!(
             ext.as_str(),
@@ -83,8 +86,9 @@ pub(super) fn prepare_text_context(
             || opts.section_label.is_some_and(|s| s.starts_with("ZIP(")));
     let allow_anchored_memo_in_default =
         !allow_heuristic_layers && is_sticky_or_notepad_tab && text.len() <= 16_384;
-    let is_compact_memo_surface = ((opts.file_size <= 16_384 && is_memo_candidate_ext(&ext))
-        || (opts.section_label.is_some() && text.len() <= 32_768))
+    let is_compact_memo_surface = ext_doc_ok
+        && ((opts.file_size <= 16_384 && is_memo_candidate_ext(&ext))
+            || (opts.section_label.is_some() && text.len() <= 32_768))
         && (allow_heuristic_layers
             || allow_anchored_memo_in_default
             || !opts.custom_keywords.is_empty());
@@ -98,8 +102,9 @@ pub(super) fn prepare_text_context(
         .map(|d| d.as_secs())
         .unwrap_or(0);
     PreparedTextContext {
-        is_tabular: is_tabular_document_ext(&ext, opts.section_label),
-        allow_explicit_pair_scan: is_explicit_pair_document_ext(&ext, opts.section_label)
+        is_tabular: ext_doc_ok && is_tabular_document_ext(&ext, opts.section_label),
+        allow_explicit_pair_scan: ext_doc_ok
+            && is_explicit_pair_document_ext(&ext, opts.section_label)
             && !is_dotfile
             && !excluded_doc_name
             && !is_doc_path_md,

@@ -119,17 +119,15 @@ pub(crate) fn compile_pii_matchers() -> PiiMatchers {
 }
 
 const PRE_TRACK_A: u8 = 1 << 0;
-const PRE_PROFILE: u8 = 1 << 1;
-const PRE_TAB_ID: u8 = 1 << 2;
-const PRE_TAB_SEC: u8 = 1 << 3;
-const PRE_CARD_WORD: u8 = 1 << 4;
+const PRE_TAB_ID: u8 = 1 << 1;
+const PRE_TAB_SEC: u8 = 1 << 2;
+const PRE_CARD_WORD: u8 = 1 << 3;
 const PRE_TAB_PAIR: u8 = PRE_TAB_ID | PRE_TAB_SEC;
 
 #[derive(Clone, Copy, Default)]
 pub(crate) struct PiiPrecheckResult {
     pub(crate) digit_bits: u8,
     pub(crate) has_track_a: bool,
-    pub(crate) has_profile_token: bool,
     pub(crate) has_tabular_pair: bool,
     pub(crate) tabular_known: bool,
 }
@@ -138,7 +136,6 @@ impl PiiPrecheckResult {
     pub(crate) fn any_for_surface(self, check_tabular_headers: bool) -> bool {
         self.digit_bits != 0
             || self.has_track_a
-            || self.has_profile_token
             || (check_tabular_headers && self.has_tabular_pair)
     }
 }
@@ -157,36 +154,35 @@ fn unified_pii_precheck() -> &'static UnifiedPiiPrecheck {
             "계좌", "은행", "뱅크", "예금주", "통장", "우체국", "새마을금고", "신협", "수협",
             "kb국민", "sc제일",
             "여권", "passport",
-            "운전면허", "면허번호", "서울-", "부산-", "경기-", "경기남부-", "경기북부-",
+            "운전면허", "면허번호", "driver", "서울-", "부산-", "경기-", "경기남부-", "경기북부-",
             "인천-", "대구-", "광주-", "대전-", "울산-", "강원-", "충북-", "충남-", "전북-", "전남-",
             "경북-", "경남-", "제주-",
             "건강보험", "보험증",
         ];
-        const PROFILE_PATS: &[&str] = &[
-            "성명", "성 명", "사원명", "직원명", "임직원", "가입자", "지원자", "이력서", "인사카드",
-            "fullname", "full_name", "employeename", "employee_name", "staffname", "staff_name",
-            "사번", "직번", "empno", "emp_no", "employeeid", "employee_id", "staffid", "staff_id",
-        ];
         const TAB_ID_PATS: &[&str] = &[
-            "성명", "성 명", "이름", "사원명", "직원명", "임직원명", "대상자", "가입자",
-            "지원자", "사번", "사원번호", "직번", "fullname", "full_name", "employeename",
-            "employee_name", "staffname", "staff_name", "empno", "emp_no", "employeeid",
-            "employee_id", "staffid", "staff_id",
+            "성명", "성 명", "이름", "이 름", "사원명", "직원명", "임직원명", "대상자", "가입자",
+            "지원자", "사번", "사 번", "사원번호", "직번", "직 번",
+            "fullname", "full name", "full-name", "full_name",
+            "employeename", "employee name", "employee-name", "employee_name",
+            "staffname", "staff name", "staff-name", "staff_name",
+            "empno", "emp no", "emp-no", "emp_no",
+            "employeeid", "employee id", "employee-id", "employee_id",
+            "staffid", "staff id", "staff-id", "staff_id",
         ];
         const TAB_SEC_PATS: &[&str] = &[
-            "휴대폰", "휴대전화", "핸드폰", "연락처", "전화번호", "모바일", "mobile",
-            "cellphone", "cell_phone", "phonenumber", "phone_number", "주민번호", "주민등록",
-            "외국인등록", "생년월일", "생 년 월 일", "출생일", "계좌", "여권번호", "운전면허",
-            "면허번호", "건강보험", "급여", "연봉", "기본급", "실수령액", "지급액", "인사평가",
-            "고과", "평가등급", "주소", "거주지", "병역", "가족", "학력", "경력",
+            "휴대폰", "휴 대 폰", "휴대전화", "휴 대 전 화", "핸드폰", "연락처", "연 락 처",
+            "전화번호", "전 화 번 호", "모바일", "mobile",
+            "cellphone", "cell phone", "cell-phone", "cell_phone",
+            "phonenumber", "phone number", "phone-number", "phone_number",
+            "주민번호", "주 민 번 호", "주민등록", "주 민 등 록", "외국인등록",
+            "생년월일", "생 년 월 일", "출생일", "계좌", "계 좌", "여권번호", "운전면허",
+            "면허번호", "건강보험", "급여", "급 여", "연봉", "기본급", "실수령액", "지급액", "인사평가",
+            "고과", "평가등급", "주소", "주 소", "거주지", "병역", "가족", "학력", "경력",
         ];
 
         let mut merged: HashMap<&'static str, u8> = HashMap::with_capacity(128);
         for &p in TRACK_A_PATS {
             *merged.entry(p).or_insert(0) |= PRE_TRACK_A;
-        }
-        for &p in PROFILE_PATS {
-            *merged.entry(p).or_insert(0) |= PRE_PROFILE;
         }
         for &p in TAB_ID_PATS {
             *merged.entry(p).or_insert(0) |= PRE_TAB_ID;
@@ -286,18 +282,29 @@ pub(crate) fn scan_pii_prefilter_bytes_for_surface(
     let mut card_checked_until = 0usize;
 
     let mut broke_early_without_tabular = false;
+    let small_doc = bytes.len() <= FULL_SCAN_FAST_THRESHOLD;
     for mat in table.ac.find_overlapping_iter(bytes) {
         let mask = table.masks[mat.pattern().as_usize()];
         seen |= mask;
         if (mask & PRE_CARD_WORD) != 0 && (seen & PRE_TRACK_A) == 0 && !card_hit {
-            let ws = mat.start().saturating_sub(KW_WINDOW_RADIUS);
-            let we = mat.end().saturating_add(KW_WINDOW_RADIUS).min(bytes.len());
-            if we > card_checked_until {
-                let scan_start = ws.max(card_checked_until.saturating_sub(24));
-                if has_card_digit_shape(&bytes[scan_start..we]) {
+            if small_doc {
+                if has_card_digit_shape(bytes) {
                     card_hit = true;
-                } else {
-                    card_checked_until = we;
+                }
+            } else {
+                let line_start =
+                    memchr::memrchr(b'\n', &bytes[..mat.start()]).map_or(0, |rel| rel + 1);
+                let line_end = memchr::memchr(b'\n', &bytes[mat.end()..])
+                    .map_or(bytes.len(), |rel| mat.end() + rel);
+                let ws = mat.start().saturating_sub(1024).max(line_start);
+                let we = mat.end().saturating_add(1024).min(line_end);
+                if we > card_checked_until {
+                    let scan_start = ws.max(card_checked_until.saturating_sub(24));
+                    if has_card_digit_shape(&bytes[scan_start..we]) {
+                        card_hit = true;
+                    } else {
+                        card_checked_until = we;
+                    }
                 }
             }
         }
@@ -312,7 +319,6 @@ pub(crate) fn scan_pii_prefilter_bytes_for_surface(
     PiiPrecheckResult {
         digit_bits,
         has_track_a: (seen & PRE_TRACK_A) != 0 || card_hit,
-        has_profile_token: (seen & PRE_PROFILE) != 0,
         has_tabular_pair: (seen & PRE_TAB_PAIR) == PRE_TAB_PAIR,
         tabular_known: !broke_early_without_tabular,
     }
@@ -356,7 +362,7 @@ pub(super) fn scan_digit_pii_candidate_bits(bytes: &[u8]) -> u8 {
 fn is_bad_left_boundary(bytes: &[u8], start: usize) -> bool {
     start > 0 && {
         let prev = bytes[start - 1];
-        prev.is_ascii_alphanumeric() || matches!(prev, b'-' | b'_' | b'/' | b'.')
+        prev.is_ascii_alphanumeric() || matches!(prev, b'-' | b'_' | b'.')
     }
 }
 
@@ -365,14 +371,62 @@ fn is_bad_right_boundary(bytes: &[u8], end: usize) -> bool {
     end < bytes.len() && {
         let next = bytes[end];
         next.is_ascii_alphanumeric()
-            || matches!(next, b'-' | b'_' | b'/')
+            || matches!(next, b'-' | b'_')
             || (next == b'.' && bytes.get(end + 1).is_some_and(u8::is_ascii_alphanumeric))
     }
 }
 
+fn is_slash_url_or_path_context(bytes: &[u8], start: usize, end: usize) -> bool {
+    let has_left_slash = start > 0 && bytes[start - 1] == b'/';
+    let has_right_slash = end < bytes.len() && bytes[end] == b'/';
+    if !has_left_slash && !has_right_slash {
+        return false;
+    }
+    let tok_start = bytes[..start]
+        .iter()
+        .rposition(|b| b.is_ascii_whitespace() || matches!(b, b'\r' | b'\n'))
+        .map_or(0, |i| i + 1);
+    let left_tok = &bytes[tok_start..start];
+    if left_tok.windows(3).any(|w| w == b"://") {
+        return true;
+    }
+    if has_left_slash {
+        if start >= 2 && bytes[start - 2] == b'/' {
+            return true;
+        }
+        if left_tok.starts_with(b"/") {
+            return true;
+        }
+        let left_slashes = left_tok.iter().filter(|&&b| b == b'/').count();
+        if left_slashes >= 2 {
+            return true;
+        }
+    }
+    if has_right_slash {
+        if end + 1 < bytes.len() && bytes[end + 1] == b'/' {
+            return true;
+        }
+        let tok_end = bytes[end..]
+            .iter()
+            .position(|b| b.is_ascii_whitespace() || matches!(b, b'\r' | b'\n'))
+            .map_or(bytes.len(), |i| end + i);
+        let right_tail = &bytes[end + 1..tok_end];
+        if right_tail.windows(3).any(|w| w == b"://")
+            || (has_left_slash
+                && left_tok.iter().all(|&b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'.' | b'-' | b'_'))
+                && right_tail.iter().any(|b| b.is_ascii_alphabetic()))
+        {
+            return true;
+        }
+    }
+    false
+}
+
 #[inline]
 pub(super) fn clean_span_boundaries(bytes: &[u8], start: usize, end: usize) -> bool {
-    !is_bad_left_boundary(bytes, start) && !is_bad_right_boundary(bytes, end)
+    !is_bad_left_boundary(bytes, start)
+        && !is_bad_right_boundary(bytes, end)
+        && !is_slash_url_or_path_context(bytes, start, end)
 }
 
 #[inline]

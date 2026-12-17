@@ -9,8 +9,8 @@ use crate::model::{FindingCategory, RawFinding, Severity};
 use super::context::PreparedTextContext;
 use super::filename::is_excluded_doc_filename;
 pub(super) use super::pii_cells::{
-    extract_valid_kr_mobile, mask_mobile_phone, mask_person_name, validate_address_cell,
-    validate_eval_grade_cell, validate_identity_cell, validate_sensitive_hr_cell,
+    extract_valid_kr_mobile, mask_mobile_phone, mask_person_name, validate_hr_cell_by_kind,
+    validate_identity_cell,
 };
 use super::pii_profile::{scan_cell_per_line_rosters, scan_vertical_hr_profiles};
 use super::validators::{format_location, split_line_strs};
@@ -24,89 +24,144 @@ pub(super) enum ColKind {
     Identity,
     EmployeeId,
     Contact,
-    StrongSensitiveHr,
+    ResidentId,
+    BankAccount,
+    PassportOrLicense,
+    HealthInsurance,
+    Salary,
     BirthDate,
     Address,
     EvalGrade,
+}
+
+impl ColKind {
+    pub(super) fn is_strong_hr(self) -> bool {
+        matches!(
+            self,
+            ColKind::ResidentId
+                | ColKind::BankAccount
+                | ColKind::PassportOrLicense
+                | ColKind::HealthInsurance
+                | ColKind::Salary
+        )
+    }
+
+    pub(super) fn is_hr_col(self) -> bool {
+        self.is_strong_hr()
+            || matches!(
+                self,
+                ColKind::BirthDate | ColKind::Address | ColKind::EvalGrade
+            )
+    }
 }
 
 pub(super) fn has_table_delimiter_hint(text: &str) -> bool {
     text.bytes().any(|b| b == b'\t' || b == b'|')
 }
 
+const HEADER_ID_BIT: u8 = 1;
+const HEADER_SEC_BIT: u8 = 2;
+
+const HEADER_PAIR_SPECS: &[(&str, u8)] = &[
+    ("성명", HEADER_ID_BIT),
+    ("성 명", HEADER_ID_BIT),
+    ("이름", HEADER_ID_BIT),
+    ("이 름", HEADER_ID_BIT),
+    ("사원명", HEADER_ID_BIT),
+    ("직원명", HEADER_ID_BIT),
+    ("임직원명", HEADER_ID_BIT),
+    ("대상자", HEADER_ID_BIT),
+    ("가입자", HEADER_ID_BIT),
+    ("지원자", HEADER_ID_BIT),
+    ("사번", HEADER_ID_BIT),
+    ("사 번", HEADER_ID_BIT),
+    ("사원번호", HEADER_ID_BIT),
+    ("직번", HEADER_ID_BIT),
+    ("직 번", HEADER_ID_BIT),
+    ("fullname", HEADER_ID_BIT),
+    ("full name", HEADER_ID_BIT),
+    ("full-name", HEADER_ID_BIT),
+    ("full_name", HEADER_ID_BIT),
+    ("employeename", HEADER_ID_BIT),
+    ("employee name", HEADER_ID_BIT),
+    ("employee-name", HEADER_ID_BIT),
+    ("employee_name", HEADER_ID_BIT),
+    ("staffname", HEADER_ID_BIT),
+    ("staff name", HEADER_ID_BIT),
+    ("staff-name", HEADER_ID_BIT),
+    ("staff_name", HEADER_ID_BIT),
+    ("empno", HEADER_ID_BIT),
+    ("emp no", HEADER_ID_BIT),
+    ("emp-no", HEADER_ID_BIT),
+    ("emp_no", HEADER_ID_BIT),
+    ("employeeid", HEADER_ID_BIT),
+    ("employee id", HEADER_ID_BIT),
+    ("employee-id", HEADER_ID_BIT),
+    ("employee_id", HEADER_ID_BIT),
+    ("staffid", HEADER_ID_BIT),
+    ("staff id", HEADER_ID_BIT),
+    ("staff-id", HEADER_ID_BIT),
+    ("staff_id", HEADER_ID_BIT),
+    ("휴대폰", HEADER_SEC_BIT),
+    ("휴 대 폰", HEADER_SEC_BIT),
+    ("휴대전화", HEADER_SEC_BIT),
+    ("휴 대 전 화", HEADER_SEC_BIT),
+    ("핸드폰", HEADER_SEC_BIT),
+    ("연락처", HEADER_SEC_BIT),
+    ("연 락 처", HEADER_SEC_BIT),
+    ("전화번호", HEADER_SEC_BIT),
+    ("전 화 번 호", HEADER_SEC_BIT),
+    ("모바일", HEADER_SEC_BIT),
+    ("mobile", HEADER_SEC_BIT),
+    ("cellphone", HEADER_SEC_BIT),
+    ("cell phone", HEADER_SEC_BIT),
+    ("cell-phone", HEADER_SEC_BIT),
+    ("cell_phone", HEADER_SEC_BIT),
+    ("phonenumber", HEADER_SEC_BIT),
+    ("phone number", HEADER_SEC_BIT),
+    ("phone-number", HEADER_SEC_BIT),
+    ("phone_number", HEADER_SEC_BIT),
+    ("주민번호", HEADER_SEC_BIT),
+    ("주 민 번 호", HEADER_SEC_BIT),
+    ("주민등록", HEADER_SEC_BIT),
+    ("주 민 등 록", HEADER_SEC_BIT),
+    ("외국인등록", HEADER_SEC_BIT),
+    ("생년월일", HEADER_SEC_BIT),
+    ("생 년 월 일", HEADER_SEC_BIT),
+    ("출생일", HEADER_SEC_BIT),
+    ("계좌", HEADER_SEC_BIT),
+    ("계 좌", HEADER_SEC_BIT),
+    ("여권번호", HEADER_SEC_BIT),
+    ("운전면허", HEADER_SEC_BIT),
+    ("면허번호", HEADER_SEC_BIT),
+    ("건강보험", HEADER_SEC_BIT),
+    ("급여", HEADER_SEC_BIT),
+    ("급 여", HEADER_SEC_BIT),
+    ("연봉", HEADER_SEC_BIT),
+    ("기본급", HEADER_SEC_BIT),
+    ("실수령액", HEADER_SEC_BIT),
+    ("지급액", HEADER_SEC_BIT),
+    ("인사평가", HEADER_SEC_BIT),
+    ("고과", HEADER_SEC_BIT),
+    ("평가등급", HEADER_SEC_BIT),
+    ("주소", HEADER_SEC_BIT),
+    ("주 소", HEADER_SEC_BIT),
+    ("거주지", HEADER_SEC_BIT),
+    ("병역", HEADER_SEC_BIT),
+    ("가족", HEADER_SEC_BIT),
+    ("학력", HEADER_SEC_BIT),
+    ("경력", HEADER_SEC_BIT),
+];
+
 pub(super) fn has_tabular_or_profile_header_pair(bytes: &[u8]) -> bool {
-    const ID_BIT: u8 = 1;
-    const SEC_BIT: u8 = 2;
     struct HeaderPairAc {
         ac: AhoCorasick,
         bits: Vec<u8>,
     }
     static HEADER_PAIR_AC: OnceLock<HeaderPairAc> = OnceLock::new();
     let gate = HEADER_PAIR_AC.get_or_init(|| {
-        const SPECS: &[(&str, u8)] = &[
-            ("성명", ID_BIT),
-            ("성 명", ID_BIT),
-            ("이름", ID_BIT),
-            ("사원명", ID_BIT),
-            ("직원명", ID_BIT),
-            ("임직원명", ID_BIT),
-            ("대상자", ID_BIT),
-            ("가입자", ID_BIT),
-            ("지원자", ID_BIT),
-            ("사번", ID_BIT),
-            ("사원번호", ID_BIT),
-            ("직번", ID_BIT),
-            ("fullname", ID_BIT),
-            ("full_name", ID_BIT),
-            ("employeename", ID_BIT),
-            ("employee_name", ID_BIT),
-            ("staffname", ID_BIT),
-            ("staff_name", ID_BIT),
-            ("empno", ID_BIT),
-            ("emp_no", ID_BIT),
-            ("employeeid", ID_BIT),
-            ("employee_id", ID_BIT),
-            ("staffid", ID_BIT),
-            ("staff_id", ID_BIT),
-            ("휴대폰", SEC_BIT),
-            ("휴대전화", SEC_BIT),
-            ("핸드폰", SEC_BIT),
-            ("연락처", SEC_BIT),
-            ("전화번호", SEC_BIT),
-            ("모바일", SEC_BIT),
-            ("mobile", SEC_BIT),
-            ("cellphone", SEC_BIT),
-            ("cell_phone", SEC_BIT),
-            ("phonenumber", SEC_BIT),
-            ("phone_number", SEC_BIT),
-            ("주민번호", SEC_BIT),
-            ("주민등록", SEC_BIT),
-            ("외국인등록", SEC_BIT),
-            ("생년월일", SEC_BIT),
-            ("생 년 월 일", SEC_BIT),
-            ("출생일", SEC_BIT),
-            ("계좌", SEC_BIT),
-            ("여권번호", SEC_BIT),
-            ("운전면허", SEC_BIT),
-            ("면허번호", SEC_BIT),
-            ("건강보험", SEC_BIT),
-            ("급여", SEC_BIT),
-            ("연봉", SEC_BIT),
-            ("기본급", SEC_BIT),
-            ("실수령액", SEC_BIT),
-            ("지급액", SEC_BIT),
-            ("인사평가", SEC_BIT),
-            ("고과", SEC_BIT),
-            ("평가등급", SEC_BIT),
-            ("주소", SEC_BIT),
-            ("거주지", SEC_BIT),
-            ("병역", SEC_BIT),
-            ("가족", SEC_BIT),
-            ("학력", SEC_BIT),
-            ("경력", SEC_BIT),
-        ];
-        let pats: Vec<&str> = SPECS.iter().map(|&(p, _)| p).collect();
-        let bits: Vec<u8> = SPECS.iter().map(|&(_, b)| b).collect();
+        let pats: Vec<&str> = HEADER_PAIR_SPECS.iter().map(|&(p, _)| p).collect();
+        let bits: Vec<u8> = HEADER_PAIR_SPECS.iter().map(|&(_, b)| b).collect();
         let ac = AhoCorasickBuilder::new()
             .ascii_case_insensitive(true)
             .build(&pats)
@@ -116,7 +171,7 @@ pub(super) fn has_tabular_or_profile_header_pair(bytes: &[u8]) -> bool {
     let mut seen = 0u8;
     for mat in gate.ac.find_iter(bytes) {
         seen |= gate.bits[mat.pattern().as_usize()];
-        if seen == (ID_BIT | SEC_BIT) {
+        if seen == (HEADER_ID_BIT | HEADER_SEC_BIT) {
             return true;
         }
     }
@@ -171,11 +226,9 @@ pub(super) fn scan_pii_tables_and_profiles<'t>(
     }
 
     let allow_cell_per_line = !prep.is_structured
+        && !has_table_delimiter_hint(text)
         && (opts.section_label.is_some()
-            || matches!(
-                prep.ext.as_str(),
-                "hwp" | "hwpx" | "doc" | "docx" | "xls" | "xlsx" | "pdf"
-            ));
+            || matches!(prep.ext.as_str(), "hwp" | "doc" | "xls" | "ppt" | "rtf"));
     if allow_cell_per_line && out.len() < 64 {
         scan_cell_per_line_rosters(lines, opts.section_label, &mut claimed, out);
     }
@@ -319,8 +372,8 @@ pub(super) fn classify_header_cell(raw: &str) -> ColKind {
     ) {
         return ColKind::EmployeeId;
     }
-    if is_strong_sensitive_hr_header(&norm) {
-        return ColKind::StrongSensitiveHr;
+    if let Some(strong_kind) = classify_strong_sensitive_hr_kind(&norm) {
+        return strong_kind;
     }
     if norm.contains("생년월일") || norm.contains("출생일") {
         return ColKind::BirthDate;
@@ -352,20 +405,30 @@ pub(super) fn classify_header_cell(raw: &str) -> ColKind {
     ColKind::None
 }
 
-fn is_strong_sensitive_hr_header(norm: &str) -> bool {
-    norm.contains("주민번호")
+fn classify_strong_sensitive_hr_kind(norm: &str) -> Option<ColKind> {
+    if norm.contains("주민번호")
         || norm.contains("주민등록번호")
         || norm.contains("외국인등록번호")
-        || norm.contains("계좌번호")
-        || norm.contains("급여계좌")
-        || norm.contains("여권번호")
-        || norm.contains("운전면허")
-        || norm.contains("면허번호")
-        || norm.contains("건강보험")
-        || matches!(
-            norm,
-            "급여" | "연봉" | "기본급" | "실수령액" | "지급액" | "월급여" | "계좌" | "주민등록"
-        )
+        || norm == "주민등록"
+    {
+        return Some(ColKind::ResidentId);
+    }
+    if norm.contains("계좌번호") || norm.contains("급여계좌") || norm == "계좌" {
+        return Some(ColKind::BankAccount);
+    }
+    if norm.contains("여권번호") || norm.contains("운전면허") || norm.contains("면허번호") {
+        return Some(ColKind::PassportOrLicense);
+    }
+    if norm.contains("건강보험") {
+        return Some(ColKind::HealthInsurance);
+    }
+    if matches!(
+        norm,
+        "급여" | "연봉" | "기본급" | "실수령액" | "지급액" | "월급여"
+    ) {
+        return Some(ColKind::Salary);
+    }
+    None
 }
 
 fn is_address_header(norm: &str) -> bool {
@@ -418,12 +481,15 @@ fn eval_delimited_roster_table(
             ColKind::Identity => name_cols.push(ci),
             ColKind::EmployeeId => emp_id_cols.push(ci),
             ColKind::Contact => contact_cols.push(ci),
-            ColKind::StrongSensitiveHr
-            | ColKind::BirthDate
-            | ColKind::Address
-            | ColKind::EvalGrade => hr_cols.push(ci),
-            ColKind::None => {}
+            _ if kind.is_hr_col() => hr_cols.push(ci),
+            _ => {}
         }
+    }
+    if hcells
+        .windows(2)
+        .any(|w| classify_header_cell(w[0].as_ref()) != ColKind::None && w[1].trim().is_empty())
+    {
+        return None;
     }
     name_cols.extend(emp_id_cols);
     let id_cols = name_cols;
@@ -446,7 +512,7 @@ fn eval_delimited_roster_table(
             .map(|c| c.trim().to_string())
             .collect(),
     };
-    collect_roster_rows(lines, hdr_idx, &meta, section_label, claimed, out)
+    collect_roster_rows(lines, hdr_idx, &meta, section_label, claimed, out, None)
 }
 
 struct RosterSummary {
@@ -463,21 +529,12 @@ fn eval_row_hr_cols(meta: &ParsedRosterTable, cells: &[Cow<'_, str>]) -> (usize,
     let mut strong = false;
     for &ci in &meta.hr_cols {
         let val = cells.get(ci).map(|c| c.as_ref()).unwrap_or("");
-        match meta.col_kinds[ci] {
-            ColKind::StrongSensitiveHr if validate_sensitive_hr_cell(val, true) => {
-                hr_kinds += 1;
+        let kind = meta.col_kinds[ci];
+        if validate_hr_cell_by_kind(kind, val) {
+            hr_kinds += 1;
+            if kind.is_strong_hr() {
                 strong = true;
             }
-            ColKind::BirthDate if validate_sensitive_hr_cell(val, true) => {
-                hr_kinds += 1;
-            }
-            ColKind::Address if validate_address_cell(val) => {
-                hr_kinds += 1;
-            }
-            ColKind::EvalGrade if validate_eval_grade_cell(val) => {
-                hr_kinds += 1;
-            }
-            _ => {}
         }
     }
     (hr_kinds, strong)
@@ -581,18 +638,23 @@ pub(super) fn collect_roster_rows(
     section_label: Option<&str>,
     claimed: &mut [bool],
     out: &mut Vec<RawFinding>,
+    min_rows_override: Option<usize>,
 ) -> Option<usize> {
     let summary = collect_roster_rows_inner(lines, hdr_idx, meta);
     let is_hr_mode = !meta.hr_cols.is_empty();
     let valid_rows = summary.valid_rows;
     let last_row_idx = summary.last_row_idx;
     if is_hr_mode {
-        let required_rows = if summary.has_strong_hr_row { 1 } else { 2 };
+        let base_required = if summary.has_strong_hr_row { 1 } else { 2 };
+        let required_rows = min_rows_override.unwrap_or(base_required).max(base_required);
         if valid_rows < required_rows || (!summary.has_strong_hr_row && summary.distinct_ids < 2) {
             return None;
         }
-    } else if valid_rows < 3 || summary.distinct_ids < 2 || summary.distinct_phones < 2 {
-        return None;
+    } else {
+        let required_rows = min_rows_override.unwrap_or(3).max(3);
+        if valid_rows < required_rows || summary.distinct_ids < 2 || summary.distinct_phones < 2 {
+            return None;
+        }
     }
 
     let clamp_end = last_row_idx.min(claimed.len().saturating_sub(1));

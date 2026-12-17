@@ -1,7 +1,10 @@
+use super::pii_cells::{
+    validate_address_cell, validate_bank_account_cell, validate_birth_date_cell,
+    validate_non_numeric_hr_cell, validate_salary_cell,
+};
 use super::pii_tabular::{
     ColKind, ParsedRosterTable, classify_header_cell, collect_roster_rows,
-    extract_valid_kr_mobile, mask_person_name, normalize_header_token, validate_address_cell,
-    validate_identity_cell, validate_sensitive_hr_cell,
+    extract_valid_kr_mobile, mask_person_name, normalize_header_token, validate_identity_cell,
 };
 use super::validators::format_location;
 use crate::model::{FindingCategory, RawFinding, Severity};
@@ -18,7 +21,7 @@ struct ProfileHits {
 
 impl ProfileHits {
     fn absorb(&mut self, norm_key: &str, val: &str) {
-        if norm_key.contains("생년월일") && validate_sensitive_hr_cell(val, true) {
+        if norm_key.contains("생년월일") && validate_birth_date_cell(val) {
             self.has_birth = true;
         } else if matches!(
             norm_key,
@@ -26,14 +29,13 @@ impl ProfileHits {
         ) && validate_address_cell(val)
         {
             self.has_addr = true;
-        } else if (norm_key.contains("급여")
-            || norm_key.contains("연봉")
-            || norm_key.contains("계좌"))
-            && validate_sensitive_hr_cell(val, true)
+        } else if (norm_key.contains("계좌") && validate_bank_account_cell(val))
+            || ((norm_key.contains("급여") || norm_key.contains("연봉"))
+                && validate_salary_cell(val))
         {
             self.has_pay_acct = true;
         } else if (norm_key.contains("병역") || norm_key.contains("가족"))
-            && validate_sensitive_hr_cell(val, false)
+            && validate_non_numeric_hr_cell(val)
         {
             self.has_family_mil = true;
         } else if (norm_key.contains("휴대폰")
@@ -43,7 +45,7 @@ impl ProfileHits {
         {
             self.has_contact = true;
         } else if (norm_key.contains("학력") || norm_key.contains("경력"))
-            && validate_sensitive_hr_cell(val, false)
+            && validate_non_numeric_hr_cell(val)
         {
             self.has_edu_career = true;
         }
@@ -251,12 +253,7 @@ fn build_cell_per_line_meta(lines: &[&str], hdr_idx: usize, col_count: usize) ->
     let has_id = kinds
         .iter()
         .any(|k| matches!(k, ColKind::Identity | ColKind::EmployeeId));
-    let has_hr = kinds.iter().any(|k| {
-        matches!(
-            k,
-            ColKind::StrongSensitiveHr | ColKind::BirthDate | ColKind::Address | ColKind::EvalGrade
-        )
-    });
+    let has_hr = kinds.iter().any(|k| k.is_hr_col());
     let has_contact = kinds.contains(&ColKind::Contact);
     if !has_id || (!has_hr && !has_contact) {
         return None;
@@ -284,16 +281,7 @@ fn build_cell_per_line_meta(lines: &[&str], hdr_idx: usize, col_count: usize) ->
     let hr_cols: Vec<usize> = kinds
         .iter()
         .enumerate()
-        .filter_map(|(ci, &k)| {
-            matches!(
-                k,
-                ColKind::StrongSensitiveHr
-                    | ColKind::BirthDate
-                    | ColKind::Address
-                    | ColKind::EvalGrade
-            )
-            .then_some(ci)
-        })
+        .filter_map(|(ci, &k)| k.is_hr_col().then_some(ci))
         .collect();
     Some(ParsedRosterTable {
         delim: '\t',
@@ -357,7 +345,7 @@ fn try_eval_cell_per_line_block(
         let mut local_claimed = vec![false; row_refs.len()];
         let before = out.len();
         if let Some(end_synth_row) =
-            collect_roster_rows(&row_refs, 0, &meta, section_label, &mut local_claimed, out)
+            collect_roster_rows(&row_refs, 0, &meta, section_label, &mut local_claimed, out, Some(2))
             && out.len() > before
         {
             let real_end = (hdr_idx + (end_synth_row + 1) * col_count).min(claimed.len()) - 1;

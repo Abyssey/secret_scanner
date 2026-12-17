@@ -9,18 +9,12 @@ use super::vendor::CompiledVendorRule;
 use super::{
     B_AUTH_HEADER, B_AWS_ACCESS, B_AWS_SECRET, B_AZURE_KEY, B_DISCORD, B_EN, B_FILEZILLA, B_GCP_SA,
     B_GITHUB_CLASSIC, B_JWT, B_KO, B_NPM_AUTH, B_PACK, B_PRIVATE_KEY, B_REMOTE_PASS,
-    B_URI, B_WIREGUARD,
+    B_STRUCTURED_HINT, B_URI, B_WIREGUARD,
 };
 
 const CORE_KEYWORD_SPECS: &[(&str, u64)] = &[
     ("akia", B_AWS_ACCESS),
     ("asia", B_AWS_ACCESS),
-    ("agpa", B_AWS_ACCESS),
-    ("aida", B_AWS_ACCESS),
-    ("aroa", B_AWS_ACCESS),
-    ("aipa", B_AWS_ACCESS),
-    ("anpa", B_AWS_ACCESS),
-    ("anva", B_AWS_ACCESS),
     ("aws_secret", B_AWS_SECRET | B_EN),
     ("aws-secret", B_AWS_SECRET | B_EN),
     ("awssecret", B_AWS_SECRET | B_EN),
@@ -68,6 +62,14 @@ const CORE_KEYWORD_SPECS: &[(&str, u64)] = &[
     ("service_role_key", B_EN),
     ("service_key", B_EN),
     ("auth_key", B_EN),
+    ("api-key", B_EN | B_STRUCTURED_HINT),
+    ("access-key", B_EN | B_STRUCTURED_HINT),
+    ("private-key", B_EN | B_STRUCTURED_HINT),
+    ("auth-key", B_EN | B_STRUCTURED_HINT),
+    ("auths", B_STRUCTURED_HINT),
+    ("\\u", B_STRUCTURED_HINT),
+    ("&#", B_STRUCTURED_HINT),
+    ("connection_string", B_EN),
     ("비밀번호", B_KO),
     ("패스워드", B_KO),
     ("비번", B_KO),
@@ -164,7 +166,7 @@ fn re(pattern: &str) -> Regex {
     Regex::new(pattern).expect("valid static core regex")
 }
 
-const PAT_AWS_ACCESS_KEY: &str = r"\b((?:AKIA|ASIA|AGPA|AIDA|AROA|AIPA|ANPA|ANVA)[0-9A-Z]{16})\b";
+const PAT_AWS_ACCESS_KEY: &str = r"\b((?:AKIA|ASIA)[0-9A-Z]{16})\b";
 const PAT_AWS_SECRET_KEY: &str = r#"(?i)(?:aws[_-]?secret[_-]?(?:access[_-]?)?key)["']?\s*[:=]\s*["']?([A-Za-z0-9/+=]{40})(?:["'\s,;]|$)"#;
 const PAT_DISCORD_WEBHOOK: &str =
     r"(?i)discord(?:app)?\.com/api/webhooks/\d+/([A-Za-z0-9_\-]{50,})";
@@ -176,7 +178,7 @@ const PAT_HTTP_BASIC_AUTH_URL: &str =
     r#"(?i)\bhttps?://([^\s:/@'"]+):([^\s/@'"]{6,})@(\[[0-9a-fA-F:]+\]|[A-Za-z0-9.\-]+)"#;
 const PAT_JWT_TOKEN: &str =
     r"\b(eyJ[A-Za-z0-9_\-]{10,}\.eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,})\b";
-const PAT_GENERIC_EN_ASSIGN: &str = r#"(?i)(?:^|[\s"'(\[{,;])((?:(?:[A-Za-z0-9.\-]*[_.\-])?(?:password|passwd|pwd|passphrase)|[A-Za-z0-9.\-]+[_.\-](?:pass|pw)|(?:[A-Za-z0-9.\-]*[_.\-])?(?:secret|secret_?key|client_?secret|app_?secret|jwt_?secret|session_?secret|auth_?secret|webhook_?secret|signing_?secret|cookie_?secret|api_?key|access_?key|private_?key|master_?key|encryption_?key|signing_?key|service_?role_?key|service_?key|auth_?key|(?:auth|oauth|access|refresh|api|bot|bearer|private|session|webhook|signing|vault|pat|npm|github|gitlab|slack|vercel|cloudflare|supabase|sentry)_?token|token)|pw|pass|(?-i:[a-z][A-Za-z0-9]{0,32}(?:Password|Passwd|Pwd|Pw|Passphrase|SecretKey|ClientSecret|ApiKey|AccessKey|PrivateKey|EncryptionKey|MasterKey|SigningKey|AuthKey|AuthToken|AccessToken|RefreshToken|ApiToken|PrivateToken|BotToken|BearerToken|Secret))))(?:\\?["'])?\s*[:=]\s*(?:\\?(["']))?([^\s"'#,;}\]]{6,})["']?"#;
+const PAT_GENERIC_EN_ASSIGN: &str = r#"(?i)(?:^|[\s"'(\[{,;])((?:(?:[A-Za-z0-9.\-]*[_.\-])?(?:password|passwd|pwd|passphrase)|[A-Za-z0-9.\-]+[_.\-](?:pass|pw)|(?:[A-Za-z0-9.\-]*[_.\-])?(?:secret|secret_?key|client_?secret|app_?secret|jwt_?secret|session_?secret|auth_?secret|webhook_?secret|signing_?secret|cookie_?secret|api[_\-]?key|access[_\-]?key|private[_\-]?key|master_?key|encryption_?key|signing_?key|service_?role_?key|service_?key|auth[_\-]?key|(?:auth|oauth|access|refresh|api|bot|bearer|private|session|webhook|signing|vault|pat|npm|github|gitlab|slack|vercel|cloudflare|supabase|sentry)_?token|token)|pw|pass|(?-i:[a-z][A-Za-z0-9]{0,32}(?:Password|Passwd|Pwd|Pw|Passphrase|SecretKey|ClientSecret|ApiKey|AccessKey|PrivateKey|EncryptionKey|MasterKey|SigningKey|AuthKey|AuthToken|AccessToken|RefreshToken|ApiToken|PrivateToken|BotToken|BearerToken|Secret))))(?:\\?["'])?\s*[:=]\s*(?:\\?(["']))?([^\s"'#,;}\]]{6,})["']?"#;
 const PAT_GENERIC_KO_ASSIGN: &str = r#"(?:(?:비밀번호|패스워드|초기비번|관리자비번|접속암호|접속비번|비번)(?:\([^)\r\n]{1,16}\))?(?:\s*[:=]\s*|(?:은|는)?\s+)|(?:^|[\s,/|(\[-])(?:암호|인증키|접속키|시크릿키?)(?:\([^)\r\n]{1,16}\))?\s*[:=]\s*|(?:^|[\s"'(\[{,;|/])[Pp]/?[Ww](?:\([^)\r\n]{1,16}\))?\s*[:=]\s*)["'(\[]?([^\s"',;|`·()\[\]{}]{4,})["')\]]?"#;
 const PAT_EXPLICIT_ID_ASSIGN: &str = r#"(?i)(?:^|[\s"'(\[{,;|/·\-•*])(?:아이디|계정명?|로그인\s*id|사용자\s*id|사용자명|사번|i/?d|(?:[A-Za-z0-9_]+_)?user(?:_?id|_?name|name)?|(?:[A-Za-z0-9_]+_)?login(?:_?id)?|(?:[A-Za-z0-9_]+_)?account(?:_?(?:id|name))?)(?:\([^)\r\n]{1,16}\))?["']?\s*[:=]\s*["']?([^\s"',;|`()\[\]{}]{2,64})["']?"#;
 const PAT_EXPLICIT_PW_ASSIGN: &str = r#"(?i)(?:^|[\s"'(\[{,;|/·\-•*])(?:비밀번호|패스워드|초기비번|관리자비번|접속비번|접속암호|비번|암호|p/?w|pwd|passwd|password|passphrase|pass|user_?pw)(?:\([^)\r\n]{1,16}\))?\s*[:=]\s*["']?([^\s"',;|`()\[\]{}]{3,64})["']?"#;

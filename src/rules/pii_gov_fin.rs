@@ -8,7 +8,7 @@ use super::pii::{
     source_or_log_penalty,
 };
 use super::pii_prefilter::for_each_regex_window_match;
-use super::validators::format_location;
+use super::validators::{current_utc_year, format_location};
 
 const BANK_ACCOUNT_STRONG_KWS: &[&str] = &[
     "계좌번호",
@@ -294,7 +294,8 @@ fn eval_driver_match(
         return false;
     }
     let yy: u8 = parts[1].parse().unwrap_or(255);
-    if !(yy <= 27 || (70..=99).contains(&yy)) {
+    let max_yy = ((current_utc_year() % 100) + 1) as u8;
+    if !(yy <= max_yy || (70..=99).contains(&yy)) {
         return false;
     }
     let mid = parts[2].as_bytes();

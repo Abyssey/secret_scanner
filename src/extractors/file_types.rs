@@ -196,24 +196,22 @@ pub fn is_target_note_sqlite(path: &Path) -> bool {
     if !path_ac.is_match(path.as_os_str().as_encoded_bytes()) {
         return false;
     }
-    let lower = path
-        .to_string_lossy()
-        .replace('\\', "/")
-        .to_ascii_lowercase();
-    lower.contains("/microsoft.microsoftstickynotes_")
-        || lower.contains("/microsoft.office.onenote_")
-        || lower.contains("/microsoft/onenote/")
-        || lower.contains("/microsoft/stickynotes/")
-        || lower.contains("/microsoft/sticky notes/")
-        || lower.contains("/microsoft/notes/")
-        || lower.contains("/microsoft/office/16.0/onenote/")
-        || lower.contains("/microsoft/office/16.0/stickynotes/")
-        || lower.contains("/microsoft/office/16.0/notes/")
-        || lower.contains("/joplin/")
-        || lower.contains("/joplin-desktop/")
-        || lower.contains("/smemo/")
-        || lower.contains("/memoit/")
-        || lower.contains("/group.com.apple.notes/")
+    crate::text_util::with_path_norm_lower(path, |lower| {
+        lower.contains("/microsoft.microsoftstickynotes_")
+            || lower.contains("/microsoft.office.onenote_")
+            || lower.contains("/microsoft/onenote/")
+            || lower.contains("/microsoft/stickynotes/")
+            || lower.contains("/microsoft/sticky notes/")
+            || lower.contains("/microsoft/notes/")
+            || lower.contains("/microsoft/office/16.0/onenote/")
+            || lower.contains("/microsoft/office/16.0/stickynotes/")
+            || lower.contains("/microsoft/office/16.0/notes/")
+            || lower.contains("/joplin/")
+            || lower.contains("/joplin-desktop/")
+            || lower.contains("/smemo/")
+            || lower.contains("/memoit/")
+            || lower.contains("/group.com.apple.notes/")
+    })
 }
 
 pub(crate) fn companion_sqlite_path(path: &Path) -> Option<PathBuf> {
@@ -237,14 +235,12 @@ pub fn is_ide_backup_file(path: &Path) -> bool {
     if !(path_bytes_contains_ci(path, b"backups") || path_bytes_contains_ci(path, b"scratches")) {
         return false;
     }
-    let lower = path
-        .to_string_lossy()
-        .replace('\\', "/")
-        .to_ascii_lowercase();
-    lower.contains("/code/backups/")
-        || lower.contains("/cursor/backups/")
-        || lower.contains("/windsurf/backups/")
-        || (lower.contains("/jetbrains/") && lower.contains("/scratches/"))
+    crate::text_util::with_path_norm_lower(path, |lower| {
+        lower.contains("/code/backups/")
+            || lower.contains("/cursor/backups/")
+            || lower.contains("/windsurf/backups/")
+            || (lower.contains("/jetbrains/") && lower.contains("/scratches/"))
+    })
 }
 
 pub fn should_skip_content_open(path: &Path, ext: &str, include_encrypted: bool) -> bool {
@@ -267,11 +263,9 @@ pub fn is_notepad_tabstate_file(path: &Path, ext: &str) -> bool {
     if ext != "bin" || !path_bytes_contains_ci(path, b"tabstate") {
         return false;
     }
-    let lower = path
-        .to_string_lossy()
-        .replace('\\', "/")
-        .to_ascii_lowercase();
-    lower.contains("microsoft.windowsnotepad_") && lower.contains("/tabstate/")
+    crate::text_util::with_path_norm_lower(path, |lower| {
+        lower.contains("microsoft.windowsnotepad_") && lower.contains("/tabstate/")
+    })
 }
 
 pub fn is_lockfile_or_generated_artifact(path: &Path) -> bool {
@@ -315,4 +309,16 @@ pub fn is_lockfile_or_generated_artifact(path: &Path) -> bool {
 
 pub fn is_skip_binary_ext(ext: &str) -> bool {
     SKIP_BINARY_EXTS.contains(&ext)
+}
+
+pub(crate) fn is_always_structured_target(path: &Path, ext: &str) -> bool {
+    ext == "tfstate"
+        || path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| {
+                n.eq_ignore_ascii_case("config.json")
+                    || n.eq_ignore_ascii_case("auth.json")
+                    || n.to_ascii_lowercase().contains("mcp")
+            })
 }

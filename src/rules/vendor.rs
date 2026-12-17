@@ -370,7 +370,9 @@ pub(crate) fn match_vendor_rules(
             let is_ai_oauth = rule.spec.guard == VendorGuard::DemoteAnthropicOauth
                 && (s.starts_with("sk-ant-oat")
                     || s.starts_with("sk-ant-ort")
-                    || (is_ai_cli_auth_file(ctx.path) && !s.starts_with("sk-ant-api")));
+                    || (is_ai_cli_auth_file(ctx.path)
+                        && !s.starts_with("sk-ant-api")
+                        && !s.starts_with("sk-proj-")));
             hits.push(build_vendor_hit(
                 rule.spec,
                 m.start(),

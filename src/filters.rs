@@ -337,13 +337,43 @@ fn is_unquoted_member_secret_attr(trimmed: &str) -> bool {
         })
 }
 
+fn is_short_stopword_match(secret: &str, token: &[u8]) -> bool {
+    let bytes = secret.as_bytes();
+    let tlen = token.len();
+    if bytes.len() < tlen {
+        return false;
+    }
+    for i in 0..=(bytes.len() - tlen) {
+        let win = &bytes[i..i + tlen];
+        if !win.eq_ignore_ascii_case(token) {
+            continue;
+        }
+        let all_lower = win.iter().all(u8::is_ascii_lowercase);
+        let all_upper = win.iter().all(u8::is_ascii_uppercase);
+        let title_case =
+            win[0].is_ascii_uppercase() && win[1..].iter().all(u8::is_ascii_lowercase);
+        if !(all_lower || all_upper || title_case) {
+            continue;
+        }
+        let left_alnum = i > 0 && bytes[i - 1].is_ascii_alphanumeric();
+        let right_alnum = i + tlen < bytes.len() && bytes[i + tlen].is_ascii_alphanumeric();
+        if !left_alnum || !right_alnum {
+            return true;
+        }
+        let camel_left = bytes[i - 1].is_ascii_lowercase() && win[0].is_ascii_uppercase();
+        let camel_right = win[tlen - 1].is_ascii_lowercase() && bytes[i + tlen].is_ascii_uppercase();
+        if camel_left || camel_right {
+            return true;
+        }
+    }
+    false
+}
+
 pub fn has_gitleaks_stopword(secret: &str) -> bool {
     const STOPWORDS: &[&str] = &[
         "example",
         "placeholder",
         "dummy",
-        "mock",
-        "fake",
         "your_api",
         "your_key",
         "your_secret",
@@ -380,15 +410,17 @@ pub fn has_gitleaks_stopword(secret: &str) -> bool {
         "utf-16",
         "hmac-sha256",
     ];
-    with_ascii_lower(secret, |lower| {
-        lower.starts_with("your-")
-            || lower.starts_with("your_")
-            || lower.starts_with("123456:abc")
-            || lower.starts_with("canary")
-            || lower.ends_with("-here")
-            || lower.ends_with("_here")
-            || STOPWORDS.iter().any(|w| lower.contains(w))
-    })
+    is_short_stopword_match(secret, b"mock")
+        || is_short_stopword_match(secret, b"fake")
+        || with_ascii_lower(secret, |lower| {
+            lower.starts_with("your-")
+                || lower.starts_with("your_")
+                || lower.starts_with("123456:abc")
+                || lower.starts_with("canary")
+                || lower.ends_with("-here")
+                || lower.ends_with("_here")
+                || STOPWORDS.iter().any(|w| lower.contains(w))
+        })
 }
 
 pub fn is_local_dummy_db_uri(user: &str, pw: &str, host: &str) -> bool {

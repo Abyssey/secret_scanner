@@ -2,7 +2,7 @@ use std::io::Write as _;
 use std::net::TcpStream;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use flate2::Compression;
 use flate2::write::GzEncoder;
@@ -20,9 +20,13 @@ use super::http::{
     read_http_request_next, send_gzipped_asset, send_json_ka, send_raw_bytes, send_response,
     split_target, wants_keep_alive,
 };
-use super::{ApiErr, ApiOk, COOKIE_NAME, REQUIRED_API_HEADER, REQUIRED_API_HEADER_VAL, WebContext};
+use super::{
+    ApiErr, ApiOk, COOKIE_NAME, CachedResponseBytes, REQUIRED_API_HEADER, REQUIRED_API_HEADER_VAL,
+    WebContext,
+};
 
 const MAX_KEEP_ALIVE_REQUESTS: usize = 512;
+const INFO_CACHE_TTL: Duration = Duration::from_secs(2);
 
 const UI_INDEX_HTML_GZ: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/index.html.gz"));
 const UI_APP_CSS_GZ: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/app.css.gz"));
@@ -296,7 +300,7 @@ fn dispatch_api_route(
             send_cached_snapshot(stream, &cached, accept_encoding, keep_alive);
         }
         ("POST", "/api/scan/start") => {
-            handle_scan_start(stream, &req.body, &ctx.scanner, keep_alive);
+            handle_scan_start(stream, &req.body, ctx, keep_alive);
         }
         ("POST", "/api/scan/cancel") => {
             ctx.scanner.cancel();
@@ -336,7 +340,7 @@ fn send_cached_snapshot(
                 stream,
                 "200 OK",
                 "application/json; charset=utf-8",
-                &gz,
+                gz,
                 None,
                 true,
                 keep_alive,
@@ -349,7 +353,7 @@ fn send_cached_snapshot(
         stream,
         "200 OK",
         "application/json; charset=utf-8",
-        &plain,
+        plain,
         None,
         false,
         keep_alive,
@@ -411,13 +415,31 @@ fn handle_api_info(
     accept_encoding: Option<&str>,
     keep_alive: bool,
 ) {
-    let (plain, gz) = ctx.cached_info.get_or_init(|| build_cached_info(ctx));
+    let cached = ctx
+        .cached_info
+        .read()
+        .ok()
+        .and_then(|guard| {
+            guard.as_ref().and_then(|(cached_at, pair)| {
+                (cached_at.elapsed() < INFO_CACHE_TTL).then(|| (Arc::clone(&pair.0), Arc::clone(&pair.1)))
+            })
+        });
+    let (plain, gz): CachedResponseBytes = match cached {
+        Some(pair) => pair,
+        None => {
+            let (plain, gz) = build_cached_info(ctx);
+            if let Ok(mut guard) = ctx.cached_info.write() {
+                *guard = Some((Instant::now(), (Arc::clone(&plain), Arc::clone(&gz))));
+            }
+            (plain, gz)
+        }
+    };
     if accepts_gzip_encoding(accept_encoding) && !gz.is_empty() {
         send_raw_bytes(
             stream,
             "200 OK",
             "application/json; charset=utf-8",
-            gz,
+            &gz,
             None,
             true,
             keep_alive,
@@ -428,7 +450,7 @@ fn handle_api_info(
         stream,
         "200 OK",
         "application/json; charset=utf-8",
-        plain,
+        &plain,
         None,
         false,
         keep_alive,
@@ -438,12 +460,17 @@ fn handle_api_info(
 fn handle_scan_start(
     stream: &mut TcpStream,
     body: &[u8],
-    scanner: &Arc<ScannerEngine>,
+    ctx: &WebContext,
     keep_alive: bool,
 ) {
     match serde_json::from_slice::<ScanRequest>(body) {
-        Ok(scan_req) => match scanner.start_scan(scan_req) {
-            Ok(()) => send_ok(stream, "점검을 시작했습니다.", keep_alive),
+        Ok(scan_req) => match ctx.scanner.start_scan(scan_req) {
+            Ok(()) => {
+                if let Ok(mut guard) = ctx.cached_info.write() {
+                    *guard = None;
+                }
+                send_ok(stream, "점검을 시작했습니다.", keep_alive);
+            }
             Err(err) => send_err(stream, "409 Conflict", err, keep_alive),
         },
         Err(e) => send_err(

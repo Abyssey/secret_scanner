@@ -5,9 +5,9 @@ use std::collections::VecDeque;
 use std::io::ErrorKind;
 use std::net::{IpAddr, Ipv4Addr, SocketAddrV4, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, RwLock};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use zeroize::Zeroizing;
@@ -33,7 +33,7 @@ pub(crate) struct WebContext {
     pub(crate) scanner: Arc<ScannerEngine>,
     pub(crate) shutdown: Arc<AtomicBool>,
     pub(crate) safety_proof: Arc<OnceLock<SafetyProofInfo>>,
-    pub(crate) cached_info: OnceLock<CachedResponseBytes>,
+    pub(crate) cached_info: RwLock<Option<(Instant, CachedResponseBytes)>>,
 }
 
 struct ConnQueue {
@@ -169,7 +169,7 @@ impl LocalWebServer {
             scanner,
             shutdown: Arc::clone(&shutdown),
             safety_proof,
-            cached_info: OnceLock::new(),
+            cached_info: RwLock::new(None),
         });
         let pool = ConnPool::new();
         let workers = spawn_http_workers(&pool, &ctx)?;
@@ -236,6 +236,7 @@ fn spawn_http_workers(
         let worker_ctx = Arc::clone(ctx);
         if let Ok(wh) = std::thread::Builder::new()
             .name("ss-http-pool".to_string())
+            .stack_size(512 * 1024)
             .spawn(move || {
                 while let Some((stream, guard)) = worker_pool.pop() {
                     let _guard = guard;

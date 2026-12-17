@@ -26,7 +26,6 @@ import type {
   ResultsTab,
   ScanPreset,
   ScanSnapshot,
-  SeverityFilter,
 } from "./types";
 
 const IDLE_SNAPSHOT: ScanSnapshot = {
@@ -66,7 +65,6 @@ export function App() {
 
   const [showSetup, setShowSetup] = useState(true);
   const [tab, setTab] = useState<ResultsTab>("unresolved");
-  const [severityFilter, setSeverityFilter] = useState<SeverityFilter>("all");
   const [query, setQuery] = useState("");
   const [selectedPath, setSelectedPath] = useState<string | null>(null);
 
@@ -267,7 +265,6 @@ export function App() {
     setSelectedPath(null);
     setQuery("");
     setTab("unresolved");
-    setSeverityFilter("all");
     setShowSetup(false);
     setSnapshot((prev) => ({
       ...IDLE_SNAPSHOT,
@@ -331,46 +328,55 @@ export function App() {
     }
   };
 
-  const handleOpenFile = async (findingId: string) => {
-    try {
-      const res = await api.openFile(findingId);
-      showToast({
-        body: res.message || "파일을 열었습니다.",
-        uniqueID: "open-ok",
-      });
-    } catch (err) {
-      showToast({
-        type: "error",
-        body: err instanceof Error ? err.message : "파일 열기 실패",
-        uniqueID: "open-err",
-      });
-    }
-  };
+  const handleOpenFile = useCallback(
+    async (findingId: string) => {
+      try {
+        const res = await api.openFile(findingId);
+        showToast({
+          body: res.message || "파일을 열었습니다.",
+          uniqueID: "open-ok",
+        });
+      } catch (err) {
+        showToast({
+          type: "error",
+          body: err instanceof Error ? err.message : "파일 열기 실패",
+          uniqueID: "open-err",
+        });
+      }
+    },
+    [showToast],
+  );
 
-  const handleReveal = async (findingId: string) => {
-    try {
-      await api.revealPath(findingId);
-      showToast({
-        body: "탐색기에서 파일 위치를 열었습니다.",
-        uniqueID: "reveal-ok",
-      });
-    } catch (err) {
-      showToast({
-        type: "error",
-        body: err instanceof Error ? err.message : "파일 위치 열기 실패",
-        uniqueID: "reveal-err",
-      });
-    }
-  };
+  const handleReveal = useCallback(
+    async (findingId: string) => {
+      try {
+        await api.revealPath(findingId);
+        showToast({
+          body: "탐색기에서 파일 위치를 열었습니다.",
+          uniqueID: "reveal-ok",
+        });
+      } catch (err) {
+        showToast({
+          type: "error",
+          body: err instanceof Error ? err.message : "파일 위치 열기 실패",
+          uniqueID: "reveal-err",
+        });
+      }
+    },
+    [showToast],
+  );
 
-  const handleCopyPath = async (path: string) => {
-    try {
-      await navigator.clipboard.writeText(path);
-      showToast({ body: "파일 경로를 복사했습니다.", uniqueID: "copy-path" });
-    } catch {
-      showToast({ type: "error", body: "클립보드 복사 실패", uniqueID: "copy-path" });
-    }
-  };
+  const handleCopyPath = useCallback(
+    async (path: string) => {
+      try {
+        await navigator.clipboard.writeText(path);
+        showToast({ body: "파일 경로를 복사했습니다.", uniqueID: "copy-path" });
+      } catch {
+        showToast({ type: "error", body: "클립보드 복사 실패", uniqueID: "copy-path" });
+      }
+    },
+    [showToast],
+  );
 
   const handleCopyReceipt = useCallback(
     async (scopeLabel: string) => {
@@ -454,8 +460,45 @@ export function App() {
 
   const handleTabChange = useCallback((next: ResultsTab) => {
     setTab(next);
-    setSeverityFilter("all");
   }, []);
+
+  const handleShowSetup = useCallback(() => {
+    setShowSetup(true);
+  }, []);
+
+  const startFnRef = useRef(handleStart);
+  startFnRef.current = handleStart;
+  const handleRescan = useCallback(() => {
+    void startFnRef.current();
+  }, []);
+
+  const handleOpenFileStable = useCallback(
+    (id: string) => {
+      void handleOpenFile(id);
+    },
+    [handleOpenFile],
+  );
+
+  const handleRevealStable = useCallback(
+    (id: string) => {
+      void handleReveal(id);
+    },
+    [handleReveal],
+  );
+
+  const handleCopyPathStable = useCallback(
+    (path: string) => {
+      void handleCopyPath(path);
+    },
+    [handleCopyPath],
+  );
+
+  const handleCopyReceiptStable = useCallback(
+    (scope: string) => {
+      void handleCopyReceipt(scope);
+    },
+    [handleCopyReceipt],
+  );
 
   const fullAuditRoots =
     appInfo?.preset_previews.find((p) => p.preset === "full_audit")?.sample_paths || [];
@@ -496,8 +539,8 @@ export function App() {
             rootsSummary={rootsSummary}
             tab={tab}
             onTabChange={handleTabChange}
-            onChangeScope={() => setShowSetup(true)}
-            onRescan={() => void handleStart()}
+            onChangeScope={handleShowSetup}
+            onRescan={handleRescan}
           />
         ) : undefined
       }
@@ -553,19 +596,19 @@ export function App() {
           os={os}
           tab={tab}
           onTabChange={handleTabChange}
-          severityFilter={severityFilter}
-          onSeverityFilterChange={setSeverityFilter}
           query={query}
           onQueryChange={setQuery}
           selectedPath={selectedPath}
           onSelectPath={setSelectedPath}
+          tabCounts={tabCounts}
+          cleanedFileCount={cleanedFileCount}
           isHotkeyDisabled={isProofOpen || isShutdownOpen}
-          onOpenFile={(id) => void handleOpenFile(id)}
-          onReveal={(id) => void handleReveal(id)}
-          onCopyPath={(p) => void handleCopyPath(p)}
-          onCopyReceipt={(scope) => void handleCopyReceipt(scope)}
-          onChangeScope={() => setShowSetup(true)}
-          onRescan={() => void handleStart()}
+          onOpenFile={handleOpenFileStable}
+          onReveal={handleRevealStable}
+          onCopyPath={handleCopyPathStable}
+          onCopyReceipt={handleCopyReceiptStable}
+          onChangeScope={handleShowSetup}
+          onRescan={handleRescan}
         />
       )}
 

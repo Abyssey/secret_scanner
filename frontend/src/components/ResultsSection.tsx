@@ -1,4 +1,13 @@
-import { useDeferredValue, useMemo, useRef } from "react";
+import {
+  memo,
+  startTransition,
+  useCallback,
+  useDeferredValue,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+} from "react";
 import {
   ArchiveBoxIcon,
   ClipboardDocumentCheckIcon,
@@ -30,10 +39,7 @@ import {
 } from "@astryxdesign/core/Layout";
 import { List, ListItem } from "@astryxdesign/core/List";
 import { ResizeHandle, useResizable } from "@astryxdesign/core/Resizable";
-import {
-  SegmentedControl,
-  SegmentedControlItem,
-} from "@astryxdesign/core/SegmentedControl";
+import { Tab, TabList } from "@astryxdesign/core/TabList";
 import { StatusDot } from "@astryxdesign/core/StatusDot";
 import { Text } from "@astryxdesign/core/Text";
 import { TextInput } from "@astryxdesign/core/TextInput";
@@ -44,7 +50,6 @@ import {
   computeSeverityFilterCounts,
   computeTabCounts,
   countCleanedFiles,
-  filterGroupsBySeverity,
   formatCount,
   groupBySeveritySection,
   groupFindings,
@@ -52,10 +57,12 @@ import {
   summarizeGroupReason,
 } from "@/format";
 import type {
+  FileGroup,
   FileIconKind,
   ResultsTab,
   ScanPreset,
   ScanSnapshot,
+  Severity,
   SeverityFilter,
 } from "@/types";
 import { FileDetailInspector } from "./FileDetailInspector";
@@ -71,6 +78,171 @@ const FILE_ICON_MAP: Record<FileIconKind, typeof DocumentTextIcon> = {
   lock: LockClosedIcon,
 };
 
+const INITIAL_RENDER_BATCH = 48;
+const RENDER_CHUNK_SIZE = 80;
+const ABOVE_FOLD_ROW_COUNT = 14;
+const SEVERITY_ORDER: readonly SeverityFilter[] = [
+  "all",
+  "critical",
+  "warning",
+];
+
+interface PreparedFileRow {
+  group: FileGroup;
+  rowDescription: string;
+  fileIcon: typeof DocumentTextIcon;
+  badgeKind: "removed" | "paired" | "pii" | "count" | "none";
+  badgeLabel: string;
+}
+
+interface PreparedSection {
+  severity: Severity;
+  label: string;
+  hint: string;
+  rows: PreparedFileRow[];
+  pathSet: Set<string>;
+}
+
+const FileListRow = memo(function FileListRow({
+  row,
+  isSelected,
+  isDeferred,
+  onSelectPath,
+}: {
+  row: PreparedFileRow;
+  isSelected: boolean;
+  isDeferred: boolean;
+  onSelectPath: (path: string) => void;
+}) {
+  const { group, rowDescription, fileIcon, badgeKind, badgeLabel } = row;
+  const handleClick = useCallback(() => {
+    onSelectPath(group.path);
+  }, [onSelectPath, group.path]);
+
+  const endContent =
+    badgeKind === "removed" ? (
+      <Token size="sm" color="green" label={badgeLabel} />
+    ) : badgeKind === "paired" ? (
+      <Token size="sm" color="red" label={badgeLabel} />
+    ) : badgeKind === "pii" ? (
+      <Token size="sm" color="purple" label={badgeLabel} />
+    ) : badgeKind === "count" ? (
+      <Badge variant="neutral" label={badgeLabel} />
+    ) : undefined;
+
+  return (
+    <ListItem
+      itemKey={group.path}
+      isSelected={isSelected}
+      align="center"
+      data-list-deferred={isDeferred ? "true" : undefined}
+      onClick={handleClick}
+      startContent={
+        <HStack
+          data-scanner-role="file-icon-tile"
+          hAlign="center"
+          vAlign="center"
+        >
+          <Icon
+            icon={fileIcon}
+            size="sm"
+            color={isSelected ? "inherit" : "secondary"}
+          />
+        </HStack>
+      }
+      label={
+        <Text type="label" weight="semibold" maxLines={1}>
+          {group.displayTitle}
+        </Text>
+      }
+      description={
+        <Text
+          type="supporting"
+          color={isSelected ? "primary" : "secondary"}
+          maxLines={1}
+        >
+          {rowDescription}
+        </Text>
+      }
+      endContent={endContent}
+    />
+  );
+});
+
+const SeveritySectionGroup = memo(function SeveritySectionGroup({
+  section,
+  isHidden,
+  selectedPath,
+  renderedLimit,
+  onSelectPath,
+  onLoadMore,
+}: {
+  section: PreparedSection;
+  isHidden: boolean;
+  selectedPath: string | null;
+  renderedLimit: number;
+  onSelectPath: (path: string) => void;
+  onLoadMore: () => void;
+}) {
+  const bandDotVariant =
+    section.severity === "critical"
+      ? "error"
+      : section.severity === "high" || section.severity === "medium"
+        ? "warning"
+        : "accent";
+  const visibleRows =
+    section.rows.length > renderedLimit
+      ? section.rows.slice(0, renderedLimit)
+      : section.rows;
+
+  return (
+    <VStack
+      gap={2}
+      data-section-hidden={isHidden ? "true" : "false"}
+      aria-hidden={isHidden || undefined}
+      inert={isHidden ? true : undefined}
+    >
+      <HStack hAlign="between" vAlign="center" paddingInline={1}>
+        <HStack gap={1.5} vAlign="center">
+          <StatusDot variant={bandDotVariant} label={section.label} />
+          <Text type="label" weight="semibold" color="primary">
+            {section.label}
+          </Text>
+          <Text type="supporting" color="secondary">
+            {section.hint}
+          </Text>
+        </HStack>
+        <Text type="supporting" color="secondary" hasTabularNumbers>
+          {formatCount(section.rows.length)}
+        </Text>
+      </HStack>
+      <Card padding={0} data-scanner-role="inset-group-card">
+        <List edge="bleed" hasDividers={false} density="balanced">
+          {visibleRows.map((row, idx) => (
+            <FileListRow
+              key={row.group.path}
+              row={row}
+              isSelected={selectedPath === row.group.path}
+              isDeferred={idx >= ABOVE_FOLD_ROW_COUNT}
+              onSelectPath={onSelectPath}
+            />
+          ))}
+        </List>
+      </Card>
+      {section.rows.length > renderedLimit ? (
+        <Center paddingBlock={1}>
+          <Button
+            variant="ghost"
+            size="sm"
+            label={`나머지 ${formatCount(section.rows.length - renderedLimit)}개 더 보기`}
+            onClick={onLoadMore}
+          />
+        </Center>
+      ) : null}
+    </VStack>
+  );
+});
+
 interface ResultsSectionProps {
   snapshot: ScanSnapshot;
   preset: ScanPreset;
@@ -78,12 +250,12 @@ interface ResultsSectionProps {
   os: string;
   tab: ResultsTab;
   onTabChange: (tab: ResultsTab) => void;
-  severityFilter: SeverityFilter;
-  onSeverityFilterChange: (next: SeverityFilter) => void;
   query: string;
   onQueryChange: (q: string) => void;
   selectedPath: string | null;
   onSelectPath: (path: string) => void;
+  tabCounts?: Record<ResultsTab, number>;
+  cleanedFileCount?: number;
   isHotkeyDisabled?: boolean;
   onOpenFile: (findingId: string) => void;
   onReveal: (findingId: string) => void;
@@ -99,12 +271,12 @@ export function ResultsSection({
   isWsl,
   os,
   tab,
-  severityFilter,
-  onSeverityFilterChange,
   query,
   onQueryChange,
   selectedPath,
   onSelectPath,
+  tabCounts: tabCountsProp,
+  cleanedFileCount: cleanedFileCountProp,
   isHotkeyDisabled = false,
   onOpenFile,
   onReveal,
@@ -113,6 +285,43 @@ export function ResultsSection({
   onRescan,
 }: ResultsSectionProps) {
   const searchRef = useRef<HTMLInputElement>(null);
+  const listScrollRef = useRef<HTMLDivElement>(null);
+
+  const [severityFilter, setSeverityFilter] = useState<SeverityFilter>("all");
+  const [prevTab, setPrevTab] = useState<ResultsTab>(tab);
+  if (prevTab !== tab) {
+    setPrevTab(tab);
+    setSeverityFilter("all");
+  }
+
+  const handleSeverityFilterChange = useCallback((next: SeverityFilter) => {
+    setSeverityFilter(next);
+    if (listScrollRef.current && listScrollRef.current.scrollTop > 0) {
+      listScrollRef.current.scrollTo({ top: 0 });
+    }
+  }, []);
+
+  const handleSeverityKeyDown = useCallback(
+    (e: KeyboardEvent<HTMLElement>) => {
+      const idx = SEVERITY_ORDER.indexOf(severityFilter);
+      if (e.key === "ArrowRight") {
+        handleSeverityFilterChange(
+          SEVERITY_ORDER[(idx + 1) % SEVERITY_ORDER.length],
+        );
+      } else if (e.key === "ArrowLeft") {
+        handleSeverityFilterChange(
+          SEVERITY_ORDER[
+            (idx - 1 + SEVERITY_ORDER.length) % SEVERITY_ORDER.length
+          ],
+        );
+      } else if (e.key === "Home") {
+        handleSeverityFilterChange("all");
+      } else if (e.key === "End") {
+        handleSeverityFilterChange("warning");
+      }
+    },
+    [handleSeverityFilterChange, severityFilter],
+  );
 
   const leftPane = useResizable({
     defaultSize: 392,
@@ -133,31 +342,153 @@ export function ResultsSection({
 
   const deferredQuery = useDeferredValue(query);
   const counts = useMemo(
-    () => computeTabCounts(snapshot.findings),
-    [snapshot.findings],
+    () => tabCountsProp ?? computeTabCounts(snapshot.findings),
+    [tabCountsProp, snapshot.findings],
   );
   const cleanedFileCount = useMemo(
-    () => countCleanedFiles(snapshot.findings),
-    [snapshot.findings],
+    () => cleanedFileCountProp ?? countCleanedFiles(snapshot.findings),
+    [cleanedFileCountProp, snapshot.findings],
   );
-  const { groups, severityCounts, severitySections, orderedGroups } = useMemo(() => {
-    const categoryGroups = groupFindings(snapshot.findings, tab, deferredQuery);
-    const countsBySeverity = computeSeverityFilterCounts(categoryGroups);
-    const filtered = filterGroupsBySeverity(categoryGroups, severityFilter);
-    const bySeverity = groupBySeveritySection(filtered);
-    return {
-      groups: filtered,
-      severityCounts: countsBySeverity,
-      severitySections: bySeverity,
-      orderedGroups: bySeverity.flatMap((section) => section.groups),
-    };
-  }, [snapshot.findings, tab, deferredQuery, severityFilter]);
+  const { allSections, severityCounts, orderedByFilter, maxSectionRows } =
+    useMemo(() => {
+      const categoryGroups = groupFindings(
+        snapshot.findings,
+        tab,
+        deferredQuery,
+      );
+      const countsBySeverity = computeSeverityFilterCounts(categoryGroups);
+      const rawSections = groupBySeveritySection(categoryGroups);
+
+      const preparedSections: PreparedSection[] = rawSections.map((section) => {
+        const pathSet = new Set<string>();
+        const rows: PreparedFileRow[] = section.groups.map((group) => {
+          pathSet.add(group.path);
+          const rowDescription =
+            group.hasPairedId && !group.removed
+              ? `ID: ${group.pairedIds[0]}${
+                  group.pairedIds.length > 1
+                    ? ` 외 ${formatCount(group.pairedIds.length - 1)}`
+                    : ""
+                } · ${compactParentPath(group.path)}`
+              : `${compactParentPath(group.path)} · ${summarizeGroupReason(group)}`;
+          const badgeKind: PreparedFileRow["badgeKind"] = group.removed
+            ? "removed"
+            : group.hasPairedId
+              ? "paired"
+              : group.hasPersonalInfo
+                ? "pii"
+                : group.items.length > 1
+                  ? "count"
+                  : "none";
+          const badgeLabel =
+            badgeKind === "removed"
+              ? "정리됨"
+              : badgeKind === "paired"
+                ? "ID/PW"
+                : badgeKind === "pii"
+                  ? "개인정보"
+                  : badgeKind === "count"
+                    ? formatCount(group.items.length)
+                    : "";
+          return {
+            group,
+            rowDescription,
+            fileIcon: FILE_ICON_MAP[resolveFileIconKind(group)],
+            badgeKind,
+            badgeLabel,
+          };
+        });
+        return {
+          severity: section.severity,
+          label: section.label,
+          hint: section.hint,
+          rows,
+          pathSet,
+        };
+      });
+
+      const orderedAll = rawSections.flatMap((s) => s.groups);
+      const orderedCritical = rawSections
+        .filter((s) => s.severity === "critical")
+        .flatMap((s) => s.groups);
+      const orderedWarning = rawSections
+        .filter((s) => s.severity !== "critical")
+        .flatMap((s) => s.groups);
+      const maxRows = preparedSections.reduce(
+        (m, s) => Math.max(m, s.rows.length),
+        0,
+      );
+
+      return {
+        allSections: preparedSections,
+        severityCounts: countsBySeverity,
+        orderedByFilter: {
+          all: orderedAll,
+          critical: orderedCritical,
+          warning: orderedWarning,
+        } as Record<SeverityFilter, FileGroup[]>,
+        maxSectionRows: maxRows,
+      };
+    }, [snapshot.findings, tab, deferredQuery]);
+
+  const [renderedLimit, setRenderedLimit] = useState(INITIAL_RENDER_BATCH);
+  const [prevSections, setPrevSections] = useState(allSections);
+  if (prevSections !== allSections) {
+    setPrevSections(allSections);
+    setRenderedLimit(INITIAL_RENDER_BATCH);
+  }
+
+  const handleLoadMore = useCallback(() => {
+    startTransition(() => {
+      setRenderedLimit((prev) =>
+        prev < maxSectionRows
+          ? Math.min(prev + RENDER_CHUNK_SIZE, maxSectionRows)
+          : prev,
+      );
+    });
+  }, [maxSectionRows]);
+
+  const handleListScroll = useCallback(() => {
+    const el = listScrollRef.current;
+    if (!el || renderedLimit >= maxSectionRows) {
+      return;
+    }
+    if (el.scrollHeight - el.scrollTop - el.clientHeight < 600) {
+      startTransition(() => {
+        setRenderedLimit((prev) =>
+          prev < maxSectionRows
+            ? Math.min(prev + RENDER_CHUNK_SIZE, maxSectionRows)
+            : prev,
+        );
+      });
+    }
+  }, [maxSectionRows, renderedLimit]);
+
+  const orderedGroups = orderedByFilter[severityFilter];
   const activeGroup = useMemo(
     () =>
       orderedGroups.find((g) => g.path === selectedPath) ??
       orderedGroups[0] ??
       null,
     [orderedGroups, selectedPath],
+  );
+  const deferredActiveGroup = useDeferredValue(activeGroup);
+
+  const renderSegmentCount = (
+    count: number,
+    tone: "neutral" | "error" | "warning",
+  ) => (
+    <HStack
+      data-scanner-role="seg-count"
+      data-tone={count > 0 ? tone : "muted"}
+      data-empty={count === 0 ? "true" : "false"}
+      hAlign="center"
+      vAlign="center"
+    >
+      <Text type="supporting" hasTabularNumbers>
+        {formatCount(count)}
+      </Text>
+    </HStack>
   );
 
   useHotkeys([
@@ -184,6 +515,7 @@ export function ResultsSection({
         const curIdx = orderedGroups.findIndex((g) => g.path === activeGroup?.path);
         const nextIdx =
           curIdx >= 0 ? Math.min(curIdx + 1, orderedGroups.length - 1) : 0;
+        setRenderedLimit((prev) => Math.max(prev, nextIdx + 24));
         onSelectPath(orderedGroups[nextIdx].path);
       },
     },
@@ -296,195 +628,98 @@ export function ResultsSection({
                           ) : null}
                         </InputGroup>
                       </HStack>
-                      <SegmentedControl
+                      <TabList
                         value={severityFilter}
                         onChange={(next) =>
-                          onSeverityFilterChange(next as SeverityFilter)
+                          handleSeverityFilterChange(next as SeverityFilter)
                         }
-                        label="심각도 필터"
+                        onKeyDown={handleSeverityKeyDown}
+                        role="tablist"
+                        aria-label="심각도 필터"
                         size="sm"
                         layout="fill"
+                        overflow="visible"
+                        data-scanner-role="severity-segmented"
                       >
-                        <SegmentedControlItem
+                        <Tab
                           value="all"
-                          label={`전체 ${formatCount(severityCounts.all)}`}
+                          label="전체"
+                          panelId="results-file-list-panel"
+                          endContent={renderSegmentCount(
+                            severityCounts.all,
+                            "neutral",
+                          )}
                         />
-                        <SegmentedControlItem
+                        <Tab
                           value="critical"
-                          label={`긴급 ${formatCount(severityCounts.critical)}`}
+                          label="긴급"
+                          panelId="results-file-list-panel"
+                          endContent={renderSegmentCount(
+                            severityCounts.critical,
+                            "error",
+                          )}
                         />
-                        <SegmentedControlItem
+                        <Tab
                           value="warning"
-                          label={`주의 ${formatCount(severityCounts.warning)}`}
+                          label="주의"
+                          panelId="results-file-list-panel"
+                          endContent={renderSegmentCount(
+                            severityCounts.warning,
+                            "warning",
+                          )}
                         />
-                      </SegmentedControl>
+                      </TabList>
                     </VStack>
                   </LayoutHeader>
                 }
                 content={
                   <LayoutContent
+                    ref={listScrollRef}
+                    onScroll={handleListScroll}
                     isScrollable
                     padding={3}
                     label="파일 목록"
                   >
-                    {severitySections.length > 0 ? (
-                      <VStack
-                        key={`${tab}:${severityFilter}`}
-                        gap={5}
-                        paddingBlockEnd={3}
-                        data-results-role="list-enter"
-                      >
-                        {severitySections.map((section) => {
-                          const bandDotVariant =
-                            section.severity === "critical"
-                              ? "error"
-                              : section.severity === "high" ||
-                                  section.severity === "medium"
-                                ? "warning"
-                                : "accent";
-
-                          return (
-                            <VStack key={section.severity} gap={2}>
-                              <HStack
-                                hAlign="between"
-                                vAlign="center"
-                                paddingInline={1}
-                              >
-                                <HStack gap={1.5} vAlign="center">
-                                  <StatusDot
-                                    variant={bandDotVariant}
-                                    label={section.label}
-                                  />
-                                  <Text
-                                    type="label"
-                                    weight="semibold"
-                                    color="primary"
-                                  >
-                                    {section.label}
-                                  </Text>
-                                  <Text type="supporting" color="secondary">
-                                    {section.hint}
-                                  </Text>
-                                </HStack>
-                                <Text
-                                  type="supporting"
-                                  color="secondary"
-                                  hasTabularNumbers
-                                >
-                                  {formatCount(section.groups.length)}
-                                </Text>
-                              </HStack>
-                              <Card
-                                padding={0}
-                                data-scanner-role="inset-group-card"
-                              >
-                                <List
-                                  edge="bleed"
-                                  hasDividers={false}
-                                  density="balanced"
-                                >
-                                  {section.groups.map((group) => {
-                                    const isSelected =
-                                      activeGroup?.path === group.path;
-                                    const rowDescription =
-                                      group.hasPairedId && !group.removed
-                                        ? `ID: ${group.pairedIds[0]}${
-                                            group.pairedIds.length > 1
-                                              ? ` 외 ${formatCount(group.pairedIds.length - 1)}`
-                                              : ""
-                                          } · ${compactParentPath(group.path)}`
-                                        : `${compactParentPath(group.path)} · ${summarizeGroupReason(group)}`;
-                                    const fileIcon =
-                                      FILE_ICON_MAP[
-                                        resolveFileIconKind(group)
-                                      ];
-
-                                    return (
-                                      <ListItem
-                                        key={group.path}
-                                        itemKey={group.path}
-                                        isSelected={isSelected}
-                                        align="center"
-                                        onClick={() => onSelectPath(group.path)}
-                                        startContent={
-                                          <HStack
-                                            data-scanner-role="file-icon-tile"
-                                            hAlign="center"
-                                            vAlign="center"
-                                          >
-                                            <Icon
-                                              icon={fileIcon}
-                                              size="sm"
-                                              color={isSelected ? "inherit" : "secondary"}
-                                            />
-                                          </HStack>
-                                        }
-                                        label={
-                                          <Text
-                                            type="label"
-                                            weight="semibold"
-                                            maxLines={1}
-                                          >
-                                            {group.displayTitle}
-                                          </Text>
-                                        }
-                                        description={
-                                          <Text
-                                            type="supporting"
-                                            color={
-                                              isSelected
-                                                ? "primary"
-                                                : "secondary"
-                                            }
-                                            maxLines={1}
-                                          >
-                                            {rowDescription}
-                                          </Text>
-                                        }
-                                        endContent={
-                                          group.removed ? (
-                                            <Token
-                                              size="sm"
-                                              color="green"
-                                              label="정리됨"
-                                            />
-                                          ) : group.hasPairedId ? (
-                                            <Token
-                                              size="sm"
-                                              color="red"
-                                              label="ID/PW"
-                                            />
-                                          ) : group.hasPersonalInfo ? (
-                                            <Token
-                                              size="sm"
-                                              color="purple"
-                                              label="개인정보"
-                                            />
-                                          ) : group.items.length > 1 ? (
-                                            <Badge
-                                              variant="neutral"
-                                              label={formatCount(
-                                                group.items.length,
-                                              )}
-                                            />
-                                          ) : undefined
-                                        }
-                                      />
-                                    );
-                                  })}
-                                </List>
-                              </Card>
-                            </VStack>
-                          );
-                        })}
-                      </VStack>
-                    ) : (
+                    <VStack
+                      id="results-file-list-panel"
+                      role="tabpanel"
+                      gap={0}
+                      paddingBlockEnd={orderedGroups.length > 0 ? 3 : 0}
+                      data-scanner-role="severity-sections"
+                    >
+                      {allSections.map((section) => {
+                        const isHidden =
+                          severityFilter === "critical"
+                            ? section.severity !== "critical"
+                            : severityFilter === "warning"
+                              ? section.severity === "critical"
+                              : false;
+                        const sectionSelectedPath =
+                          !isHidden &&
+                          activeGroup &&
+                          section.pathSet.has(activeGroup.path)
+                            ? activeGroup.path
+                            : null;
+                        return (
+                          <SeveritySectionGroup
+                            key={section.severity}
+                            section={section}
+                            isHidden={isHidden}
+                            selectedPath={sectionSelectedPath}
+                            renderedLimit={renderedLimit}
+                            onSelectPath={onSelectPath}
+                            onLoadMore={handleLoadMore}
+                          />
+                        );
+                      })}
+                    </VStack>
+                    {orderedGroups.length === 0 ? (
                       <VStack padding={3}>
                         <Text type="supporting" color="secondary">
                           조건에 맞는 파일이 없습니다.
                         </Text>
                       </VStack>
-                    )}
+                    ) : null}
                   </LayoutContent>
                 }
               />
@@ -500,7 +735,7 @@ export function ResultsSection({
         ) : undefined
       }
       content={
-        groups.length === 0 ? (
+        orderedGroups.length === 0 ? (
           <LayoutContent isScrollable padding={6} label="선택된 파일 상세">
             {isAllClear ? (
               <Center axis="both" height="100%" minHeight={340} padding={4}>
@@ -561,7 +796,7 @@ export function ResultsSection({
         ) : (
           <LayoutContent isScrollable={false} padding={0} label="선택된 파일 상세">
             <FileDetailInspector
-              group={activeGroup}
+              group={deferredActiveGroup}
               onOpenFile={onOpenFile}
               onReveal={onReveal}
               onCopyPath={onCopyPath}

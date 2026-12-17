@@ -199,20 +199,28 @@ fn is_ephemeral_leaf_or_telemetry_key(leaf: &str, val: &str, jwt_v: JwtValidity)
     ) {
         return true;
     }
-    matches!(
-        leaf,
-        "token"
-            | "auth-token"
-            | "auth_token"
-            | "authtoken"
-            | "access-token"
-            | "access_token"
-            | "accesstoken"
-    ) && (jwt_v == JwtValidity::ActiveShortLived
+    let is_short_ephemeral_shape = jwt_v == JwtValidity::ActiveShortLived
         || (val.len() <= 24
             && val
                 .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')))
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'));
+    is_short_ephemeral_shape
+        && (matches!(
+            leaf,
+            "token"
+                | "auth-token"
+                | "auth_token"
+                | "authtoken"
+                | "access-token"
+                | "access_token"
+                | "accesstoken"
+                | "refresh-token"
+                | "refresh_token"
+                | "refreshtoken"
+        ) || leaf.ends_with("-auth-token")
+            || leaf.ends_with("_auth_token")
+            || leaf.ends_with("-session-token")
+            || leaf.ends_with("_session_token"))
 }
 
 pub(crate) fn has_secret_query_param(lower: &str) -> bool {
@@ -293,7 +301,7 @@ pub(crate) fn is_ai_cli_auth_file(path: &Path) -> bool {
                 | "credentials.json"
                 | ".claude.json"
                 | "settings.json"
-        )
+        ) || (lower.contains("oauth") && (lower.contains("token") || lower.contains("cred")))
     });
     if !candidate_name {
         return false;
@@ -309,4 +317,18 @@ pub(crate) fn is_ai_cli_auth_file(path: &Path) -> bool {
         || norm.ends_with("/.claude.json")
         || norm.ends_with("/.claude/settings.json")
         || norm.ends_with("/opencode/auth.json")
+        || [
+            "/.gemini/",
+            "/.claude/",
+            "/.codex/",
+            "/.qwen/",
+            "/opencode/",
+        ]
+        .iter()
+        .any(|dir| {
+            norm.contains(dir)
+                && with_ascii_lower(name, |lower| {
+                    lower.contains("oauth") && (lower.contains("token") || lower.contains("cred"))
+                })
+        })
 }

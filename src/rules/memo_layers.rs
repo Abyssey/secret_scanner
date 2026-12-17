@@ -493,7 +493,8 @@ fn find_memo_paired_id(
     (pw_start, pw_end): (usize, usize),
     pw_val: &str,
 ) -> Option<String> {
-    if let Some(id_val) = find_nearby_paired_id(engine, lines, pw_idx, (pw_start, pw_end), pw_val)
+    if let Some(id_val) =
+        find_nearby_paired_id(engine, lines, pw_idx, (pw_start, pw_end), pw_val, false)
         && let Some(clean) = sanitize_paired_id(id_val)
     {
         return Some(clean);

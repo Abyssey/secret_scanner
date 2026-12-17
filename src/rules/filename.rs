@@ -476,7 +476,13 @@ pub(crate) fn is_safe_env_template(lower: &str) -> bool {
 }
 
 pub(crate) fn is_excluded_doc_filename(file_name_lower: &str) -> bool {
-    file_name_lower.starts_with("readme")
+    let is_readme_doc = matches!(
+        file_name_lower,
+        "readme" | "readme.md" | "readme.txt" | "readme.rst" | "readme.adoc" | "readme.markdown"
+    ) || ((file_name_lower.starts_with("readme.")
+        || file_name_lower.starts_with("readme-"))
+        && !SUSPICIOUS_DOC_TOKENS.iter().any(|t| file_name_lower.contains(t)));
+    is_readme_doc
         || file_name_lower == "dockerfile"
         || file_name_lower.starts_with("dockerfile.")
         || file_name_lower.ends_with(".dockerfile")
@@ -485,11 +491,46 @@ pub(crate) fn is_excluded_doc_filename(file_name_lower: &str) -> bool {
         || EXCLUDED_DOC_FILENAMES.contains(&file_name_lower)
 }
 
+pub(crate) fn is_allowed_extensionless_doc(path: &Path, ext: &str, file_name_lower: &str) -> bool {
+    if !ext.is_empty() {
+        return true;
+    }
+    if file_name_lower.is_empty()
+        || (file_name_lower.is_ascii()
+            && (file_name_lower.len() <= 2
+                || (file_name_lower.len() >= 8
+                    && file_name_lower.bytes().all(|b| b.is_ascii_hexdigit()))))
+    {
+        return false;
+    }
+    let norm = path
+        .to_string_lossy()
+        .replace('\\', "/")
+        .to_ascii_lowercase();
+    ![
+        "/.cache/",
+        "/cache/",
+        "/caches/",
+        "/code cache/",
+        "/gpucache/",
+        "/blob_storage/",
+        "/indexeddb/",
+        "/local storage/",
+        "/session storage/",
+        "/appdata/",
+        "/.config/",
+        "/.local/",
+        "/node_modules/",
+    ]
+    .iter()
+    .any(|seg| norm.contains(seg))
+}
+
 pub(crate) fn is_tabular_document_ext(ext: &str, section_label: Option<&str>) -> bool {
     if section_label.is_some() {
         return true;
     }
-    ext.is_empty() || matches!(ext, "txt" | "csv" | "tsv" | "md" | "log")
+    ext.is_empty() || matches!(ext, "txt" | "csv" | "tsv" | "md")
 }
 
 pub(crate) fn is_document_or_memo_ext(ext: &str, section_label: Option<&str>) -> bool {

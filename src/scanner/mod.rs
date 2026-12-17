@@ -11,7 +11,7 @@ use zeroize::{Zeroize, Zeroizing};
 
 use crate::extractors::{FileScanOptions, ScanFileOutcome, scan_discovered_file};
 use crate::fast_walk::{FastFileMeta, walk_roots_parallel_with_cleanup};
-use crate::model::{Finding, ScanPreset, ScanRequest, ScanSnapshot, ScanStatus};
+use crate::model::{Finding, ScanPreset, ScanRequest, ScanSnapshot, ScanStatus, Severity};
 use crate::rules::RuleEngine;
 use crate::targets::{clean_display_path, resolve_targets};
 
@@ -694,14 +694,30 @@ fn handle_discovered_file(
         .collect();
 
     if let Ok(mut acc) = worker.acc.lock() {
-        if acc.pairs.len() < MAX_TOTAL_FINDINGS {
-            let rem = MAX_TOTAL_FINDINGS - acc.pairs.len();
-            acc.pairs.extend(new_findings.into_iter().take(rem));
-            if let Some(st) = stamp {
-                acc.stamps.entry(PathBuf::from(&path_str)).or_insert(st);
+        let mut added_any = false;
+        let mut non_info_full = acc.pairs.len() >= MAX_TOTAL_FINDINGS
+            && acc.pairs.iter().all(|(f, _)| f.severity != Severity::Info);
+        for (finding, fp) in new_findings {
+            if acc.pairs.len() < MAX_TOTAL_FINDINGS {
+                acc.pairs.push((finding, fp));
+                added_any = true;
+            } else if finding.severity != Severity::Info
+                && let Some(info_pos) = acc
+                    .pairs
+                    .iter()
+                    .rposition(|(existing, _)| existing.severity == Severity::Info)
+            {
+                acc.pairs[info_pos] = (finding, fp);
+                added_any = true;
+            } else if finding.severity != Severity::Info {
+                non_info_full = true;
+                break;
             }
         }
-        if acc.pairs.len() >= MAX_TOTAL_FINDINGS {
+        if added_any && let Some(st) = stamp {
+            acc.stamps.entry(PathBuf::from(&path_str)).or_insert(st);
+        }
+        if non_info_full {
             worker.findings_capped.store(true, Ordering::Relaxed);
         }
     }
@@ -718,6 +734,9 @@ fn finalize_scan_snapshot(
         stamps: HashMap::new(),
     });
     sort_finding_pairs(&mut acc.pairs);
+    for (idx, (f, _)) in acc.pairs.iter_mut().enumerate() {
+        f.id = format!("f-{}", idx + 1);
+    }
     assign_reuse_groups(&mut acc.pairs);
     let mut final_findings: Vec<Finding> = acc.pairs.into_iter().map(|(f, _)| f).collect();
     final_findings.shrink_to_fit();

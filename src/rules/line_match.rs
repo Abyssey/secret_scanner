@@ -90,6 +90,7 @@ pub(crate) fn match_high_confidence_line<'t>(
         FindingCategory::SecretPattern
     };
     let mut hits: Vec<LineHit> = Vec::new();
+    let mut pw_hit_indices: Vec<usize> = Vec::new();
 
     match_aws_rules(engine, ctx.line, ctx.mask, base_cat, &mut hits);
     match_github_and_npm(engine, ctx.line, ctx.mask, base_cat, &mut hits);
@@ -110,15 +111,57 @@ pub(crate) fn match_high_confidence_line<'t>(
     if (ctx.mask & B_PACK) != 0 && !engine.pack.rules.is_empty() {
         match_pack_rules(engine, ctx, ast_cache, &mut hits);
     }
-    if (ctx.mask & B_EN) != 0 {
-        match_generic_en(engine, ctx, ast_cache, &mut hits);
+    if (ctx.mask & B_EN) != 0 && ctx.line.contains([':', '=']) {
+        match_generic_en(engine, ctx, ast_cache, &mut hits, &mut pw_hit_indices);
     }
     if (ctx.mask & B_KO) != 0 {
-        match_generic_ko(engine, ctx, &mut hits);
+        match_generic_ko(engine, ctx, &mut hits, &mut pw_hit_indices);
     }
     if !hits.is_empty() {
-        emit_line_hits(engine, ctx, hits, state_out);
+        emit_line_hits(engine, ctx, hits, &pw_hit_indices, state_out);
     }
+}
+
+fn is_valid_aws_access_key_span(bytes: &[u8], start: usize, end: usize, val: &str) -> bool {
+    if start > 0 {
+        let prev = bytes[start - 1];
+        if prev == b'+'
+            || matches!(prev, b'-' | b'_' | b'.')
+            || (prev == b'/' && !(start >= 2 && bytes[start - 2] == b'/'))
+        {
+            return false;
+        }
+    }
+    if let Some(&next) = bytes.get(end) {
+        if matches!(next, b'+' | b'/' | b'=' | b'-' | b'_') {
+            return false;
+        }
+        if next == b'.' && bytes.get(end + 1).is_some_and(u8::is_ascii_alphanumeric) {
+            return false;
+        }
+    }
+    let suffix = val.as_bytes().get(4..).unwrap_or(&[]);
+    if suffix.len() < 16 {
+        return false;
+    }
+    let mut seen = [false; 36];
+    let mut distinct = 0usize;
+    let mut all_asc = true;
+    for (idx, &b) in suffix.iter().enumerate() {
+        let slot = match b {
+            b'0'..=b'9' => (b - b'0') as usize,
+            b'A'..=b'Z' => (b - b'A' + 10) as usize,
+            _ => return false,
+        };
+        if !seen[slot] {
+            seen[slot] = true;
+            distinct += 1;
+        }
+        if idx > 0 && b != suffix[idx - 1].wrapping_add(1) {
+            all_asc = false;
+        }
+    }
+    distinct >= 4 && !all_asc
 }
 
 fn match_aws_rules(
@@ -128,11 +171,13 @@ fn match_aws_rules(
     base_cat: FindingCategory,
     hits: &mut Vec<LineHit>,
 ) {
-    if (mask & B_AWS_ACCESS) != 0 {
+    if (mask & B_AWS_ACCESS) != 0 && (line.contains("AKIA") || line.contains("ASIA")) {
+        let line_bytes = line.as_bytes();
         for m in engine.aws_access_key.find_iter(line) {
             let val = m.as_str();
             if val != "AKIAIOSFODNN7EXAMPLE"
                 && val != "AKIAI44QH8DHBEXAMPLE"
+                && is_valid_aws_access_key_span(line_bytes, m.start(), m.end(), val)
                 && !has_gitleaks_stopword(val)
                 && !overlaps_any(hits, m.start(), m.end())
             {
@@ -594,13 +639,15 @@ fn emit_line_hits<'t>(
     engine: &RuleEngine,
     ctx: &LineMatchCtx<'_, 't>,
     hits: Vec<LineHit>,
+    pw_hit_indices: &[usize],
     state_out: &mut LineMatchOut<'_, 't>,
 ) {
     let all_spans: Vec<(usize, usize)> = hits.iter().map(|h| (h.val_start, h.val_end)).collect();
-    for h in hits {
+    for (hit_idx, h) in hits.into_iter().enumerate() {
         let raw_val = &ctx.line[h.val_start..h.val_end];
         state_out.stage2_vals_on_line.push(raw_val);
         let track_pair = h.paired_id.is_none()
+            && pw_hit_indices.contains(&hit_idx)
             && matches!(
                 h.rule_id.as_str(),
                 "secret.generic_en_password" | "secret.generic_ko_password"

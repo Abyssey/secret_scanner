@@ -5026,3 +5026,209 @@ fn memory_return_20_cycles_reclaims_post_scan_heap() {
         "VmRSS grew between cycle 1 ({after_c1_rss}kB) and cycle 20 ({after_c20_rss}kB)"
     );
 }
+
+#[test]
+fn detects_docker_readme_cred_xlsx_richtext_partial_zip_jsonl_and_skips_extensionless_shards() {
+    let dir = TempDir::new("reg_extractors_v274");
+
+    let docker_dir = dir.path.join(".docker");
+    fs::create_dir_all(&docker_dir).unwrap();
+    fs::write(
+        docker_dir.join("config.json"),
+        r#"{"auths":{"ghcr.io":{"auth":"dXNlcjpzdXBlclNlY3JldFBhc3N3b3JkOTk="}}}"#,
+    )
+    .unwrap();
+
+    fs::write(
+        dir.path.join("README_서버접속정보.txt"),
+        "운영 DB 비밀번호: ReadmePass!2026\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.path.join("README.md"),
+        "Project documentation\npassword: your_password_here\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.path.join("e"),
+        "91345cad1addde34ea4cfec11df3b5ce\nshard payload only\n",
+    )
+    .unwrap();
+
+    {
+        let mut xlsx_buf = Vec::new();
+        {
+            let mut zw = ZipWriter::new(Cursor::new(&mut xlsx_buf));
+            let opt = SimpleFileOptions::default();
+            zw.start_file("[Content_Types].xml", opt).unwrap();
+            zw.write_all(
+                br#"<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>"#,
+            )
+            .unwrap();
+            zw.start_file("xl/worksheets/sheet1.xml", opt).unwrap();
+            zw.write_all(
+                br#"<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" t="inlineStr"><is><r><t>DB_PASSWORD=</t></r><r><rPh><t>skip_ruby</t></rPh><t>RichXlsx!2026@</t></r></is></c></row></sheetData></worksheet>"#,
+            )
+            .unwrap();
+            zw.finish().unwrap();
+        }
+        fs::write(dir.path.join("rich_inline.xlsx"), xlsx_buf).unwrap();
+    }
+
+    let partial_stripe = ["sk", "live", "PartialZip99AbCdEfGhIjKlMn"].join("_");
+    {
+        let mut zip_buf = Vec::new();
+        {
+            let mut zw = ZipWriter::new(Cursor::new(&mut zip_buf));
+            let opt = SimpleFileOptions::default();
+            zw.start_file("locked.bin", opt).unwrap();
+            zw.write_all(b"encrypted-blob").unwrap();
+            zw.start_file(".env", opt).unwrap();
+            zw.write_all(format!("STRIPE_SECRET={partial_stripe}\n").as_bytes())
+                .unwrap();
+            zw.finish().unwrap();
+        }
+        zip_buf[6] |= 0x01;
+        let first_cd = zip_buf
+            .windows(4)
+            .position(|w| w == [0x50, 0x4B, 0x01, 0x02])
+            .expect("central dir entry");
+        zip_buf[first_cd + 8] |= 0x01;
+        fs::write(dir.path.join("partial_locked.zip"), zip_buf).unwrap();
+    }
+
+    let jsonl_stripe = ["sk", "live", "JsonlDedup88AbCdEfGhIjKlMn"].join("_");
+    fs::write(
+        dir.path.join("events.jsonl"),
+        format!(
+            "{{\"token\":\"{jsonl_stripe}\"}}\n{{\"token\":\"{jsonl_stripe}\"}}\n"
+        ),
+    )
+    .unwrap();
+
+    let scanner = ScannerEngine::new();
+    let snap = scanner.run_blocking_scan(ScanRequest {
+        preset: ScanPreset::CustomPaths,
+        custom_paths: vec![dir.path.to_string_lossy().into_owned()],
+        include_encrypted: true,
+        include_pii: true,
+        custom_keywords: vec![],
+        include_test_files: false,
+        include_wide_memo: false,
+    });
+
+    assert!(
+        snap.findings.iter().any(|f| f.file_name == "config.json" && f.path.contains(".docker")),
+        ".docker/config.json must be detected: {:#?}",
+        snap.findings
+    );
+    assert!(
+        snap.findings.iter().any(|f| f.file_name == "README_서버접속정보.txt"),
+        "README_서버접속정보.txt must not be excluded as benign README: {:#?}",
+        snap.findings
+    );
+    assert!(
+        !snap.findings.iter().any(|f| f.file_name == "README.md"),
+        "standard README.md placeholder must stay excluded"
+    );
+    assert!(
+        !snap.findings.iter().any(|f| f.file_name == "e"),
+        "extensionless cache shard e must produce 0 findings: {:#?}",
+        snap.findings
+    );
+    assert!(
+        snap.findings.iter().any(|f| f.file_name == "rich_inline.xlsx"),
+        "XLSX <is><r><t> rich-text inline runs must be detected: {:#?}",
+        snap.findings
+    );
+    assert!(
+        snap.findings.iter().any(|f| f.file_name == "partial_locked.zip" && f.category == FindingCategory::EncryptedFile),
+        "partially encrypted zip must flag EncryptedFile: {:#?}",
+        snap.findings
+    );
+    assert!(
+        snap.findings.iter().any(|f| f.file_name == "partial_locked.zip" && f.rule_id == "secret.stripe_live"),
+        "partially encrypted zip must still scan unencrypted .env entries: {:#?}",
+        snap.findings
+    );
+    let jsonl_hits: Vec<_> = snap
+        .findings
+        .iter()
+        .filter(|f| f.file_name == "events.jsonl" && f.rule_id == "secret.stripe_live")
+        .collect();
+    assert_eq!(
+        jsonl_hits.len(),
+        1,
+        "identical secret repeated across .jsonl lines must dedup to 1 finding: {jsonl_hits:#?}"
+    );
+}
+
+#[test]
+fn recheck_tracks_sqlite_wal_checkpoint_and_cached_snapshot_stays_deterministic_without_plain_json() {
+    let dir = TempDir::new("wal_recheck_cache_v274");
+    let state_dir = dir
+        .path
+        .join("Packages")
+        .join("Microsoft.MicrosoftStickyNotes_8wekyb3d8bbwe")
+        .join("LocalState");
+    fs::create_dir_all(&state_dir).unwrap();
+
+    let clean_db = build_sqlite_leaf_page(4096, 100, "ordinary memo text");
+    fs::write(state_dir.join("plum.sqlite"), &clean_db).unwrap();
+
+    let wal_page = build_sqlite_leaf_page(4096, 0, "비번 : WalCheckPoint#99");
+    let mut wal = vec![0u8; 32 + 24 + 4096];
+    wal[0..4].copy_from_slice(&0x377F_0682u32.to_be_bytes());
+    wal[8..12].copy_from_slice(&4096u32.to_be_bytes());
+    wal[32..36].copy_from_slice(&2u32.to_be_bytes());
+    wal[32 + 24..].copy_from_slice(&wal_page);
+    let wal_path = state_dir.join("plum.sqlite-wal");
+    fs::write(&wal_path, &wal).unwrap();
+
+    let scanner = ScannerEngine::new();
+    let _ = scanner.run_blocking_scan(ScanRequest {
+        preset: ScanPreset::CustomPaths,
+        custom_paths: vec![dir.path.to_string_lossy().into_owned()],
+        include_encrypted: true,
+        include_pii: true,
+        custom_keywords: vec![],
+        include_test_files: false,
+        include_wide_memo: false,
+    });
+
+    let cached = scanner.snapshot_cached();
+    let snap = cached.snapshot();
+    assert!(
+        snap.findings.iter().any(|f| f.file_name == "plum.sqlite-wal" && !f.removed),
+        "expected unresolved finding in plum.sqlite-wal: {:#?}",
+        snap.findings
+    );
+    for (idx, f) in snap.findings.iter().enumerate() {
+        let expected_id = format!("f-{}", idx + 1);
+        assert_eq!(f.id, expected_id, "findings must have deterministic sequential f-N IDs");
+        assert_eq!(
+            cached.lookup_path(&expected_id).as_deref(),
+            Some(Path::new(&f.path)),
+            "O(1) arithmetic lookup_path must match finding path"
+        );
+    }
+
+    let gz = cached.json_gzip_bytes();
+    assert!(!gz.is_empty());
+    assert!(
+        !cached.has_cached_plain_json(),
+        "json_gzip_bytes() must stream directly to gzip without pinning uncompressed JSON"
+    );
+
+    fs::write(&wal_path, []).unwrap();
+    let updated = scanner.recheck_removed_cached();
+    assert!(
+        updated
+            .snapshot()
+            .findings
+            .iter()
+            .any(|f| f.file_name == "plum.sqlite-wal" && f.removed),
+        "truncating plum.sqlite-wal during SQLite checkpoint must mark finding resolved on recheck: {:#?}",
+        updated.snapshot().findings
+    );
+}

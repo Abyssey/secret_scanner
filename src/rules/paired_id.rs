@@ -110,7 +110,7 @@ const PAIRED_ID_PLACEHOLDERS: &[&str] = &[
 
 pub(crate) fn is_uuid_or_hex_digest(val: &str) -> bool {
     let bytes = val.as_bytes();
-    if bytes.len() >= 24 && bytes.iter().all(|b| b.is_ascii_hexdigit()) {
+    if bytes.len() >= 16 && bytes.iter().all(|b| b.is_ascii_hexdigit()) {
         return true;
     }
     bytes.len() == 36
@@ -280,6 +280,8 @@ pub(crate) fn is_valid_id_column_cell(left: &str) -> bool {
     (2..=32).contains(&left_chars)
         && left.split_whitespace().count() <= 2
         && !is_metadata_label
+        && !is_uuid_or_hex_digest(left)
+        && !PAIRED_ID_PLACEHOLDERS.contains(&left_lower.as_str())
         && left.chars().any(char::is_alphanumeric)
         && left
             .chars()

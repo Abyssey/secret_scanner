@@ -81,15 +81,17 @@ pub(crate) fn find_nearby_paired_id<'a>(
     pw_idx: usize,
     (pw_start, pw_end): (usize, usize),
     pw_val: &str,
+    is_diagnostic_log: bool,
 ) -> Option<&'a str> {
     if pw_idx >= lines.len() || lines[pw_idx].len() > 8192 {
         return None;
     }
-    if let Some((id_val, _, _)) = extract_id_candidates_in_line(engine, lines[pw_idx])
-        .into_iter()
-        .find(|&(id_val, id_s, id_e)| {
-            (id_e <= pw_start || pw_end <= id_s) && !is_dummy_id_pw_pair(id_val, pw_val)
-        })
+    if let Some((id_val, _, _)) =
+        extract_id_candidates_in_line_with_mode(engine, lines[pw_idx], is_diagnostic_log)
+            .into_iter()
+            .find(|&(id_val, id_s, id_e)| {
+                (id_e <= pw_start || pw_end <= id_s) && !is_dummy_id_pw_pair(id_val, pw_val)
+            })
     {
         return Some(id_val);
     }
@@ -104,9 +106,10 @@ pub(crate) fn find_nearby_paired_id<'a>(
             if !has_clean_pair_gap(lines, |_| false, cand_idx, pw_idx) {
                 continue;
             }
-            if let Some((id_val, _, _)) = extract_id_candidates_in_line(engine, lines[cand_idx])
-                .into_iter()
-                .find(|&(id_val, _, _)| !is_dummy_id_pw_pair(id_val, pw_val))
+            if let Some((id_val, _, _)) =
+                extract_id_candidates_in_line_with_mode(engine, lines[cand_idx], is_diagnostic_log)
+                    .into_iter()
+                    .find(|&(id_val, _, _)| !is_dummy_id_pw_pair(id_val, pw_val))
             {
                 return Some(id_val);
             }
@@ -208,13 +211,40 @@ fn extract_id_candidates_in_line<'a>(
     engine: &RuleEngine,
     line: &'a str,
 ) -> Vec<(&'a str, usize, usize)> {
+    extract_id_candidates_in_line_with_mode(engine, line, false)
+}
+
+fn is_bare_generic_id_prefix(prefix: &str) -> bool {
+    let before_val =
+        prefix.trim_end_matches(|c: char| c.is_ascii_whitespace() || matches!(c, '"' | '\''));
+    let sep_trimmed = before_val
+        .strip_suffix(':')
+        .or_else(|| before_val.strip_suffix('='))
+        .unwrap_or(before_val)
+        .trim_end();
+    let key_unquoted = sep_trimmed
+        .trim_end_matches(['"', '\''])
+        .rsplit(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '/')
+        .next()
+        .unwrap_or("");
+    key_unquoted.eq_ignore_ascii_case("id") || key_unquoted.eq_ignore_ascii_case("i/d")
+}
+
+fn extract_id_candidates_in_line_with_mode<'a>(
+    engine: &RuleEngine,
+    line: &'a str,
+    is_diagnostic_log: bool,
+) -> Vec<(&'a str, usize, usize)> {
     if line.trim().is_empty() || line.len() > 512 {
         return Vec::new();
     }
     let mut ids = Vec::new();
     for cap in engine.explicit_id_assign.captures_iter(line) {
         if let (Some(full_m), Some(m)) = (cap.get(0), cap.get(1)) {
-            if is_quoted_generic_resource_id_key(&line[full_m.start()..m.start()]) {
+            let prefix = &line[full_m.start()..m.start()];
+            if is_quoted_generic_resource_id_key(prefix)
+                || (is_diagnostic_log && is_bare_generic_id_prefix(prefix))
+            {
                 continue;
             }
             let (val, s, e) = trim_match_with_offsets(line, m.start(), m.end());
@@ -225,6 +255,7 @@ fn extract_id_candidates_in_line<'a>(
     }
     if ids.is_empty()
         && let Some((key, val, s, e)) = extract_two_token_kv_line(line)
+        && (!is_diagnostic_log || key != "id")
         && is_explicit_two_token_id_key(&key)
         && is_valid_paired_id_val(val)
     {

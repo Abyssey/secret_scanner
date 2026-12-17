@@ -3,6 +3,8 @@ use std::ops::Deref;
 
 use zeroize::{Zeroize as _, Zeroizing};
 
+use crate::ast_filter::AstContextMap;
+
 fn fnv1a_64(s: &str) -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     for &b in s.as_bytes() {
@@ -131,6 +133,32 @@ fn is_notepad_char(ch: char) -> bool {
         || matches!(ch, ' ' | '\t' | '\n' | '\r')
         || ('\u{AC00}'..='\u{D7A3}').contains(&ch)
         || ('\u{3131}'..='\u{318E}').contains(&ch)
+}
+
+pub(super) fn blank_rust_test_ranges(text: &str) -> Option<Zeroizing<String>> {
+    let map = AstContextMap::parse_if_supported("rs", text)?;
+    let ranges = map.test_byte_ranges();
+    if ranges.is_empty() {
+        return None;
+    }
+    let mut buf = Zeroizing::new(text.as_bytes().to_vec());
+    for &(s, e) in ranges {
+        let mut start = (s as usize).min(buf.len());
+        let mut end = (e as usize).min(buf.len());
+        while start > 0 && !text.is_char_boundary(start) {
+            start -= 1;
+        }
+        while end < buf.len() && !text.is_char_boundary(end) {
+            end += 1;
+        }
+        for b in &mut buf[start..end] {
+            if *b != b'\n' && *b != b'\r' {
+                *b = b' ';
+            }
+        }
+    }
+    let raw = std::mem::take(&mut *buf);
+    String::from_utf8(raw).ok().map(Zeroizing::new)
 }
 
 #[cfg(test)]

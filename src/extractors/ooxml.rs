@@ -66,15 +66,13 @@ fn collect_zip_entry_names<R: Read + Seek>(
     archive: &mut ZipArchive<R>,
     predicate: impl Fn(&str) -> bool,
 ) -> Vec<String> {
-    let mut names = Vec::new();
-    for i in 0..archive.len() {
-        if let Ok(raw) = archive.by_index_raw(i)
-            && let Ok(name) = raw.name()
-            && predicate(name.as_ref())
-        {
-            names.push(name.into_owned());
-        }
-    }
+    let mut names: Vec<String> = archive
+        .file_names()
+        .filter_map(|res| {
+            let name = res.ok()?;
+            predicate(name.as_ref()).then(|| name.into_owned())
+        })
+        .collect();
     names.sort_by(|a, b| a.len().cmp(&b.len()).then_with(|| a.cmp(b)));
     names
 }
@@ -201,6 +199,39 @@ fn parse_cell_col_index(cell_ref: &[u8]) -> Option<usize> {
     saw_letter.then(|| idx.saturating_sub(1).min(255))
 }
 
+fn finish_xlsx_cell(
+    cell_buf: &str,
+    cell_is_shared: bool,
+    cell_col_idx: Option<usize>,
+    shared: &[String],
+    row_cells: &mut Vec<String>,
+) {
+    let resolved = if cell_is_shared {
+        cell_buf
+            .trim()
+            .parse::<usize>()
+            .ok()
+            .and_then(|idx| shared.get(idx))
+            .map(|s| s.trim().replace(['\r', '\n'], " "))
+    } else {
+        let trimmed = cell_buf.trim();
+        (!trimmed.is_empty()).then(|| trimmed.replace(['\r', '\n'], " "))
+    };
+    if let Some(val) = resolved
+        && !val.is_empty()
+    {
+        let target_col = cell_col_idx.unwrap_or(row_cells.len()).min(255);
+        while row_cells.len() < target_col {
+            row_cells.push(String::new());
+        }
+        if target_col < row_cells.len() {
+            row_cells[target_col] = val;
+        } else {
+            row_cells.push(val);
+        }
+    }
+}
+
 fn parse_xlsx_sheet<R: Read>(reader: R, shared: &[String], max_bytes: usize) -> String {
     let mut xml = Reader::from_reader(BufReader::new(reader));
     xml.config_mut().trim_text(false);
@@ -210,6 +241,7 @@ fn parse_xlsx_sheet<R: Read>(reader: R, shared: &[String], max_bytes: usize) -> 
     let mut in_row = false;
     let mut cell_is_shared = false;
     let mut cell_col_idx: Option<usize> = None;
+    let mut in_rph = false;
     let mut in_val = false;
     let mut cell_buf = String::new();
     let mut row_cells: Vec<String> = Vec::new();
@@ -228,6 +260,8 @@ fn parse_xlsx_sheet<R: Read>(reader: R, shared: &[String], max_bytes: usize) -> 
                 } else if in_row && local == "c" {
                     cell_is_shared = false;
                     cell_col_idx = None;
+                    in_rph = false;
+                    in_val = false;
                     for attr in e.attributes().flatten() {
                         if attr.key.as_ref() == "t" && attr.value.as_ref() == "s" {
                             cell_is_shared = true;
@@ -236,44 +270,24 @@ fn parse_xlsx_sheet<R: Read>(reader: R, shared: &[String], max_bytes: usize) -> 
                         }
                     }
                     cell_buf.clear();
-                } else if in_row && (local == "v" || local == "t") {
+                } else if in_row && local == "rPh" {
+                    in_rph = true;
+                } else if in_row && (local == "v" || (!in_rph && local == "t")) {
                     in_val = true;
-                    cell_buf.clear();
                 }
             }
             Ok(Event::End(e)) => {
                 let qname = e.name();
                 let local = local_name(qname.as_ref());
-                if local == "v" || local == "t" {
+                if local == "rPh" {
+                    in_rph = false;
+                } else if local == "v" || local == "t" {
                     in_val = false;
-                    let resolved = if cell_is_shared {
-                        cell_buf
-                            .trim()
-                            .parse::<usize>()
-                            .ok()
-                            .and_then(|idx| shared.get(idx))
-                            .map(|s| s.trim().replace(['\r', '\n'], " "))
-                    } else {
-                        let trimmed = cell_buf.trim();
-                        (!trimmed.is_empty()).then(|| trimmed.replace(['\r', '\n'], " "))
-                    };
-                    if let Some(val) = resolved
-                        && !val.is_empty()
-                    {
-                        let target_col = cell_col_idx.unwrap_or(row_cells.len()).min(255);
-                        if target_col < 256 {
-                            while row_cells.len() < target_col {
-                                row_cells.push(String::new());
-                            }
-                            if target_col < row_cells.len() {
-                                row_cells[target_col] = val;
-                            } else {
-                                row_cells.push(val);
-                            }
-                        }
-                    }
-                    cell_buf.clear();
                 } else if local == "c" {
+                    in_val = false;
+                    in_rph = false;
+                    finish_xlsx_cell(&cell_buf, cell_is_shared, cell_col_idx, shared, &mut row_cells);
+                    cell_buf.clear();
                     cell_is_shared = false;
                     cell_col_idx = None;
                 } else if local == "row" {

@@ -10,7 +10,7 @@ use super::pii_prefilter::{
     DIGIT_CARD_HYPHEN, DIGIT_DRIVER_HYPHEN, DIGIT_RRN_HYPHEN, PiiKeywordWindows,
     for_each_regex_window_match, scan_digit_pii_candidate_bits,
 };
-use super::validators::{format_location, snap_ceil_char, snap_floor_char};
+use super::validators::{current_utc_year, format_location, snap_ceil_char, snap_floor_char};
 
 pub(super) const CONFIDENCE_THRESHOLD: i32 = 75;
 pub(super) const MAX_PII_HITS_PER_RULE: usize = 8;
@@ -379,7 +379,7 @@ fn validate_rrn_calendar_and_tail(d: &[u8; 13]) -> Option<(u16, u8, bool)> {
     let full_year = century + u16::from(d[0]) * 10 + u16::from(d[1]);
     let mm = d[2] * 10 + d[3];
     let dd = d[4] * 10 + d[5];
-    if full_year > 2026 || !(1..=12).contains(&mm) || dd == 0 {
+    if full_year > current_utc_year() || !(1..=12).contains(&mm) || dd == 0 {
         return None;
     }
     let is_leap = full_year.is_multiple_of(4)

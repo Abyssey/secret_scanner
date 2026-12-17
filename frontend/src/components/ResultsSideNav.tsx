@@ -1,3 +1,4 @@
+import { memo } from "react";
 import {
   ArrowPathIcon,
   Cog6ToothIcon,
@@ -34,7 +35,7 @@ interface ResultsSideNavProps {
   onRescan: () => void;
 }
 
-export function ResultsSideNav({
+export const ResultsSideNav = memo(function ResultsSideNav({
   counts,
   unresolvedPairedFiles,
   cleanedFileCount,
@@ -170,4 +171,4 @@ export function ResultsSideNav({
       </SideNavSection>
     </SideNav>
   );
-}
+});

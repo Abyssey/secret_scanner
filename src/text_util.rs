@@ -37,3 +37,25 @@ pub(crate) fn with_file_ext_lower<R>(path: &Path, f: impl FnOnce(&str) -> R) -> 
     };
     with_ascii_lower(ext, f)
 }
+
+#[inline]
+pub(crate) fn with_path_norm_lower<R>(path: &Path, f: impl FnOnce(&str) -> R) -> R {
+    let bytes = path.as_os_str().as_encoded_bytes();
+    if let Ok(raw) = std::str::from_utf8(bytes)
+        && raw.len() <= 512
+    {
+        let mut buf = [0u8; 512];
+        for (dst, &b) in buf.iter_mut().zip(raw.as_bytes()) {
+            *dst = if b == b'\\' { b'/' } else { b.to_ascii_lowercase() };
+        }
+        if let Ok(s) = std::str::from_utf8(&buf[..raw.len()]) {
+            return f(s);
+        }
+    }
+    let mut owned = path.to_string_lossy().into_owned();
+    if owned.contains('\\') {
+        owned = owned.replace('\\', "/");
+    }
+    owned.make_ascii_lowercase();
+    f(&owned)
+}

@@ -1,5 +1,5 @@
 //! Declarative TOML rule pack loader (Betterleaks / Kingfisher style).
-//! Embeds `rules/default_rules.toml` at compile time and optionally loads
+//! Embeds `src/rules/default_rules.toml` at compile time and optionally loads
 //! an external audited rule pack via `--rules <path>` without touching built-in safety rules.
 
 use std::path::Path;
@@ -13,7 +13,7 @@ use crate::model::{FindingCategory, Severity};
 const MAX_RULE_PACK_FILE_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_COMPILED_REGEX_SIZE_BYTES: usize = 4 * 1024 * 1024;
 
-pub const DEFAULT_RULES_TOML: &str = include_str!("../rules/default_rules.toml");
+pub const DEFAULT_RULES_TOML: &str = include_str!("rules/default_rules.toml");
 
 #[derive(Debug, Deserialize)]
 struct TomlRuleFile {
@@ -62,7 +62,7 @@ pub struct RulePack {
 impl RulePack {
     pub fn builtin_default() -> Self {
         Self::from_toml_str(DEFAULT_RULES_TOML)
-            .expect("built-in rules/default_rules.toml must be valid")
+            .expect("built-in src/rules/default_rules.toml must be valid")
     }
 
     pub fn from_toml_str(src: &str) -> Result<Self, String> {

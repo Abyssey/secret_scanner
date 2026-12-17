@@ -4,7 +4,7 @@
 
 ## 1. 5대 보안 불변 원칙 (Automated Audit Enforced)
 
-이 원칙들은 `tests/security_audit.rs` 및 `scripts/build-release.sh`의 바이너리 심볼 감사가 매 빌드마다 자동 검증합니다.
+이 원칙들은 `tests/security_audit.rs` 및 GitHub Actions(`.github/workflows/release.yml`)의 바이너리 심볼 감사가 매 릴리스 빌드마다 자동 검증합니다.
 
 1. **외부 네트워크 송신 0% (컴파일/기계어 레벨 차단)**
    - `Cargo.toml`에 HTTP 클라이언트(`reqwest`, `ureq`, `hyper` 등), TLS(`rustls`, `openssl`, `native-tls`), 비동기 네트워크 런타임(`tokio`) 크레이트를 단 하나도 포함하지 않습니다.
@@ -45,8 +45,9 @@ cargo tree --edges normal
 # 2) 공급망·읽기전용·마스킹·로컬 서버 보안 테스트 실행
 cargo test --test security_audit
 
-# 3) ELF / PE32+ 바이너리 기계어 Import Table 검증 & 체크섬 확인
-./scripts/build-release.sh
+# 3) 릴리스 빌드 후 ELF 바이너리 Import Table 심볼 감사 (금지 심볼 0건 확인)
+(cd frontend && npm ci && npm run build) && cargo build --release --locked
+nm -D ./target/release/secret-scanner | grep -E " (connect|sendto|getaddrinfo|unlink|unlinkat|rmdir)(@|$)" || echo "OK: 0 forbidden symbols"
 
 # 4) 공식 릴리스 바이너리 SLSA 빌드 출처(Provenance) 검증
 gh attestation verify ./secret-scanner.exe --repo Abyssey/secret_scanner

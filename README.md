@@ -115,18 +115,20 @@ chmod +x ./secret-scanner-linux-x86_64
 
 ```bash
 # 헤드리스 CLI 전체 검사 / WSL·개발 설정 검사 (+ 사내 키워드)
-./dist/secret-scanner --cli --preset full --keyword "사내포털,그룹웨어"
-./dist/secret-scanner --cli --preset wsl-env
+./target/release/secret-scanner --cli --preset full --keyword "사내포털,그룹웨어"
+./target/release/secret-scanner --cli --preset wsl-env
 
 # 추측성 메모(`문자열 / 문자열` 등) + 개발 테스트 코드까지 포함해 점검 / 개인정보 규칙 제외
-./dist/secret-scanner --cli --preset full --wide-memo --include-tests
-./dist/secret-scanner --cli --preset full --no-pii
+./target/release/secret-scanner --cli --preset full --wide-memo --include-tests
+./target/release/secret-scanner --cli --preset full --no-pii
 
 # 특정 폴더 점검 + 사내 TOML 룰 팩 적용 + 마스킹된 JSON 출력
-./dist/secret-scanner --cli --path /path/to/check --rules ./corp_rules.toml --json
+./target/release/secret-scanner --cli --path /path/to/check --rules ./corp_rules.toml --json
 
-# Astryx UI 빌드·검증 + 아키텍처/통합/보안감사 테스트 + Clippy + Linux/Windows 릴리스 빌드 + 심볼 감사
-./scripts/build-release.sh
+# Astryx UI 빌드·검증 + 전체 테스트/Clippy + 릴리스 빌드
+(cd frontend && npm ci && npm run typecheck && npm run build && npx astryx doctor --built .)
+cargo test --locked --all-targets && cargo clippy --locked --all-targets -- -D warnings
+cargo build --release --locked
 ```
 
 - CLI 모드는 조치 대상 항목이 발견되면 종료 코드 **`2`**, 없으면 **`0`**, 실행·인자 오류 시 **`1`**을 반환합니다(CI·스크립트 연동용).

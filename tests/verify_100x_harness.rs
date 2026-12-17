@@ -20,7 +20,7 @@ use serde_json::Value;
 const DETERMINISTIC_EPOCH_SECS: u64 = 1_700_000_000;
 const BASELINE_PATH: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/scripts/verify_100x_baseline.json"
+    "/tests/fixtures/verify_100x_baseline.json"
 );
 
 static DIR_SEQ: AtomicU64 = AtomicU64::new(1);
